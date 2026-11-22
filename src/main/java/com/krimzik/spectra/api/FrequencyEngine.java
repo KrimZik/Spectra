@@ -105,6 +105,7 @@ public final class FrequencyEngine {
     private static final int MAX_QUEUED_RECEPTION = 16384;
     private static final int MAX_RECEPTION_RETRIES = 2;
     private static final long RECEPTION_TICK_BUDGET_NS = 4_000_000L;
+    private static final long RECEPTION_BUDGET_HEADROOM_NS = 500_000L;
     private static final int DIRECT_MAX_RECEIVERS = 16;
     private static final long DIRECT_MAX_POTENTIAL_PAIRS = 24_000L;
 
@@ -138,6 +139,9 @@ public final class FrequencyEngine {
     private boolean receptionValidationScratchBusy;
     private long receptionDeliveryNanos;
     private long receptionSyncNanos;
+    private long receptionMaxSingleValidationNanos;
+    private long receptionMaxSingleDeliveryNanos;
+    private long receptionMaxSingleSyncNanos;
     private long receptionWorkerNanos;
     private long receptionBatchQueueNanos;
     private long receptionBatchComputeNanos;
@@ -2416,6 +2420,7 @@ public final class FrequencyEngine {
         long tickStart = System.nanoTime();
         boolean hadWork = pendingReceptionBatchCount() != 0;
         long deadline = tickStart + RECEPTION_TICK_BUDGET_NS;
+        long workDeadline = deadline - RECEPTION_BUDGET_HEADROOM_NS;
         long prepareBefore = receptionPrepareNanos;
         long snapshotBefore = receptionSnapshotNanos;
         long validationBefore = receptionValidationNanos;
@@ -2426,10 +2431,10 @@ public final class FrequencyEngine {
             selectSmallReceptionWorkload();
 
             if (runningReceptionBatchCount() < MAX_IN_FLIGHT_RECEPTION && activeReception.size() < MAX_OUTSTANDING_RECEPTION_BATCHES) {
-                dispatchReceptionBatches(Math.min(deadline, tickStart + RECEPTION_DISPATCH_SLICE_NS));
+                dispatchReceptionBatches(Math.min(workDeadline, tickStart + RECEPTION_DISPATCH_SLICE_NS));
             }
 
-            while (!activeReception.isEmpty() && System.nanoTime() < deadline) {
+            while (!activeReception.isEmpty() && System.nanoTime() < workDeadline) {
                 SharedReceptionBatch batch = activeReception.peekFirst();
 
                 if (!batch.job.complete()) {
@@ -2501,6 +2506,10 @@ public final class FrequencyEngine {
                     continue;
                 }
 
+                if (System.nanoTime() >= workDeadline) {
+                    break;
+                }
+
                 int index = batch.nextReceiver++;
                 PreparedReception prepared = batch.receivers.get(index);
                 ReceptionRequest request = prepared.request();
@@ -2511,8 +2520,19 @@ public final class FrequencyEngine {
                 }
 
                 long validationStart = System.nanoTime();
-                boolean current = receptionStillCurrent(prepared, batch.snapshots.get(index));
-                receptionValidationNanos += System.nanoTime() - validationStart;
+                boolean current;
+
+                try {
+                    current = receptionStillCurrent(prepared, batch.snapshots.get(index));
+                } catch (RuntimeException exception) {
+                    LOGGER.warn("Parallel reception validation failed; scheduling retry", exception);
+                    retryReception(request);
+                    continue;
+                } finally {
+                    long elapsed = System.nanoTime() - validationStart;
+                    receptionValidationNanos += elapsed;
+                    receptionMaxSingleValidationNanos = Math.max(receptionMaxSingleValidationNanos, elapsed);
+                }
 
                 if (!current) {
                     retryReception(request);
@@ -2537,6 +2557,11 @@ public final class FrequencyEngine {
                     continue;
                 }
 
+                if (System.nanoTime() >= workDeadline) {
+                    batch.nextReceiver--;
+                    break;
+                }
+
                 long deliveryStart = System.nanoTime();
                 activeQueries++;
 
@@ -2557,13 +2582,17 @@ public final class FrequencyEngine {
                     }
                 } finally {
                     activeQueries--;
-                    receptionDeliveryNanos += System.nanoTime() - deliveryStart;
+
+                    long elapsed = System.nanoTime() - deliveryStart;
+                    receptionDeliveryNanos += elapsed;
+                    receptionMaxSingleDeliveryNanos = Math.max(receptionMaxSingleDeliveryNanos, elapsed);
+
                     completeReceptionRequest(request);
                 }
             }
 
             selectSmallReceptionWorkload();
-            while (!syncReception.isEmpty() && System.nanoTime() < deadline) {
+            while (!syncReception.isEmpty() && System.nanoTime() < workDeadline) {
                 ReceptionRequest request = syncReception.removeFirst();
 
                 if (receivers.get(request.receiver()) != request.registration()) {
@@ -2578,12 +2607,15 @@ public final class FrequencyEngine {
                 } catch (RuntimeException exception) {
                     LOGGER.error("Deferred synchronous reception failed", exception);
                 } finally {
-                    receptionSyncNanos += System.nanoTime() - syncStart;
+                    long elapsed = System.nanoTime() - syncStart;
+                    receptionSyncNanos += elapsed;
+                    receptionMaxSingleSyncNanos = Math.max(receptionMaxSingleSyncNanos, elapsed);
+
                     completeReceptionRequest(request);
                 }
             }
 
-            dispatchReceptionBatches(deadline);
+            dispatchReceptionBatches(workDeadline);
         } finally {
             if (hadWork) {
                 long elapsed = System.nanoTime() - tickStart;
@@ -2631,11 +2663,11 @@ public final class FrequencyEngine {
         return new ReceptionTimings(receptionPrepareNanos * 1.0e-6, receptionSnapshotNanos * 1.0e-6, receptionValidationNanos * 1.0e-6, receptionDeliveryNanos * 1.0e-6, receptionSyncNanos * 1.0e-6, receptionWorkerNanos * 1.0e-6, p95 * 1.0e-6, receptionMaxTickNanos * 1.0e-6, size, adaptiveSyncRequests, receptionMaterialValidationNanos * 1.0e-6, receptionEmitterValidationNanos * 1.0e-6, receptionSnapshotPathsNanos * 1.0e-6, receptionSnapshotWorldNanos * 1.0e-6);
     }
 
-    record ReceptionSchedulerDiagnostics(int headBlockedTicks, int readyBehindHeadTicks, int peakReadyBehindHead, int overBudgetTicks, double worstTickPrepareMs, double worstTickSnapshotMs, double worstTickValidationMs, double worstTickDeliveryMs, double worstTickSyncMs, double worstTickOtherMs) {}
+    record ReceptionSchedulerDiagnostics(int headBlockedTicks, int readyBehindHeadTicks, int peakReadyBehindHead, int overBudgetTicks, double worstTickPrepareMs, double worstTickSnapshotMs, double worstTickValidationMs, double worstTickDeliveryMs, double worstTickSyncMs, double worstTickOtherMs, double maxSingleValidationMs, double maxSingleDeliveryMs, double maxSingleSyncMs) {}
     ReceptionSchedulerDiagnostics receptionSchedulerDiagnostics() {
         checkRunning();
 
-        return new ReceptionSchedulerDiagnostics(receptionHeadBlockedTicks, receptionReadyBehindHeadTicks, receptionPeakReadyBehindHead, receptionOverBudgetTicks, receptionWorstTickPrepareNanos * 1.0e-6, receptionWorstTickSnapshotNanos * 1.0e-6, receptionWorstTickValidationNanos * 1.0e-6, receptionWorstTickDeliveryNanos * 1.0e-6, receptionWorstTickSyncNanos * 1.0e-6, receptionWorstTickOtherNanos * 1.0e-6);
+        return new ReceptionSchedulerDiagnostics(receptionHeadBlockedTicks, receptionReadyBehindHeadTicks, receptionPeakReadyBehindHead, receptionOverBudgetTicks, receptionWorstTickPrepareNanos * 1.0e-6, receptionWorstTickSnapshotNanos * 1.0e-6, receptionWorstTickValidationNanos * 1.0e-6, receptionWorstTickDeliveryNanos * 1.0e-6, receptionWorstTickSyncNanos * 1.0e-6, receptionWorstTickOtherNanos * 1.0e-6, receptionMaxSingleValidationNanos * 1.0e-6, receptionMaxSingleDeliveryNanos * 1.0e-6, receptionMaxSingleSyncNanos * 1.0e-6);
     }
 
     void enableReceptionPathSampling() {

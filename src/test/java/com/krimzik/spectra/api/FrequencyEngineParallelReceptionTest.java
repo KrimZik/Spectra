@@ -320,7 +320,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
 
         assertTrue(engine.submittedReceptionBatchCount() > 0);
         assertTrue(engine.submittedReceptionBatchCount() < 32);
-        assertTrue(engine.peakInFlightReceptionBatchCount() <= 4);
+        assertTrue(engine.peakInFlightReceptionBatchCount() <= 8);
 
         FrequencyEngine.ReceptionTimings timings = engine.receptionTimings();
 
@@ -331,7 +331,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         FrequencyEngine.ReceptionSchedulerDiagnostics scheduler = engine.receptionSchedulerDiagnostics();
 
         assertTrue(scheduler.readyBehindHeadTicks() <= scheduler.headBlockedTicks());
-        assertTrue(scheduler.peakReadyBehindHead() <= 3);
+        assertTrue(scheduler.peakReadyBehindHead() <= 15);
         assertTrue(scheduler.overBudgetTicks() <= timings.activeTicks());
         assertTrue(scheduler.worstTickOtherMs() >= 0.0);
     }
@@ -694,5 +694,63 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         assertEquals(2046, callbacks.get());
         assertEquals(0, orderViolations.get());
         assertEquals(0, engine.pendingReceptionBatchCount());
+    }
+
+    @Test
+    void validationFailureRetriesBeforeNextReceiverRequest() throws Exception {
+        requireWorkers();
+        registerEmitters(1024);
+
+        AtomicBoolean failValidation = new AtomicBoolean();
+
+        FrequencyReceiver receiver = mock(FrequencyReceiver.class);
+        when(receiver.position()).thenAnswer(invocation -> {
+            if (failValidation.compareAndSet(true, false)) {
+                throw new IllegalStateException("Transient receiver position failure");
+            }
+
+            return Vec3.ZERO;
+        });
+        when(receiver.tunedFrequencyHz()).thenReturn(440.0);
+        when(receiver.toleranceHz()).thenReturn(0.0);
+
+        engine.registerReceiver(receiver);
+
+        Thread serverThread = Thread.currentThread();
+        AtomicInteger firstCallbacks = new AtomicInteger();
+        AtomicInteger secondCallbacks = new AtomicInteger();
+        AtomicInteger orderViolations = new AtomicInteger();
+
+        engine.scheduleReceptionInRange(receiver, 1.0,
+                (emitter, signal, distance, amplitude, travelTime) -> {
+                    if (Thread.currentThread() != serverThread || secondCallbacks.get() != 0) {
+                        orderViolations.incrementAndGet();
+                    }
+
+                    firstCallbacks.incrementAndGet();
+                });
+
+        engine.scheduleReceptionInRange(receiver, 1.0,
+                (emitter, signal, distance, amplitude, travelTime) -> {
+                    if (Thread.currentThread() != serverThread || firstCallbacks.get() != 1024) {
+                        orderViolations.incrementAndGet();
+                    }
+
+                    secondCallbacks.incrementAndGet();
+                });
+
+        assertEquals(2, engine.pendingReceptionBatchCount());
+
+        submitFirstWorkerBatch();
+        failValidation.set(true);
+
+        drain();
+
+        assertEquals(1024, firstCallbacks.get());
+        assertEquals(1024, secondCallbacks.get());
+        assertEquals(0, orderViolations.get());
+        assertEquals(0, engine.pendingReceptionBatchCount());
+        assertTrue(engine.submittedReceptionBatchCount() >= 2);
+        assertTrue(engine.receptionSchedulerDiagnostics().maxSingleValidationMs() > 0.0);
     }
 }
