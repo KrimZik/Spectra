@@ -201,7 +201,7 @@ public final class FrequencySableReceptionSnapshot {
         return spans == null ? List.of() : List.copyOf(spans);
     }
 
-    public record WorkerSample(double factor, boolean shipHit, long totalNanos, long worldNanos, long shipNanos, long waveNanos) {}
+    public record WorkerSample(double factor, boolean shipHit, long totalNanos, long geometryNanos, long worldNanos, long shipNanos, long waveNanos) {}
 
     static final class SampleTimings {
         long worldNanos;
@@ -592,13 +592,15 @@ public final class FrequencySableReceptionSnapshot {
 
     public WorkerSample sampleFactor(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave) {
         SampleTimings timings = new SampleTimings();
+
         long started = System.nanoTime();
         boolean shipHit = hasShipIntersections(index);
+        long geometryFinished = System.nanoTime();
 
         double result = factor(index, frequencyHz, reflection, wave, timings);
         long totalNanos = System.nanoTime() - started;
 
-        return new WorkerSample(result, shipHit, totalNanos, timings.worldNanos, timings.shipNanos, timings.waveNanos);
+        return new WorkerSample(result, shipHit, totalNanos, geometryFinished - started, timings.worldNanos, timings.shipNanos, timings.waveNanos);
     }
 
     public double factor(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave) {

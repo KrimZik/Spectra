@@ -939,7 +939,7 @@ class FrequencyMaterialSnapshotTraversalTest {
     }
 
     @Test
-    void snapshotWaveCacheRefreshesAfterMaterialRuleReload() {
+    void snapshotWaveMediumRefreshesAfterMaterialRuleReload() {
         PalettedContainer<BlockState> states = states();
         states.set(1, 0, 0, Blocks.STONE.defaultBlockState());
 

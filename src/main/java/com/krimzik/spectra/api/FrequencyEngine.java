@@ -25,8 +25,6 @@ import net.minecraft.world.phys.Vec3;
 import it.unimi.dsi.fastutil.doubles.Double2IntOpenHashMap;
 import org.slf4j.Logger;
 
-import java.lang.management.ManagementFactory;
-import java.lang.management.ThreadMXBean;
 import java.util.*;
 import java.util.concurrent.atomic.*;
 import java.util.function.BiConsumer;
@@ -149,10 +147,7 @@ public final class FrequencyEngine {
     private long receptionMaxSingleDeliveryNanos;
     private long receptionMaxSingleSyncNanos;
     private long receptionWorkerNanos;
-    private long receptionWorkerCpuNanos;
-    private long receptionWorkerCpuSamples;
     private long receptionMainProcessingNanos;
-    private ThreadMXBean receptionCpuBean;
     private long receptionBatchQueueNanos;
     private long receptionLastWorkerCompletionNanos;
     private long receptionBatchComputeNanos;
@@ -386,6 +381,9 @@ public final class FrequencyEngine {
         private final LongAdder direct = new LongAdder();
         private final LongAdder intersecting = new LongAdder();
         private final LongAdder totalNanos = new LongAdder();
+        private final LongAdder geometryNanos = new LongAdder();
+        private final LongAdder directGeometryNanos = new LongAdder();
+        private final LongAdder intersectingGeometryNanos = new LongAdder();
         private final LongAdder directNanos = new LongAdder();
         private final LongAdder intersectingNanos = new LongAdder();
         private final LongAdder worldNanos = new LongAdder();
@@ -395,6 +393,7 @@ public final class FrequencyEngine {
         void add(FrequencySableReceptionSnapshot.WorkerSample sample) {
             samples.increment();
             totalNanos.add(sample.totalNanos());
+            geometryNanos.add(sample.geometryNanos());
             worldNanos.add(sample.worldNanos());
             shipNanos.add(sample.shipNanos());
             waveNanos.add(sample.waveNanos());
@@ -402,22 +401,25 @@ public final class FrequencyEngine {
             if (sample.shipHit()) {
                 intersecting.increment();
                 intersectingNanos.add(sample.totalNanos());
+                intersectingGeometryNanos.add(sample.geometryNanos());
             } else {
                 direct.increment();
                 directNanos.add(sample.totalNanos());
+                directGeometryNanos.add(sample.geometryNanos());
             }
         }
 
         String summary() {
             long count = samples.sum();
             long total = totalNanos.sum();
+            long geometry = geometryNanos.sum();
             long world = worldNanos.sum();
             long ship = shipNanos.sum();
             long wave = waveNanos.sum();
 
             double average = 0.001 / Math.max(1L, count);
 
-            return String.format(Locale.ROOT, "stride=256 sampled=%d direct=%d intersecting=%d avgTotalUs=%.3f avgWorldInclusiveUs=%.3f avgShipUs=%.3f avgWaveFinalizeUs=%.3f avgOtherUs=%.3f avgDirectUs=%.3f avgIntersectingUs=%.3f", count, direct.sum(), intersecting.sum(), total * average, world * average, ship * average, wave * average, Math.max(0L, total - world - ship - wave) * average, directNanos.sum() * 0.001 / Math.max(1L, direct.sum()), intersectingNanos.sum() * 0.001 / Math.max(1L, intersecting.sum()));
+            return String.format(Locale.ROOT, "stride=256 sampled=%d direct=%d intersecting=%d avgTotalUs=%.3f avgGeometryUs=%.3f avgWorldTraversalUs=%.3f avgShipMaterialUs=%.3f avgWaveUs=%.3f avgOtherUs=%.3f avgDirectUs=%.3f avgIntersectingUs=%.3f avgDirectGeometryUs=%.3f avgIntersectingGeometryUs=%.3f", count, direct.sum(), intersecting.sum(), total * average, geometry * average, world * average, ship * average, wave * average, Math.max(0L, total - geometry - world - ship - wave) * average, directNanos.sum() * 0.001 / Math.max(1L, direct.sum()), intersectingNanos.sum() * 0.001 / Math.max(1L, intersecting.sum()), directGeometryNanos.sum() * 0.001 / Math.max(1L, direct.sum()), intersectingGeometryNanos.sum() * 0.001 / Math.max(1L, intersecting.sum()));
         }
     }
 
@@ -484,8 +486,6 @@ public final class FrequencyEngine {
         final AtomicLong firstRunNanos = new AtomicLong(Long.MAX_VALUE);
         final AtomicLong completedNanos = new AtomicLong();
         final LongAdder workerRunNanos = new LongAdder();
-        final LongAdder workerCpuNanos = new LongAdder();
-        final LongAdder workerCpuSamples = new LongAdder();
 
         volatile double[] results;
         volatile Throwable failure;
@@ -2331,7 +2331,6 @@ public final class FrequencyEngine {
         long capturedTick = batch.receivers.getFirst().capturedTick();
         ReceptionPathSamples pathSamples = receptionPathSamples;
         ReceptionWorkerSamples workerSamples = receptionWorkerSamples;
-        ThreadMXBean cpuBean = receptionCpuBean;
 
         return new FrequencyReceptionFrameQueue.Frame() {
             @Override
@@ -2357,7 +2356,6 @@ public final class FrequencyEngine {
             @Override
             public double[] compute(BooleanSupplier obsolete) {
                 long started = System.nanoTime();
-                long cpuStarted = cpuBean == null ? -1L : cpuBean.getCurrentThreadCpuTime();
                 batch.firstRunNanos.accumulateAndGet(started, Math::min);
 
                 try {
@@ -2425,15 +2423,6 @@ public final class FrequencyEngine {
 
                     return values;
                 } finally {
-                    if (cpuStarted >= 0L) {
-                        long cpuFinished = cpuBean.getCurrentThreadCpuTime();
-
-                        if (cpuFinished >= cpuStarted) {
-                            batch.workerCpuNanos.add(cpuFinished - cpuStarted);
-                            batch.workerCpuSamples.increment();
-                        }
-                    }
-
                     long finished = System.nanoTime();
                     batch.workerRunNanos.add(finished - started);
                     batch.completedNanos.accumulateAndGet(finished, Math::max);
@@ -2900,8 +2889,6 @@ public final class FrequencyEngine {
 
                         receptionWorkerNanos += worker;
                         receptionLastWorkerCompletionNanos = Math.max(receptionLastWorkerCompletionNanos, completed);
-                        receptionWorkerCpuNanos += batch.workerCpuNanos.sum();
-                        receptionWorkerCpuSamples += batch.workerCpuSamples.sum();
                         receptionBatchQueueNanos += queued;
                         receptionBatchComputeNanos += computing;
                         receptionBatchReadyNanos += ready;
@@ -3140,32 +3127,6 @@ public final class FrequencyEngine {
         checkRunning();
 
         return new ReceptionSchedulerDiagnostics(receptionHeadBlockedTicks, receptionReadyBehindHeadTicks, receptionPeakReadyBehindHead, receptionOverBudgetTicks, receptionWorstTickPrepareNanos * 1.0e-6, receptionWorstTickSnapshotNanos * 1.0e-6, receptionWorstTickValidationNanos * 1.0e-6, receptionWorstTickDeliveryNanos * 1.0e-6, receptionWorstTickSyncNanos * 1.0e-6, receptionWorstTickOtherNanos * 1.0e-6, receptionMaxSingleValidationNanos * 1.0e-6, receptionMaxSingleDeliveryNanos * 1.0e-6, receptionMaxSingleSyncNanos * 1.0e-6);
-    }
-
-    void enableReceptionCpuProfiling() {
-        checkRunning();
-
-        ThreadMXBean bean = ManagementFactory.getThreadMXBean();
-
-        if (!bean.isCurrentThreadCpuTimeSupported()) {
-            return;
-        }
-
-        if (!bean.isThreadCpuTimeEnabled()) {
-            try {
-                bean.setThreadCpuTimeEnabled(true);
-            } catch (SecurityException | UnsupportedOperationException exception) {
-                return;
-            }
-        }
-
-        receptionCpuBean = bean;
-    }
-
-    double receptionWorkerCpuMs() {
-        checkRunning();
-
-        return receptionCpuBean == null || receptionWorkerCpuSamples == 0L ? Double.NaN : receptionWorkerCpuNanos * 1.0e-6;
     }
 
     long receptionLastWorkerCompletionNanos() {
