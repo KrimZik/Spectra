@@ -16,6 +16,7 @@ import org.mockito.MockedStatic;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -25,6 +26,7 @@ import static org.mockito.Mockito.*;
 class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
     private MockedStatic<FrequencySpace> space;
     private MockedStatic<SubLevelContainer> sable;
+    private final AtomicLong simulatedGameTick = new AtomicLong();
 
     @BeforeEach
     void prepare() {
@@ -33,6 +35,8 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         sable.when(() -> SubLevelContainer.getContainer(level)).thenReturn(null);
 
         when(level.getChunkSource()).thenReturn(mock(ServerChunkCache.class));
+        simulatedGameTick.set(0L);
+        when(level.getGameTime()).thenAnswer(invocation -> simulatedGameTick.get());
 
         FrequencyMaterialAttenuation.setEnabled(true);
     }
@@ -66,6 +70,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
 
         while (engine.submittedReceptionBatchCount() == 0 && System.nanoTime() < deadline) {
+            simulatedGameTick.incrementAndGet();
             engine.processCompletedReceptionBatches();
             Thread.sleep(1);
         }
@@ -77,6 +82,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
 
         while (engine.pendingReceptionBatchCount() != 0 && System.nanoTime() < deadline) {
+            simulatedGameTick.incrementAndGet();
             engine.processCompletedReceptionBatches();
             Thread.sleep(1);
         }

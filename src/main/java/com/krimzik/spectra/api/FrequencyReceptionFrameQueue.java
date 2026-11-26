@@ -70,6 +70,7 @@ final class FrequencyReceptionFrameQueue {
     private final Thread serverThread;
     private final Predicate<Runnable> submitter;
     private final Consumer<Throwable> failureHandler;
+    private final Runnable completionSignal;
     private final int workers;
     private final int capacity;
     private final Object pendingLock = new Object();
@@ -84,10 +85,11 @@ final class FrequencyReceptionFrameQueue {
     private boolean preferLatest;
     private volatile boolean stopped;
 
-    FrequencyReceptionFrameQueue(Predicate<Runnable> submitter, Consumer<Throwable> failureHandler, int workers, int capacity) {
+    FrequencyReceptionFrameQueue(Predicate<Runnable> submitter, Consumer<Throwable> failureHandler, Runnable completionSignal, int workers, int capacity) {
         this.serverThread = Thread.currentThread();
         this.submitter = Objects.requireNonNull(submitter);
         this.failureHandler = Objects.requireNonNull(failureHandler);
+        this.completionSignal = Objects.requireNonNull(completionSignal);
         if (workers < 1 || capacity < 1) {
             throw new IllegalArgumentException("Invalid reception queue limits");
         }
@@ -338,12 +340,23 @@ final class FrequencyReceptionFrameQueue {
             } catch (Throwable exception) {
                 failure = exception;
             } finally {
+                boolean published = false;
+
                 synchronized (pendingLock) {
                     if (!stopped) {
                         finished.add(new Finished(work, values, failure));
+                        published = true;
                     }
 
                     runningComputations--;
+                }
+
+                if (published) {
+                    try {
+                        completionSignal.run();
+                    } catch (RuntimeException exception) {
+                        failureHandler.accept(exception);
+                    }
                 }
             }
         }

@@ -26,6 +26,7 @@ import it.unimi.dsi.fastutil.doubles.Double2IntOpenHashMap;
 import org.slf4j.Logger;
 
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
@@ -157,6 +158,21 @@ public final class FrequencyEngine {
     private int receptionBatchProfileCount;
     private ReceptionPathSamples receptionPathSamples;
     private ReceptionWorkerSamples receptionWorkerSamples;
+
+    private final AtomicBoolean receptionCompletionQueued = new AtomicBoolean();
+    private volatile boolean receptionWakeupsBlocked;
+
+    private long receptionBudgetTick = Long.MIN_VALUE;
+    private long receptionBudgetSpentNanos;
+    private int receptionCompletionWakeups;
+
+    private long receptionTelemetryTick = Long.MIN_VALUE;
+    private int receptionTelemetrySlot;
+    private long receptionTelemetryPrepareStart;
+    private long receptionTelemetrySnapshotStart;
+    private long receptionTelemetryValidationStart;
+    private long receptionTelemetryDeliveryStart;
+    private long receptionTelemetrySyncStart;
 
     private final long[] receptionActiveTickNanos = new long[256];
     private int receptionActiveTickCount;
@@ -2275,9 +2291,29 @@ public final class FrequencyEngine {
         };
     }
 
+    private void scheduleReceptionCompletion() {
+        if (receptionWakeupsBlocked || !receptionCompletionQueued.compareAndSet(false, true)) {
+            return;
+        }
+
+        try {
+            level.getServer().execute(() -> {
+                receptionCompletionQueued.set(false);
+
+                if (!stopped) {
+                    receptionCompletionWakeups++;
+                    processCompletedReceptionBatches();
+                }
+            });
+        } catch (RuntimeException exception) {
+            receptionCompletionQueued.set(false);
+            LOGGER.warn("Unable to schedule reception completion", exception);
+        }
+    }
+
     private FrequencyReceptionFrameQueue receptionFrames() {
         if (receptionFrameQueue == null) {
-            receptionFrameQueue = new FrequencyReceptionFrameQueue(task -> FrequencyApi.workers(level.getServer()).execute(task), exception -> LOGGER.error("Reception frame failed", exception), Math.max(1, FrequencyMaterialConfig.workerThreads()), MAX_QUEUED_RECEPTION);
+            receptionFrameQueue = new FrequencyReceptionFrameQueue(task -> FrequencyApi.workers(level.getServer()).execute(task), exception -> LOGGER.error("Reception frame failed", exception), this::scheduleReceptionCompletion, Math.max(1, FrequencyMaterialConfig.workerThreads()), MAX_QUEUED_RECEPTION);
         }
 
         return receptionFrameQueue;
@@ -2747,9 +2783,23 @@ public final class FrequencyEngine {
             throw new IllegalStateException("Reception completion requires the server thread");
         }
 
+        long gameTick = level.getGameTime();
+        if (gameTick != receptionBudgetTick) {
+            receptionBudgetTick = gameTick;
+            receptionBudgetSpentNanos = 0L;
+            receptionWakeupsBlocked = false;
+        }
+
+        long remaining = RECEPTION_TICK_BUDGET_NS - receptionBudgetSpentNanos;
+
+        if (remaining <= RECEPTION_BUDGET_HEADROOM_NS) {
+            receptionWakeupsBlocked = true;
+            return;
+        }
+
         long tickStart = System.nanoTime();
         boolean hadWork = pendingReceptionBatchCount() != 0;
-        long deadline = tickStart + RECEPTION_TICK_BUDGET_NS;
+        long deadline = tickStart + remaining;
         long workDeadline = deadline - RECEPTION_BUDGET_HEADROOM_NS;
         long prepareBefore = receptionPrepareNanos;
         long snapshotBefore = receptionSnapshotNanos;
@@ -2990,27 +3040,44 @@ public final class FrequencyEngine {
                 receptionFrameQueue.process(workDeadline);
             }
         } finally {
+            long elapsed = System.nanoTime() - tickStart;
+            receptionBudgetSpentNanos += elapsed;
+
+            if (receptionBudgetSpentNanos + RECEPTION_BUDGET_HEADROOM_NS >= RECEPTION_TICK_BUDGET_NS) {
+                receptionWakeupsBlocked = true;
+            }
+
             if (hadWork) {
-                long elapsed = System.nanoTime() - tickStart;
+                if (receptionTelemetryTick != gameTick) {
+                    receptionTelemetryTick = gameTick;
+                    receptionTelemetrySlot = receptionActiveTickCount++ % receptionActiveTickNanos.length;
+                    receptionActiveTickNanos[receptionTelemetrySlot] = 0L;
 
-                receptionActiveTickNanos[receptionActiveTickCount++ % receptionActiveTickNanos.length] = elapsed;
+                    receptionTelemetryPrepareStart = prepareBefore;
+                    receptionTelemetrySnapshotStart = snapshotBefore;
+                    receptionTelemetryValidationStart = validationBefore;
+                    receptionTelemetryDeliveryStart = deliveryBefore;
+                    receptionTelemetrySyncStart = syncBefore;
+                }
 
-                if (elapsed > RECEPTION_TICK_BUDGET_NS) {
+                long previous = receptionActiveTickNanos[receptionTelemetrySlot];
+                long total = previous + elapsed;
+
+                receptionActiveTickNanos[receptionTelemetrySlot] = total;
+
+                if (previous <= RECEPTION_TICK_BUDGET_NS && total > RECEPTION_TICK_BUDGET_NS) {
                     receptionOverBudgetTicks++;
                 }
 
-                if (elapsed > receptionMaxTickNanos) {
-                    receptionMaxTickNanos = elapsed;
-
-                    receptionWorstTickPrepareNanos = receptionPrepareNanos - prepareBefore;
-                    receptionWorstTickSnapshotNanos = receptionSnapshotNanos - snapshotBefore;
-                    receptionWorstTickValidationNanos = receptionValidationNanos - validationBefore;
-                    receptionWorstTickDeliveryNanos = receptionDeliveryNanos - deliveryBefore;
-                    receptionWorstTickSyncNanos = receptionSyncNanos - syncBefore;
-
+                if (total > receptionMaxTickNanos) {
+                    receptionMaxTickNanos = total;
+                    receptionWorstTickPrepareNanos = receptionPrepareNanos - receptionTelemetryPrepareStart;
+                    receptionWorstTickSnapshotNanos = receptionSnapshotNanos - receptionTelemetrySnapshotStart;
+                    receptionWorstTickValidationNanos = receptionValidationNanos - receptionTelemetryValidationStart;
+                    receptionWorstTickDeliveryNanos = receptionDeliveryNanos - receptionTelemetryDeliveryStart;
+                    receptionWorstTickSyncNanos = receptionSyncNanos - receptionTelemetrySyncStart;
                     long measured = receptionWorstTickPrepareNanos + receptionWorstTickSnapshotNanos + receptionWorstTickValidationNanos + receptionWorstTickDeliveryNanos + receptionWorstTickSyncNanos;
-
-                    receptionWorstTickOtherNanos = Math.max(0L, elapsed - measured);
+                    receptionWorstTickOtherNanos = Math.max(0L, total - measured);
                 }
             }
         }
@@ -3065,7 +3132,7 @@ public final class FrequencyEngine {
         double inverse = 1.0e-6 / Math.max(1, receptionBatchProfileCount);
         double parallelism = receptionWorkerNanos / (double) Math.max(1L, receptionBatchComputeNanos);
 
-        return String.format(Locale.ROOT, "batches=%d avgQueueMs=%.3f avgComputeSpanMs=%.3f avgReadyWaitMs=%.3f avgBatchLatencyMs=%.3f maxReadyWaitMs=%.3f effectiveWorkersPerBatch=%.2f", receptionBatchProfileCount, receptionBatchQueueNanos * inverse, receptionBatchComputeNanos * inverse, receptionBatchReadyNanos * inverse, receptionBatchLatencyNanos * inverse, receptionBatchMaxReadyNanos * 1.0e-6, parallelism);
+        return String.format(Locale.ROOT, "batches=%d avgQueueMs=%.3f avgComputeSpanMs=%.3f avgReadyWaitMs=%.3f avgBatchLatencyMs=%.3f maxReadyWaitMs=%.3f effectiveWorkersPerBatch=%.2f  completionWakeups=%d", receptionBatchProfileCount, receptionBatchQueueNanos * inverse, receptionBatchComputeNanos * inverse, receptionBatchReadyNanos * inverse, receptionBatchLatencyNanos * inverse, receptionBatchMaxReadyNanos * 1.0e-6, parallelism, receptionCompletionWakeups);
     }
 
     String receptionWorkerSamplesSummary() {
@@ -3074,6 +3141,7 @@ public final class FrequencyEngine {
     }
 
     void shutdown() {
+        receptionWakeupsBlocked = true;
         if (receptionFrameQueue != null) {
             receptionFrameQueue.shutdown();
             receptionFrameQueue = null;
