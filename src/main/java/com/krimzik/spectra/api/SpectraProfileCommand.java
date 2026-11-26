@@ -122,6 +122,16 @@ public final class SpectraProfileCommand {
                                                         IntegerArgumentType.getInteger(context, "emitters"),
                                                         IntegerArgumentType.getInteger(context, "receivers"),
                                                         true
+                                                )))))
+                        .then(Commands.literal("threaded_batch_raw")
+                                .then(Commands.argument("emitters", IntegerArgumentType.integer(1024, 20000))
+                                        .then(Commands.argument("receivers", IntegerArgumentType.integer(1, 3000))
+                                                .executes(context -> profileThreaded(
+                                                        context.getSource(),
+                                                        IntegerArgumentType.getInteger(context, "emitters"),
+                                                        IntegerArgumentType.getInteger(context, "receivers"),
+                                                        true,
+                                                        false
                                                 ))))));
         event.getDispatcher().register(
                 Commands.literal("spectra_profile_material_lookup")
@@ -459,6 +469,10 @@ public final class SpectraProfileCommand {
     }
 
     private static int profileThreaded(CommandSourceStack source, int emitterCount, int receiverCount, boolean batched) {
+        return profileThreaded(source, emitterCount, receiverCount, batched, true);
+    }
+
+    private static int profileThreaded(CommandSourceStack source, int emitterCount, int receiverCount, boolean batched, boolean sampled) {
         if (activeThreadedProfile != null) {
             source.sendFailure(Component.literal("A threaded reception profile is already running"));
             return 0;
@@ -466,7 +480,12 @@ public final class SpectraProfileCommand {
 
         ServerLevel level = source.getLevel();
         FrequencyEngine engine = new FrequencyEngine(level);
-        engine.enableReceptionPathSampling();
+        engine.enableReceptionCpuProfiling();
+
+        if (sampled) {
+            engine.enableReceptionPathSampling();
+        }
+
         ThreadedProfile profile = new ThreadedProfile(level, engine, emitterCount, receiverCount);
 
         try {
@@ -522,7 +541,7 @@ public final class SpectraProfileCommand {
             profile.immediateCallbacks = profile.callbacks;
             profile.queued = engine.pendingReceptionBatchCount();
 
-            LOGGER.info("[SPECTRA-PROFILE] THREADED_MODE batched={}", batched);
+            LOGGER.info("[SPECTRA-PROFILE] THREADED_MODE batched={} sampled={}", batched, sampled);
             LOGGER.info("[SPECTRA-PROFILE] THREADED_DECISION reason={} materials={} reflection={} workers={}", engine.lastReceptionDecision(), FrequencyMaterialAttenuation.enabled(), FrequencyMaterialConfig.reflectionEnabled(), FrequencyMaterialConfig.workerThreads());
 
             if (profile.queued == 0) {
@@ -577,7 +596,8 @@ public final class SpectraProfileCommand {
 
         try {
             double submitMs = profile.submitNanos / 1_000_000.0;
-            double completionMs = profile.completionNanos / 1_000_000.0;
+            double completionMs = profile.engine.receptionMainProcessingMs();
+            double tickEventMs = profile.completionNanos / 1_000_000.0;
             double mainMs = submitMs + completionMs;
             double wallMs = (System.nanoTime() - profile.startedNanos) / 1_000_000.0;
 
@@ -588,6 +608,7 @@ public final class SpectraProfileCommand {
             }
 
             LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] THREADED_RECEPTION status=%s emitters=%d receivers=%d threads=%d queued=%d immediateCallbacks=%d expectedCallbacks=%d actualCallbacks=%d offThread=%s submitMainMs=%.3f completionMainMs=%.3f totalMainMs=%.3f wallMs=%.3f submitAllocated=%d B", timedOut ? "TIMEOUT" : "COMPLETE", profile.emitters, profile.receivers, FrequencyMaterialConfig.workerThreads(), profile.queued, profile.immediateCallbacks, expectedCallbacks[0], profile.callbacks, profile.offThread, submitMs, completionMs, mainMs, wallMs, profile.submitAllocated));
+            LOGGER.info("[SPECTRA-PROFILE] MAIN_THREAD_ACCOUNTING tickEventMs={} allReceptionProcessingMs={}", String.format(Locale.ROOT, "%.3f", tickEventMs), String.format(Locale.ROOT, "%.3f", completionMs));
             LOGGER.info("[SPECTRA-PROFILE] SHARED_RECEPTION submittedBatches={} inFlightBatches={} peakInFlightBatches={} outstandingRequests={}", profile.engine.submittedReceptionBatchCount(), profile.engine.inFlightReceptionBatchCount(), profile.engine.peakInFlightReceptionBatchCount(), profile.engine.pendingReceptionBatchCount());
 
             var stages = profile.engine.receptionTimings();
@@ -595,6 +616,10 @@ public final class SpectraProfileCommand {
             double occupancy = wallMs > 0.0 ? 100.0 * stages.workerThreadRunMs() / (workers * wallMs) : 0.0;
 
             LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] WORKER_UTILIZATION estimatedTaskOccupancyPct=%.2f workerThreadRunMs=%.3f workerCapacityMs=%.3f", occupancy, stages.workerThreadRunMs(), workers * wallMs));
+
+            double workerCpuMs = profile.engine.receptionWorkerCpuMs();
+            double cpuToElapsed = stages.workerThreadRunMs() > 0.0 ? 100.0 * workerCpuMs / stages.workerThreadRunMs() : Double.NaN;
+            LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] WORKER_CPU cpuMs=%.3f elapsedMs=%.3f cpuToElapsedPct=%.2f", workerCpuMs, stages.workerThreadRunMs(), cpuToElapsed));
             LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] RECEPTION_STAGES prepareMs=%.3f snapshotMs=%.3f validationMs=%.3f deliveryMs=%.3f synchronousMs=%.3f workerThreadRunMs=%.3f p95ActiveTickMs=%.3f maxActiveTickMs=%.3f activeTicks=%d adaptiveSyncRequests=%d materialValidationMs=%.3f emitterValidationMs=%.3f", stages.prepareMs(), stages.snapshotMs(), stages.validationMs(), stages.deliveryMs(), stages.synchronousMs(), stages.workerThreadRunMs(), stages.p95ActiveTickMs(), stages.maxActiveTickMs(), stages.activeTicks(), stages.adaptiveSyncRequests(), stages.materialValidationMs(), stages.emitterValidationMs()));
             LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] SNAPSHOT_CAPTURE pathsMs=%.3f worldMs=%.3f otherMs=%.3f", stages.snapshotPathsMs(), stages.snapshotWorldMs(), Math.max(0.0, stages.snapshotMs() - stages.snapshotPathsMs() - stages.snapshotWorldMs())));
 

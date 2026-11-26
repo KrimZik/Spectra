@@ -25,11 +25,10 @@ import net.minecraft.world.phys.Vec3;
 import it.unimi.dsi.fastutil.doubles.Double2IntOpenHashMap;
 import org.slf4j.Logger;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.util.*;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicIntegerArray;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.LongAdder;
+import java.util.concurrent.atomic.*;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -150,6 +149,10 @@ public final class FrequencyEngine {
     private long receptionMaxSingleDeliveryNanos;
     private long receptionMaxSingleSyncNanos;
     private long receptionWorkerNanos;
+    private long receptionWorkerCpuNanos;
+    private long receptionWorkerCpuSamples;
+    private long receptionMainProcessingNanos;
+    private ThreadMXBean receptionCpuBean;
     private long receptionBatchQueueNanos;
     private long receptionBatchComputeNanos;
     private long receptionBatchReadyNanos;
@@ -476,9 +479,12 @@ public final class FrequencyEngine {
         final double[] amplitudes;
         final double[] travelTimes;
         final AtomicIntegerArray invalidReceivers;
+        final AtomicInteger remainingPublications;
         final AtomicLong firstRunNanos = new AtomicLong(Long.MAX_VALUE);
         final AtomicLong completedNanos = new AtomicLong();
         final LongAdder workerRunNanos = new LongAdder();
+        final LongAdder workerCpuNanos = new LongAdder();
+        final LongAdder workerCpuSamples = new LongAdder();
 
         volatile double[] results;
         volatile Throwable failure;
@@ -499,6 +505,7 @@ public final class FrequencyEngine {
             this.travelTimes = new double[total];
             this.invalidReceivers = new AtomicIntegerArray(receivers.size());
             this.remainingParts = parts;
+            this.remainingPublications = new AtomicInteger(parts);
         }
     }
 
@@ -2323,6 +2330,7 @@ public final class FrequencyEngine {
         long capturedTick = batch.receivers.getFirst().capturedTick();
         ReceptionPathSamples pathSamples = receptionPathSamples;
         ReceptionWorkerSamples workerSamples = receptionWorkerSamples;
+        ThreadMXBean cpuBean = receptionCpuBean;
 
         return new FrequencyReceptionFrameQueue.Frame() {
             @Override
@@ -2341,8 +2349,14 @@ public final class FrequencyEngine {
             }
 
             @Override
+            public boolean notifyWhenPublished() {
+                return batch.remainingPublications.decrementAndGet() == 0;
+            }
+
+            @Override
             public double[] compute(BooleanSupplier obsolete) {
                 long started = System.nanoTime();
+                long cpuStarted = cpuBean == null ? -1L : cpuBean.getCurrentThreadCpuTime();
                 batch.firstRunNanos.accumulateAndGet(started, Math::min);
 
                 try {
@@ -2410,6 +2424,15 @@ public final class FrequencyEngine {
 
                     return values;
                 } finally {
+                    if (cpuStarted >= 0L) {
+                        long cpuFinished = cpuBean.getCurrentThreadCpuTime();
+
+                        if (cpuFinished >= cpuStarted) {
+                            batch.workerCpuNanos.add(cpuFinished - cpuStarted);
+                            batch.workerCpuSamples.increment();
+                        }
+                    }
+
                     long finished = System.nanoTime();
                     batch.workerRunNanos.add(finished - started);
                     batch.completedNanos.accumulateAndGet(finished, Math::max);
@@ -2605,13 +2628,17 @@ public final class FrequencyEngine {
             }
 
             SharedReceptionBatch batch = new SharedReceptionBatch(group, snapshots, offsets, receptionWorldEpoch, parts);
+            FrequencyReceptionFrameQueue.Frame[] work = new FrequencyReceptionFrameQueue.Frame[parts];
+
             for (int part = 0; part < parts; part++) {
                 int from = (int) ((long) pathCount * part / parts);
                 int to = (int) ((long) pathCount * (part + 1) / parts);
 
-                if (!frames.offer(frameFor(batch, group.getFirst().reflection(), from, to))) {
-                    throw new IllegalStateException("Reception frame submission rejected");
-                }
+                work[part] = frameFor(batch, group.getFirst().reflection(), from, to);
+            }
+
+            if (!frames.offerOneShotGroup(work)) {
+                throw new IllegalStateException("Reception frame submission rejected");
             }
 
             activeReception.addLast(batch);
@@ -2871,6 +2898,8 @@ public final class FrequencyEngine {
                         long ready = Math.max(0L, collected - completed);
 
                         receptionWorkerNanos += worker;
+                        receptionWorkerCpuNanos += batch.workerCpuNanos.sum();
+                        receptionWorkerCpuSamples += batch.workerCpuSamples.sum();
                         receptionBatchQueueNanos += queued;
                         receptionBatchComputeNanos += computing;
                         receptionBatchReadyNanos += ready;
@@ -3080,6 +3109,7 @@ public final class FrequencyEngine {
                     receptionWorstTickOtherNanos = Math.max(0L, total - measured);
                 }
             }
+            receptionMainProcessingNanos += System.nanoTime() - tickStart;
         }
     }
 
@@ -3108,6 +3138,37 @@ public final class FrequencyEngine {
         checkRunning();
 
         return new ReceptionSchedulerDiagnostics(receptionHeadBlockedTicks, receptionReadyBehindHeadTicks, receptionPeakReadyBehindHead, receptionOverBudgetTicks, receptionWorstTickPrepareNanos * 1.0e-6, receptionWorstTickSnapshotNanos * 1.0e-6, receptionWorstTickValidationNanos * 1.0e-6, receptionWorstTickDeliveryNanos * 1.0e-6, receptionWorstTickSyncNanos * 1.0e-6, receptionWorstTickOtherNanos * 1.0e-6, receptionMaxSingleValidationNanos * 1.0e-6, receptionMaxSingleDeliveryNanos * 1.0e-6, receptionMaxSingleSyncNanos * 1.0e-6);
+    }
+
+    void enableReceptionCpuProfiling() {
+        checkRunning();
+
+        ThreadMXBean bean = ManagementFactory.getThreadMXBean();
+
+        if (!bean.isCurrentThreadCpuTimeSupported()) {
+            return;
+        }
+
+        if (!bean.isThreadCpuTimeEnabled()) {
+            try {
+                bean.setThreadCpuTimeEnabled(true);
+            } catch (SecurityException | UnsupportedOperationException exception) {
+                return;
+            }
+        }
+
+        receptionCpuBean = bean;
+    }
+
+    double receptionWorkerCpuMs() {
+        checkRunning();
+
+        return receptionCpuBean == null || receptionWorkerCpuSamples == 0L ? Double.NaN : receptionWorkerCpuNanos * 1.0e-6;
+    }
+
+    double receptionMainProcessingMs() {
+        checkRunning();
+        return receptionMainProcessingNanos * 1.0e-6;
     }
 
     void enableReceptionPathSampling() {

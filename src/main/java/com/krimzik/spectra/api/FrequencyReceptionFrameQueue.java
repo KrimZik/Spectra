@@ -16,6 +16,11 @@ final class FrequencyReceptionFrameQueue {
         long capturedTick();
         double[] compute(BooleanSupplier obsolete);
         int deliver(double[] values, int offset, long deadlineNanos);
+
+        default boolean notifyWhenPublished() {
+            return true;
+        }
+
         default void failed(Throwable failure) {}
     }
 
@@ -142,6 +147,62 @@ final class FrequencyReceptionFrameQueue {
             if (!replacement) {
                 outstanding++;
             }
+        }
+
+        startWorkers();
+        return true;
+    }
+
+    boolean offerOneShotGroup(Frame[] frames) {
+        checkThread();
+        Objects.requireNonNull(frames);
+
+        if (stopped) {
+            return false;
+        }
+
+        if (frames.length == 0) {
+            return true;
+        }
+
+        Object[] keys = new Object[frames.length];
+
+        for (int i = 0; i < frames.length; i++) {
+            Frame frame = Objects.requireNonNull(frames[i]);
+
+            if (frame.latestOnly()) {
+                throw new IllegalArgumentException("Grouped frames must be one-shot");
+            }
+
+            Object key = Objects.requireNonNull(frame.receiverKey());
+
+            if (states.containsKey(key)) {
+                throw new IllegalArgumentException("Frame key is already registered");
+            }
+
+            for (int j = 0; j < i; j++) {
+                if (keys[j] == key) {
+                    throw new IllegalArgumentException("Duplicate frame key");
+                }
+            }
+
+            keys[i] = key;
+        }
+
+        synchronized (pendingLock) {
+            if (frames.length > capacity - outstanding) {
+                return false;
+            }
+
+            for (int i = 0; i < frames.length; i++) {
+                State state = new State();
+                state.oneShotBusy = true;
+
+                states.put(keys[i], state);
+                pendingOneShot.addLast(new Work(frames[i], keys[i], state, false));
+            }
+
+            outstanding += frames.length;
         }
 
         startWorkers();
@@ -353,7 +414,9 @@ final class FrequencyReceptionFrameQueue {
 
                 if (published) {
                     try {
-                        completionSignal.run();
+                        if (work.frame.notifyWhenPublished()) {
+                            completionSignal.run();
+                        }
                     } catch (RuntimeException exception) {
                         failureHandler.accept(exception);
                     }

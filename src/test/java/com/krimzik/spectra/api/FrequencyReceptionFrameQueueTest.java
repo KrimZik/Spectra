@@ -85,4 +85,74 @@ class FrequencyReceptionFrameQueueTest {
             executor.shutdownNow();
         }
     }
+
+    @Test
+    void groupedFramesNotifyOnlyAfterEveryPartFinishes() throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        AtomicInteger remaining = new AtomicInteger(2);
+        AtomicInteger notifications = new AtomicInteger();
+        AtomicInteger deliveries = new AtomicInteger();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+
+        CountDownLatch notified = new CountDownLatch(1);
+
+        FrequencyReceptionFrameQueue queue = new FrequencyReceptionFrameQueue(task -> {executor.execute(task);return true;}, failure::set, () -> {notifications.incrementAndGet();notified.countDown();}, 2, 2);
+
+        try {
+            FrequencyReceptionFrameQueue.Frame[] frames = new FrequencyReceptionFrameQueue.Frame[2];
+
+            for (int i = 0; i < frames.length; i++) {
+                Object key = new Object();
+
+                frames[i] = new FrequencyReceptionFrameQueue.Frame() {
+                    @Override
+                    public Object receiverKey() {
+                        return key;
+                    }
+
+                    @Override
+                    public boolean latestOnly() {
+                        return false;
+                    }
+
+                    @Override
+                    public long capturedTick() {
+                        return 0L;
+                    }
+
+                    @Override
+                    public double[] compute(BooleanSupplier obsolete) {
+                        return new double[]{1.0};
+                    }
+
+                    @Override
+                    public boolean notifyWhenPublished() {
+                        return remaining.decrementAndGet() == 0;
+                    }
+
+                    @Override
+                    public int deliver(double[] values, int offset, long deadlineNanos) {
+                        deliveries.incrementAndGet();
+                        return values.length;
+                    }
+                };
+            }
+
+            assertTrue(queue.offerOneShotGroup(frames));
+            assertTrue(notified.await(5, TimeUnit.SECONDS));
+
+            assertEquals(1, notifications.get());
+            assertEquals(0, deliveries.get());
+
+            queue.process(System.nanoTime() + TimeUnit.SECONDS.toNanos(2));
+
+            assertEquals(2, deliveries.get());
+            assertEquals(0, queue.pendingCount());
+            assertNull(failure.get());
+        } finally {
+            queue.shutdown();
+            executor.shutdownNow();
+        }
+    }
 }
