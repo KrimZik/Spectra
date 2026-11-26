@@ -600,6 +600,7 @@ public final class SpectraProfileCommand {
 
             var dense = profile.engine.denseReceptionDiagnostics();
             LOGGER.info("[SPECTRA-PROFILE] DENSE_SNAPSHOT eligibleBatches={} blockedLive={} blockedPartial={} shipChecksRequired={} blockedRevision={} fastReceivers={} fastPaths={} boundsMs={} inputsMs={}", dense.eligibleBatches(), dense.blockedLive(), dense.blockedPartial(), dense.blockedShips(), dense.blockedRevision(), dense.fastReceivers(), dense.fastPaths(), String.format(Locale.ROOT, "%.3f", dense.boundsMs()), String.format(Locale.ROOT, "%.3f", dense.inputsMs()));
+            LOGGER.info("[SPECTRA-PROFILE] SHARED_EMITTER_FRAME {}", profile.engine.sharedEmitterFrameSummary());
             LOGGER.info("[SPECTRA-PROFILE] SNAPSHOT_PATH_SAMPLES {}", profile.engine.receptionPathSamplesSummary());
             LOGGER.info("[SPECTRA-PROFILE] WORKER_SAMPLES {}", profile.engine.receptionWorkerSamplesSummary());
             LOGGER.info("[SPECTRA-PROFILE] WORKER_PIPELINE {}", profile.engine.receptionWorkerPipelineSummary());

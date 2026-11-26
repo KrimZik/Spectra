@@ -136,6 +136,8 @@ public final class FrequencyEngine {
     private int receptionDenseBlockedRevisionBatches;
     private long receptionDenseFastReceivers;
     private long receptionDenseFastPaths;
+    private long receptionSharedFrameReceivers;
+    private long receptionSharedFramePaths;
     private long receptionValidationNanos;
     private long receptionMaterialValidationNanos;
     private long receptionEmitterValidationNanos;
@@ -178,8 +180,47 @@ public final class FrequencyEngine {
     private record PreparedReception(ReceptionRequest request, Vec3 position, double frequency, double tolerance, boolean reflection, List<ParallelCandidate> candidates, List<? extends SubLevelAccess> ships, long emitterSetRevision, long capturedTick) {}
     private record FixedFrameEmitter(FrequencyEmitter emitter, FrequencySignal signal, Vec3 position) {}
 
+    private static final class DenseCandidateList extends AbstractList<ParallelCandidate> implements RandomAccess {
+        private final FixedFrameEmitter[] states;
+        private final List<Vec3> positions;
+        private final Vec3 receiverPosition;
+
+        DenseCandidateList(FixedFrameEmitter[] states, List<Vec3> positions, Vec3 receiverPosition) {
+            this.states = states;
+            this.positions = positions;
+            this.receiverPosition = receiverPosition;
+        }
+
+        @Override
+        public ParallelCandidate get(int index) {
+            FixedFrameEmitter state = states[Objects.checkIndex(index, states.length)];
+            return new ParallelCandidate(state.emitter(), state.signal(), state.position(), state.position().distanceToSqr(receiverPosition));
+        }
+
+        @Override
+        public int size() {
+            return states.length;
+        }
+    }
+
     private final class FixedEmitterFrame {
         private final IdentityHashMap<FrequencyBucket, FixedFrameEmitter[]> buckets = new IdentityHashMap<>();
+
+        private boolean denseChecked;
+        private FixedFrameEmitter[] denseStates;
+        private List<Vec3> densePositions;
+
+        private double registeredMinHz;
+        private double registeredMaxHz;
+        private double signalMinHz;
+        private double signalMaxHz;
+
+        private double minX;
+        private double minY;
+        private double minZ;
+        private double maxX;
+        private double maxY;
+        private double maxZ;
 
         FixedFrameEmitter[] states(FrequencyBucket bucket) {
             FixedFrameEmitter[] cached = buckets.get(bucket);
@@ -189,9 +230,9 @@ public final class FrequencyEngine {
             }
 
             FixedFrameEmitter[] states = new FixedFrameEmitter[bucket.size];
+
             for (int i = 0; i < bucket.size; i++) {
                 FrequencyEmitter emitter = bucket.get(i);
-
                 if (!emitter.isEmitting()) {
                     continue;
                 }
@@ -201,6 +242,105 @@ public final class FrequencyEngine {
 
             buckets.put(bucket, states);
             return states;
+        }
+
+        private void prepareDense() {
+            denseChecked = true;
+
+            int count = emitters.size();
+            if (count < 512 || fixedEmitterPositions.size() != count || byFrequency.isEmpty()) {
+                return;
+            }
+
+            FixedFrameEmitter[] captured = new FixedFrameEmitter[count];
+            Vec3[] positions = new Vec3[count];
+
+            double lowX = Double.POSITIVE_INFINITY;
+            double lowY = Double.POSITIVE_INFINITY;
+            double lowZ = Double.POSITIVE_INFINITY;
+            double highX = Double.NEGATIVE_INFINITY;
+            double highY = Double.NEGATIVE_INFINITY;
+            double highZ = Double.NEGATIVE_INFINITY;
+
+            double lowSignal = Double.POSITIVE_INFINITY;
+            double highSignal = Double.NEGATIVE_INFINITY;
+
+            int index = 0;
+
+            for (FrequencyBucket bucket : byFrequency.values()) {
+                for (FixedFrameEmitter state : states(bucket)) {
+                    if (state == null || index >= count) {
+                        return;
+                    }
+
+                    Vec3 position = state.position();
+
+                    captured[index] = state;
+                    positions[index] = position;
+                    index++;
+
+                    lowX = Math.min(lowX, position.x);
+                    lowY = Math.min(lowY, position.y);
+                    lowZ = Math.min(lowZ, position.z);
+
+                    highX = Math.max(highX, position.x);
+                    highY = Math.max(highY, position.y);
+                    highZ = Math.max(highZ, position.z);
+
+                    double frequency = state.signal().frequencyHz();
+                    lowSignal = Math.min(lowSignal, frequency);
+                    highSignal = Math.max(highSignal, frequency);
+                }
+            }
+
+            if (index != count) {
+                return;
+            }
+
+            registeredMinHz = byFrequency.firstKey();
+            registeredMaxHz = byFrequency.lastKey();
+
+            signalMinHz = lowSignal;
+            signalMaxHz = highSignal;
+
+            minX = lowX;
+            minY = lowY;
+            minZ = lowZ;
+
+            maxX = highX;
+            maxY = highY;
+            maxZ = highZ;
+
+            densePositions = List.of(positions);
+            denseStates = captured;
+        }
+
+        List<ParallelCandidate> denseCandidates(Vec3 receiver, double frequency, double tolerance, double range) {
+            if (!denseChecked) {
+                prepareDense();
+            }
+
+            if (denseStates == null) {
+                return null;
+            }
+
+            double minimumFrequency = frequency - tolerance;
+            double maximumFrequency = frequency + tolerance;
+
+            if (minimumFrequency > registeredMinHz || maximumFrequency < registeredMaxHz || Math.abs(signalMinHz - frequency) > tolerance || Math.abs(signalMaxHz - frequency) > tolerance) {
+                return null;
+            }
+
+            double dx = Math.max(Math.abs(receiver.x - minX), Math.abs(receiver.x - maxX));
+            double dy = Math.max(Math.abs(receiver.y - minY), Math.abs(receiver.y - maxY));
+            double dz = Math.max(Math.abs(receiver.z - minZ), Math.abs(receiver.z - maxZ));
+            double maximumDistanceSquared = Math.fma(dx, dx, Math.fma(dy, dy, dz * dz));
+
+            if (!(maximumDistanceSquared < range * range)) {
+                return null;
+            }
+
+            return new DenseCandidateList(denseStates, densePositions, receiver);
         }
     }
 
@@ -2016,10 +2156,11 @@ public final class FrequencyEngine {
             }
 
             Vec3 position = FrequencySpace.worldPosition(level, Objects.requireNonNull(receiver.position()));
-            List<ParallelCandidate> candidates = new ArrayList<>();
-            boolean usedFrame = false;
+            List<ParallelCandidate> shared = frame == null ? null : frame.denseCandidates(position, frequency, tolerance, request.range());
+            List<ParallelCandidate> candidates = shared != null ? shared : new ArrayList<>();
+            boolean usedFrame = shared != null;
 
-            if (frame != null) {
+            if (!usedFrame && frame != null) {
                 NavigableMap<Double, FrequencyBucket> matching = byFrequency.subMap(frequency - tolerance, true, frequency + tolerance, true);
 
                 int fixedCandidates = 0;
@@ -2069,7 +2210,12 @@ public final class FrequencyEngine {
             boolean reflection = FrequencyMaterialConfig.reflectionEnabled();
             List<? extends SubLevelAccess> ships = reflection ? pathAttenuation.waveReceiverCandidates(position, request.range()) : pathAttenuation.receiverCandidates(position, request.range());
 
-            return new PreparedReception(request, position, frequency, tolerance, reflection, List.copyOf(candidates), List.copyOf(ships), emitterSetRevision, level.getGameTime());
+            if (shared != null) {
+                receptionSharedFrameReceivers++;
+                receptionSharedFramePaths += shared.size();
+            }
+
+            return new PreparedReception(request, position, frequency, tolerance, reflection, shared != null ? shared : List.copyOf(candidates), List.copyOf(ships), emitterSetRevision, level.getGameTime());
         } finally {
             receptionPrepareNanos += System.nanoTime() - started;
         }
@@ -2178,37 +2324,51 @@ public final class FrequencyEngine {
                         FrequencySableReceptionSnapshot snapshot = batch.snapshots.get(i);
 
                         for (int slot = from; slot < to; slot++) {
-                            if ((slot & 255) == 0
-                                    && (obsolete.getAsBoolean() || batch.failure != null)) {
+                            if ((slot & 255) == 0 && (obsolete.getAsBoolean() || batch.failure != null)) {
                                 return null;
                             }
 
                             int path = slot - batch.offsets[i];
-                            ParallelCandidate candidate = prepared.candidates().get(path);
 
-                            if (candidate.signal().amplitude() == 0.0) {
+                            FrequencySignal signal;
+                            double distanceSquared;
+
+                            if (prepared.candidates() instanceof DenseCandidateList dense) {
+                                FixedFrameEmitter source = dense.states[path];
+                                signal = source.signal();
+                                distanceSquared = source.position().distanceToSqr(prepared.position());
+                            } else {
+                                ParallelCandidate candidate = prepared.candidates().get(path);
+                                signal = candidate.signal();
+                                distanceSquared = candidate.distanceSquared();
+                            }
+
+                            if (signal.amplitude() == 0.0) {
                                 values[slot] = 1.0;
                             } else if (pathSamples != null && reflection && (slot & 255) == 0 && !snapshot.hasShipIntersections(path)) {
-                                var sample = FrequencyMaterialAttenuation.sampleSnapshotPath(() -> snapshot.factor(path, candidate.signal().frequencyHz(), reflection, receptionWave));
+                                var sample = FrequencyMaterialAttenuation.sampleSnapshotPath(() -> snapshot.factor(path, signal.frequencyHz(), reflection, receptionWave));
                                 pathSamples.add(sample);
                                 values[slot] = sample.factor();
                             } else if (workerSamples != null && (slot & 255) == 128) {
-                                var sample = snapshot.sampleFactor(path, candidate.signal().frequencyHz(), reflection, receptionWave);
+                                var sample = snapshot.sampleFactor(path, signal.frequencyHz(), reflection, receptionWave);
+
                                 workerSamples.add(sample);
                                 values[slot] = sample.factor();
                             } else {
-                                values[slot] = snapshot.factor(path, candidate.signal().frequencyHz(), reflection, receptionWave);
+                                values[slot] = snapshot.factor(path, signal.frequencyHz(), reflection, receptionWave);
                             }
 
                             double factor = values[slot];
+
                             if (!Double.isFinite(factor) || factor < 0.0) {
                                 batch.invalidReceivers.set(i, 1);
                                 continue;
                             }
 
-                            double distance = Math.sqrt(candidate.distanceSquared());
-                            batch.amplitudes[slot] = FrequencyPropagation.amplitudeAtDistance(candidate.signal().amplitude(), distance) * values[slot];
-                            batch.travelTimes[slot] = FrequencyPropagation.travelTimeSeconds(distance, candidate.signal().propagationSpeed());
+                            double distance = Math.sqrt(distanceSquared);
+
+                            batch.amplitudes[slot] = FrequencyPropagation.amplitudeAtDistance(signal.amplitude(), distance) * factor;
+                            batch.travelTimes[slot] = FrequencyPropagation.travelTimeSeconds(distance, signal.propagationSpeed());
                         }
                     }
 
@@ -2333,7 +2493,9 @@ public final class FrequencyEngine {
                 List<ParallelCandidate> candidates = prepared.candidates();
                 List<Vec3> positions;
 
-                if (sharedPositions != null && sameCandidateOrder(referenceCandidates, candidates)) {
+                if (candidates instanceof DenseCandidateList dense) {
+                    positions = dense.positions;
+                } else if (sharedPositions != null && sameCandidateOrder(referenceCandidates, candidates)) {
                     positions = sharedPositions;
                 } else {
                     List<Vec3> captured = new ArrayList<>(candidates.size());
@@ -2430,6 +2592,18 @@ public final class FrequencyEngine {
     private boolean denseReceptionEmittersCurrent(PreparedReception prepared) {
         if (prepared.emitterSetRevision() != emitterSetRevision) {
             return false;
+        }
+
+        if (prepared.candidates() instanceof DenseCandidateList dense) {
+            for (FixedFrameEmitter state : dense.states) {
+                FrequencyEmitter emitter = state.emitter();
+
+                if (!emitter.isEmitting() || !state.signal().equals(Objects.requireNonNull(emitter.signal()))) {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         boolean allFixed = fixedEmitterPositions.size() == emitters.size();
@@ -2878,6 +3052,11 @@ public final class FrequencyEngine {
     String receptionPathSamplesSummary() {
         checkRunning();
         return receptionPathSamples == null ? "disabled" : receptionPathSamples.summary();
+    }
+
+    String sharedEmitterFrameSummary() {
+        checkRunning();
+        return "receivers=" + receptionSharedFrameReceivers + " paths=" + receptionSharedFramePaths;
     }
 
     String receptionWorkerPipelineSummary() {

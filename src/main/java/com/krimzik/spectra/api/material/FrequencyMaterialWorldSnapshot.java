@@ -1,5 +1,6 @@
 package com.krimzik.spectra.api.material;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
@@ -8,8 +9,6 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.phys.Vec3;
 
-import java.util.HashMap;
-import java.util.Map;
 import java.util.Objects;
 
 public final class FrequencyMaterialWorldSnapshot {
@@ -49,7 +48,7 @@ public final class FrequencyMaterialWorldSnapshot {
 
     private final ServerLevel level;
     private final MinecraftServer server;
-    private final Map<Long, Chunk> chunks;
+    private final Long2ObjectOpenHashMap<Chunk> chunks;
     private final int minY;
     private final int maxY;
     private final long revision;
@@ -58,10 +57,10 @@ public final class FrequencyMaterialWorldSnapshot {
     private final double airLoss;
     private final double effectiveAirLoss;
 
-    private FrequencyMaterialWorldSnapshot(ServerLevel level, Map<Long, Chunk> chunks, long revision, boolean enabled, boolean skipAir, double airLoss, double effectiveAirLoss) {
+    private FrequencyMaterialWorldSnapshot(ServerLevel level, Long2ObjectOpenHashMap<Chunk> chunks, long revision, boolean enabled, boolean skipAir, double airLoss, double effectiveAirLoss) {
         this.level = level;
         this.server = level.getServer();
-        this.chunks = Map.copyOf(chunks);
+        this.chunks = chunks;
         this.minY = level.getMinBuildHeight();
         this.maxY = level.getMaxBuildHeight();
         this.revision = revision;
@@ -121,8 +120,8 @@ public final class FrequencyMaterialWorldSnapshot {
 
         var source = level.getChunkSource();
 
-        for (var entry : chunks.entrySet()) {
-            long key = entry.getKey();
+        for (var entry : chunks.long2ObjectEntrySet()) {
+            long key = entry.getLongKey();
             Chunk captured = entry.getValue();
 
             LevelChunk current = source.getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key));
@@ -167,7 +166,7 @@ public final class FrequencyMaterialWorldSnapshot {
         private final boolean skipAir;
         private final double airLoss;
         private final double effectiveAirLoss;
-        private final Map<Long, MutableChunk> chunks = new HashMap<>();
+        private final Long2ObjectOpenHashMap<MutableChunk> chunks = new Long2ObjectOpenHashMap<>();
         private int capturedSections;
         private boolean built;
 
@@ -381,9 +380,9 @@ public final class FrequencyMaterialWorldSnapshot {
                 throw new IllegalStateException("Material rules changed during capture");
             }
 
-            Map<Long, Chunk> frozen = new HashMap<>(chunks.size());
-            for (var entry : chunks.entrySet()) {
-                frozen.put(entry.getKey(), entry.getValue().freeze());
+            Long2ObjectOpenHashMap<Chunk> frozen = new Long2ObjectOpenHashMap<>(chunks.size());
+            for (var entry : chunks.long2ObjectEntrySet()) {
+                frozen.put(entry.getLongKey(), entry.getValue().freeze());
             }
 
             return new FrequencyMaterialWorldSnapshot(level, frozen, revision, enabled, skipAir, airLoss, effectiveAirLoss);

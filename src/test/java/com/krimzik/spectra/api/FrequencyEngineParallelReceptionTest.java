@@ -787,4 +787,49 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         assertEquals(1, calls.get());
         assertEquals(1024, signals.get());
     }
+
+    @Test
+    void denseSharedFramePreservesReceiverDistances() throws Exception {
+        requireWorkers();
+
+        record FixedEmitter(Vec3 position, FrequencySignal signal) implements FrequencyEmitter {
+            @Override
+            public boolean hasFixedWorldPosition() {
+                return true;
+            }
+        }
+
+        record PositionedReceiver(Vec3 position, double tunedFrequencyHz, double toleranceHz) implements FrequencyReceiver {}
+        FrequencySignal signal = new FrequencySignal(440.0, 1.0, 0.0, 343.0);
+
+        for (int i = 0; i < 1024; i++) {
+            Vec3 position = new Vec3(i % 32, 0.0, i / 32);
+            engine.registerChunkBound(BlockPos.containing(position), new FixedEmitter(position, signal));
+        }
+
+        AtomicInteger batches = new AtomicInteger();
+
+        for (int i = 0; i < 25; i++) {
+            Vec3 position = new Vec3(i % 5, 0.0, i / 5);
+            PositionedReceiver receiver = new PositionedReceiver(position, 440.0, 0.0);
+
+            engine.registerReceiver(receiver);
+
+            engine.scheduleReceptionBatchInRange(receiver, 128.0, batch -> {
+                assertEquals(1024, batch.size());
+
+                for (int j = 0; j < batch.size(); j++) {
+                    double expected = batch.emitter(j).position().distanceToSqr(receiver.position());
+                    assertEquals(expected, batch.distanceSquaredMeters(j), 1.0e-9);
+                }
+
+                batches.incrementAndGet();
+            });
+        }
+
+        drain();
+
+        assertEquals(25, batches.get());
+        assertTrue(engine.sharedEmitterFrameSummary().contains("receivers=25"));
+    }
 }

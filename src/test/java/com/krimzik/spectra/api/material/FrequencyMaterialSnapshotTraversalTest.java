@@ -532,14 +532,19 @@ class FrequencyMaterialSnapshotTraversalTest {
         FrequencyMaterialSectionSnapshot snapshot = FrequencyMaterialSectionSnapshot.capture(mockSection(states));
 
         var grid = snapshot.grid();
+        assertEquals(-1, grid.region(1, 1, 1));
 
-        assertEquals(-1, grid.region2Id(1, 1, 1));
-        assertEquals(FrequencyMaterialClassifier.STONE, grid.paletteCell(grid.region2Id(3, 1, 1)).material());
-        assertEquals(-1, grid.region4Id(1, 1, 1));
-        assertEquals(-1, grid.region8Id(1, 1, 1));
+        int two = grid.region(3, 1, 1);
+        assertEquals(0, two >>> 12);
+        assertEquals(FrequencyMaterialClassifier.STONE, grid.paletteCell(two & 0x0FFF).material());
 
-        assertEquals(FrequencyMaterialClassifier.STONE, grid.paletteCell(grid.region4Id(5, 1, 1)).material());
-        assertEquals(FrequencyMaterialClassifier.AIR, grid.paletteCell(grid.region8Id(9, 1, 1)).material());
+        int four = grid.region(5, 1, 1);
+        assertEquals(1, four >>> 12);
+        assertEquals(FrequencyMaterialClassifier.STONE, grid.paletteCell(four & 0x0FFF).material());
+
+        int eight = grid.region(9, 1, 1);
+        assertEquals(2, eight >>> 12);
+        assertEquals(FrequencyMaterialClassifier.AIR, grid.paletteCell(eight & 0x0FFF).material());
 
         assertEquals(3.0, grid.cell(1, 1, 1).lossDbPerMeter(), 0.0);
         assertNotEquals(grid.cell(0, 1, 1).material(), grid.cell(1, 1, 1).material());

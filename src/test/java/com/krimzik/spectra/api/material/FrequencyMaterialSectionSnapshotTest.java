@@ -85,4 +85,94 @@ class FrequencyMaterialSectionSnapshotTest {
         assertEquals(6.0, result.get().lossDbPerMeter(), 0.0);
         assertEquals(FrequencyMaterialClassifier.METAL, result.get().material());
     }
+
+    @Test
+    void compiledRegionsMatchOriginalMaterialUniformity() {
+        PalettedContainer<BlockState> states = states();
+
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    BlockState state = Blocks.AIR.defaultBlockState();
+
+                    if (x < 8) {
+                        state = Blocks.STONE.defaultBlockState();
+                    }
+
+                    if (x < 4 && z < 4) {
+                        state = Blocks.IRON_BLOCK.defaultBlockState();
+                    }
+
+                    if (x < 2 && z < 2) {
+                        state = Blocks.GLASS.defaultBlockState();
+                    }
+
+                    states.set(x, y, z, state);
+                }
+            }
+        }
+
+        states.set(0, 0, 0, Blocks.DIRT.defaultBlockState());
+
+        LevelChunkSection section = mock(LevelChunkSection.class);
+        when(section.getStates()).thenReturn(states);
+
+        FrequencyMaterialSectionSnapshot snapshot = FrequencyMaterialSectionSnapshot.capture(section);
+        FrequencyMaterialSectionSnapshot.Cell[] expected = new FrequencyMaterialSectionSnapshot.Cell[4096];
+
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    expected[(y << 8) | (z << 4) | x] = snapshot.cell(x, y, z);
+                }
+            }
+        }
+
+        FrequencyMaterialSectionSnapshot.MaterialGrid grid = snapshot.grid();
+
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    int index = (y << 8) | (z << 4) | x;
+                    int expectedShift = -1;
+
+                    for (int shift = 3; shift >= 1; shift--) {
+                        int size = 1 << shift;
+                        int baseX = x & ~(size - 1);
+                        int baseY = y & ~(size - 1);
+                        int baseZ = z & ~(size - 1);
+
+                        boolean uniform = true;
+
+                        for (int yy = baseY; yy < baseY + size && uniform; yy++) {
+                            for (int zz = baseZ; zz < baseZ + size && uniform; zz++) {
+                                for (int xx = baseX; xx < baseX + size; xx++) {
+                                    int other = (yy << 8) | (zz << 4) | xx;
+
+                                    if (!expected[index].equals(expected[other])) {
+                                        uniform = false;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        if (uniform) {
+                            expectedShift = shift;
+                            break;
+                        }
+                    }
+
+                    int packed = grid.region(x, y, z);
+                    int actualShift = packed < 0 ? -1 : 1 + (packed >>> 12);
+
+                    assertEquals(expectedShift, actualShift);
+
+                    if (packed >= 0) {
+                        assertEquals(expected[index], grid.paletteCell(packed & 0x0FFF));
+                    }
+                }
+            }
+        }
+    }
 }

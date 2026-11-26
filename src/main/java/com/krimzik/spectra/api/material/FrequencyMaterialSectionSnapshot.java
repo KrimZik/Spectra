@@ -13,20 +13,12 @@ public final class FrequencyMaterialSectionSnapshot {
     static final class MaterialGrid {
         private final short[] voxels;
         private final Cell[] palette;
-        private final short[] twoRegions;
-        private final short[] fourRegions;
-        private final short[] eightRegions;
-        private final long mixedFourMask;
-        private final int mixedEightMask;
+        private final short[] regions;
 
-        MaterialGrid(short[] voxels, Cell[] palette, short[] twoRegions, short[] fourRegions, short[] eightRegions, long mixedFourMask, int mixedEightMask) {
+        MaterialGrid(short[] voxels, Cell[] palette, short[] regions) {
             this.voxels = voxels;
             this.palette = palette;
-            this.twoRegions = twoRegions;
-            this.fourRegions = fourRegions;
-            this.eightRegions = eightRegions;
-            this.mixedFourMask = mixedFourMask;
-            this.mixedEightMask = mixedEightMask;
+            this.regions = regions;
         }
 
         Cell cell(int x, int y, int z) {
@@ -38,20 +30,9 @@ public final class FrequencyMaterialSectionSnapshot {
             return palette[id];
         }
 
-        int region4Id(int x, int y, int z) {
-            int index = ((y >> 2) << 4) | ((z >> 2) << 2) | (x >> 2);
-            return (mixedFourMask & (1L << index)) != 0 ? -1 : Short.toUnsignedInt(fourRegions[index]);
-        }
-
-        int region8Id(int x, int y, int z) {
-            int index = ((y >> 3) << 2) | ((z >> 3) << 1) | (x >> 3);
-            return (mixedEightMask & (1 << index)) != 0 ? -1 : Short.toUnsignedInt(eightRegions[index]);
-        }
-
-        int region2Id(int x, int y, int z) {
+        int region(int x, int y, int z) {
             int index = ((y >> 1) << 6) | ((z >> 1) << 3) | (x >> 1);
-            int id = twoRegions[index];
-            return id < 0 ? -1 : id;
+            return regions[index];
         }
     }
 
@@ -174,7 +155,25 @@ public final class FrequencyMaterialSectionSnapshot {
                         }
                     }
 
-                    result = new MaterialGrid(voxels, palette.toArray(Cell[]::new), twoRegions, fourRegions, eightRegions, mixedFourMask, mixedEightMask);
+                    for (int y = 0; y < 8; y++) {
+                        for (int z = 0; z < 8; z++) {
+                            for (int x = 0; x < 8; x++) {
+                                int index = (y << 6) | (z << 3) | x;
+                                int fourIndex = ((y >> 1) << 4) | ((z >> 1) << 2) | (x >> 1);
+                                int eightIndex = ((y >> 2) << 2) | ((z >> 2) << 1) | (x >> 2);
+
+                                if ((mixedEightMask & (1 << eightIndex)) == 0) {
+                                    twoRegions[index] = (short) (0x2000 | Short.toUnsignedInt(eightRegions[eightIndex]));
+                                } else if ((mixedFourMask & (1L << fourIndex)) == 0) {
+                                    twoRegions[index] = (short) (0x1000 | Short.toUnsignedInt(fourRegions[fourIndex]));
+                                } else if (twoRegions[index] < 0) {
+                                    twoRegions[index] = -1;
+                                }
+                            }
+                        }
+                    }
+
+                    result = new MaterialGrid(voxels, palette.toArray(Cell[]::new), twoRegions);
                     materialGrid = result;
                 }
             }

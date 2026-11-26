@@ -516,28 +516,27 @@ public final class FrequencyMaterialAttenuation {
 
                 if ((materialGrid != null || materialCache != null) && (!(regionLoss >= 0.0) || (consumer != null && regionMaterial == null))) {
                     if (materialGrid != null) {
-                        int id = materialGrid.region8Id(x & 15, y & 15, z & 15);
+                        int region = materialGrid.region(x & 15, y & 15, z & 15);
 
-                        if (id >= 0) {
+                        if (stats != null && (region < 0 || region < 0x1000)) {
+                            stats.twoBlockChecks++;
+                        }
+
+                        if (region >= 0) {
+                            int id = region & 0x0FFF;
+                            shift = 1 + (region >>> 12);
+
                             FrequencyMaterialSectionSnapshot.Cell cell = materialGrid.paletteCell(id);
-                            shift = 3;
+
                             regionLoss = cell.lossDbPerMeter();
                             regionMaterial = cell.material();
                         } else {
-                            shift = 2;
-                            id = materialGrid.region4Id(x & 15, y & 15, z & 15);
-
-                            if (id >= 0) {
-                                FrequencyMaterialSectionSnapshot.Cell cell = materialGrid.paletteCell(id);
-                                regionLoss = cell.lossDbPerMeter();
-                                regionMaterial = cell.material();
-                            } else {
-                                regionLoss = Double.NaN;
-                                regionMaterial = null;
-                            }
+                            regionLoss = Double.NaN;
+                            regionMaterial = null;
                         }
                     } else {
                         FrequencyMaterialSectionCache.Region8 large = materialCache.region8(x & 15, y & 15, z & 15);
+
                         if (large != null) {
                             shift = 3;
                             regionLoss = large.loss();
@@ -553,32 +552,19 @@ public final class FrequencyMaterialAttenuation {
                     }
                 }
 
-                if ((materialGrid != null || materialCache != null) && (!(regionLoss >= 0.0) || (consumer != null && regionMaterial == null))) {
+                if (materialCache != null && (!(regionLoss >= 0.0) || (consumer != null && regionMaterial == null))) {
                     if (stats != null) {
                         stats.twoBlockChecks++;
                     }
 
-                    if (materialGrid != null) {
-                        int id = materialGrid.region2Id(x & 15, y & 15, z & 15);
+                    double smallerLoss = materialCache.twoBlockLoss(x & 15, y & 15, z & 15, stats);
+                    if (smallerLoss >= 0.0) {
+                        ResourceLocation smallerMaterial = consumer == null ? null : materialCache.twoBlockMaterial(x & 15, y & 15, z & 15);
 
-                        if (id >= 0) {
-                            FrequencyMaterialSectionSnapshot.Cell cell = materialGrid.paletteCell(id);
-
+                        if (consumer == null || smallerMaterial != null) {
                             shift = 1;
-                            regionLoss = cell.lossDbPerMeter();
-                            regionMaterial = cell.material();
-                        }
-                    } else {
-                        double smallerLoss = materialCache.twoBlockLoss(x & 15, y & 15, z & 15, stats);
-
-                        if (smallerLoss >= 0.0) {
-                            ResourceLocation smallerMaterial = consumer == null ? null : materialCache.twoBlockMaterial(x & 15, y & 15, z & 15);
-
-                            if (consumer == null || smallerMaterial != null) {
-                                shift = 1;
-                                regionLoss = smallerLoss;
-                                regionMaterial = smallerMaterial;
-                            }
+                            regionLoss = smallerLoss;
+                            regionMaterial = smallerMaterial;
                         }
                     }
                 }
