@@ -70,4 +70,21 @@ class SegmentAabbClipTest {
         assertEquals(0.0, result.enter(), EPSILON);
         assertEquals(0.5, result.exit(), EPSILON);
     }
+
+    @Test
+    void rejectsSeparatedAxisRangesWithoutChangingValidIntersections() {
+        var result = new SegmentAabbClip.Interval();
+
+        assertFalse(clip(0, 1, 1, 1, 1, 1, result));
+        assertFalse(clip(3, -3, 1, 3, -1, 1, result));
+        assertFalse(clip(3, 1, 3, 3, 1, 5, result));
+
+        assertTrue(clip(0, 1, 1, 10, 1, 1, result));
+        assertEquals(0.2, result.enter(), EPSILON);
+        assertEquals(0.4, result.exit(), EPSILON);
+
+        assertTrue(clip(0, -1, 1, 10, 3, 1, result));
+        assertEquals(0.25, result.enter(), EPSILON);
+        assertEquals(0.4, result.exit(), EPSILON);
+    }
 }

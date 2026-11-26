@@ -937,4 +937,36 @@ class FrequencyMaterialSnapshotTraversalTest {
 
         assertFalse(deferred.currentOnServer(List.of(ship)));
     }
+
+    @Test
+    void snapshotWaveCacheRefreshesAfterMaterialRuleReload() {
+        PalettedContainer<BlockState> states = states();
+        states.set(1, 0, 0, Blocks.STONE.defaultBlockState());
+
+        AtomicReference<FrequencyMaterialSectionSnapshot> current = chunk(0, 0, states);
+
+        Vec3 start = new Vec3(0.5, 64.5, 0.5);
+        Vec3 end = new Vec3(3.5, 64.5, 0.5);
+        double frequency = 915_000_000.0;
+
+        WaveMedium air = new WaveMedium(343.0, 1.0, 0.0);
+        WaveMedium stone = new WaveMedium(3000.0, 3.0, 0.0);
+
+        MinecraftWaveMediumResolver resolver = new MinecraftWaveMediumResolver(air, Map.of(FrequencyMaterialClassifier.STONE, stone), List.of());
+        MinecraftCombinedWavePath wave = new MinecraftCombinedWavePath(new MinecraftMaterialPropagation(level), resolver);
+        FrequencyMaterialWorldSnapshot first = FrequencyMaterialWorldSnapshot.builder(level).includePath(start, end).build();
+
+        double before = wave.factorSnapshot(first, start, end, frequency);
+        assertEquals(before, wave.factorSnapshot(first, start, end, frequency), 0.0);
+
+        FrequencyMaterialRules.replaceMaterials(List.of(), Map.of(FrequencyMaterialClassifier.STONE, new FrequencyMaterialRules.Properties(null, null, 9.0)));
+        current.set(FrequencyMaterialSectionSnapshot.capture(mockSection(states)));
+        FrequencyMaterialWorldSnapshot second = FrequencyMaterialWorldSnapshot.builder(level).includePath(start, end).build();
+
+        double after = wave.factorSnapshot(second, start, end, frequency);
+        MinecraftCombinedWavePath fresh = new MinecraftCombinedWavePath(new MinecraftMaterialPropagation(level), new MinecraftWaveMediumResolver(air, Map.of(FrequencyMaterialClassifier.STONE, stone), List.of()));
+
+        assertEquals(fresh.factorSnapshot(second, start, end, frequency), after, 1.0e-12);
+        assertNotEquals(before, after, 1.0e-12);
+    }
 }

@@ -154,6 +154,7 @@ public final class FrequencyEngine {
     private long receptionMainProcessingNanos;
     private ThreadMXBean receptionCpuBean;
     private long receptionBatchQueueNanos;
+    private long receptionLastWorkerCompletionNanos;
     private long receptionBatchComputeNanos;
     private long receptionBatchReadyNanos;
     private long receptionBatchLatencyNanos;
@@ -2898,6 +2899,7 @@ public final class FrequencyEngine {
                         long ready = Math.max(0L, collected - completed);
 
                         receptionWorkerNanos += worker;
+                        receptionLastWorkerCompletionNanos = Math.max(receptionLastWorkerCompletionNanos, completed);
                         receptionWorkerCpuNanos += batch.workerCpuNanos.sum();
                         receptionWorkerCpuSamples += batch.workerCpuSamples.sum();
                         receptionBatchQueueNanos += queued;
@@ -3164,6 +3166,11 @@ public final class FrequencyEngine {
         checkRunning();
 
         return receptionCpuBean == null || receptionWorkerCpuSamples == 0L ? Double.NaN : receptionWorkerCpuNanos * 1.0e-6;
+    }
+
+    long receptionLastWorkerCompletionNanos() {
+        checkRunning();
+        return receptionLastWorkerCompletionNanos;
     }
 
     double receptionMainProcessingMs() {

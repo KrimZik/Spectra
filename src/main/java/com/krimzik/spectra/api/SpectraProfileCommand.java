@@ -54,6 +54,7 @@ public final class SpectraProfileCommand {
 
         long callbacks;
         long immediateCallbacks;
+        long lastCallbackNanos;
         long submitNanos;
         long completionNanos;
         long startedNanos;
@@ -524,6 +525,7 @@ public final class SpectraProfileCommand {
                         }
 
                         profile.callbacks += batch.size();
+                        profile.lastCallbackNanos = System.nanoTime();
                     });
                 } else {
                     engine.scheduleReceptionInRange(receiver, RANGE, (emitter, current, distance, amplitude, travelTime) -> {
@@ -599,7 +601,14 @@ public final class SpectraProfileCommand {
             double completionMs = profile.engine.receptionMainProcessingMs();
             double tickEventMs = profile.completionNanos / 1_000_000.0;
             double mainMs = submitMs + completionMs;
-            double wallMs = (System.nanoTime() - profile.startedNanos) / 1_000_000.0;
+            double detectionWallMs = (System.nanoTime() - profile.startedNanos) * 1.0e-6;
+            double wallMs = !timedOut && profile.lastCallbackNanos != 0L ? (profile.lastCallbackNanos - profile.startedNanos) * 1.0e-6 : detectionWallMs;
+
+            long lastWorkerNanos = profile.engine.receptionLastWorkerCompletionNanos();
+
+            double lastWorkerDoneMs = lastWorkerNanos == 0L ? Double.NaN : (lastWorkerNanos - profile.startedNanos) * 1.0e-6;
+            double lastCallbackMs = profile.lastCallbackNanos == 0L ? Double.NaN : (profile.lastCallbackNanos - profile.startedNanos) * 1.0e-6;
+            double workerToCallbackMs = lastWorkerNanos == 0L || profile.lastCallbackNanos == 0L ? Double.NaN : (profile.lastCallbackNanos - lastWorkerNanos) * 1.0e-6;
 
             long[] expectedCallbacks = {0L};
 
@@ -607,8 +616,9 @@ public final class SpectraProfileCommand {
                 profile.engine.forEachMatchingInRange(receiver, RANGE, (emitter, signal, distanceSquared) -> expectedCallbacks[0]++);
             }
 
-            LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] THREADED_RECEPTION status=%s emitters=%d receivers=%d threads=%d queued=%d immediateCallbacks=%d expectedCallbacks=%d actualCallbacks=%d offThread=%s submitMainMs=%.3f completionMainMs=%.3f totalMainMs=%.3f wallMs=%.3f submitAllocated=%d B", timedOut ? "TIMEOUT" : "COMPLETE", profile.emitters, profile.receivers, FrequencyMaterialConfig.workerThreads(), profile.queued, profile.immediateCallbacks, expectedCallbacks[0], profile.callbacks, profile.offThread, submitMs, completionMs, mainMs, wallMs, profile.submitAllocated));
+            LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] THREADED_RECEPTION status=%s emitters=%d receivers=%d threads=%d queued=%d immediateCallbacks=%d expectedCallbacks=%d actualCallbacks=%d offThread=%s submitMainMs=%.3f completionMainMs=%.3f totalMainMs=%.3f wallMs=%.3f detectionWallMs=%.3f submitAllocated=%d B", timedOut ? "TIMEOUT" : "COMPLETE", profile.emitters, profile.receivers, FrequencyMaterialConfig.workerThreads(), profile.queued, profile.immediateCallbacks, expectedCallbacks[0], profile.callbacks, profile.offThread, submitMs, completionMs, mainMs, wallMs, detectionWallMs, profile.submitAllocated));
             LOGGER.info("[SPECTRA-PROFILE] MAIN_THREAD_ACCOUNTING tickEventMs={} allReceptionProcessingMs={}", String.format(Locale.ROOT, "%.3f", tickEventMs), String.format(Locale.ROOT, "%.3f", completionMs));
+            LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] FINAL_DELIVERY lastWorkerDoneMs=%.3f lastCallbackMs=%.3f workerToLastCallbackMs=%.3f", lastWorkerDoneMs, lastCallbackMs, workerToCallbackMs));
             LOGGER.info("[SPECTRA-PROFILE] SHARED_RECEPTION submittedBatches={} inFlightBatches={} peakInFlightBatches={} outstandingRequests={}", profile.engine.submittedReceptionBatchCount(), profile.engine.inFlightReceptionBatchCount(), profile.engine.peakInFlightReceptionBatchCount(), profile.engine.pendingReceptionBatchCount());
 
             var stages = profile.engine.receptionTimings();

@@ -7,6 +7,7 @@ import dev.ryanhcode.sable.companion.SubLevelAccess;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -108,15 +109,35 @@ public final class MinecraftCombinedWavePath implements FrequencyMaterialAttenua
     }
 
     private static final class SnapshotWorkspace implements FrequencyMaterialAttenuation.MaterialSegmentConsumer {
+        private static final int CACHE_SIZE = 8;
+
         final WaveBoundaryAccumulator boundaries = new WaveBoundaryAccumulator();
+        final ResourceLocation[] cachedMaterials = new ResourceLocation[CACHE_SIZE];
+        final WaveMedium[] cachedMedia = new WaveMedium[CACHE_SIZE];
 
         MinecraftWaveMediumResolver resolver;
         ResourceLocation previous;
         WaveMedium previousMedium;
         double frequencyHz;
+        long cacheRevision = Long.MIN_VALUE;
+        long cachedFrequencyBits = Long.MIN_VALUE;
+        int cacheSize;
+        int nextCacheIndex;
         boolean busy;
 
         void begin(MinecraftWaveMediumResolver resolver, double frequencyHz) {
+            long revision = FrequencyMaterialRules.revision();
+            long frequencyBits = Double.doubleToLongBits(frequencyHz);
+
+            if (cacheRevision != revision || cachedFrequencyBits != frequencyBits) {
+                Arrays.fill(cachedMaterials, null);
+                Arrays.fill(cachedMedia, null);
+                cacheSize = 0;
+                nextCacheIndex = 0;
+                cacheRevision = revision;
+                cachedFrequencyBits = frequencyBits;
+            }
+
             busy = true;
             this.resolver = resolver;
             this.frequencyHz = frequencyHz;
@@ -125,11 +146,32 @@ public final class MinecraftCombinedWavePath implements FrequencyMaterialAttenua
             boundaries.reset();
         }
 
+        private WaveMedium medium(ResourceLocation material) {
+            for (int i = 0; i < cacheSize; i++) {
+                if (cachedMaterials[i].equals(material)) {
+                    return cachedMedia[i];
+                }
+            }
+
+            WaveMedium resolved = resolver.resolveMaterial(material, frequencyHz);
+
+            cachedMaterials[nextCacheIndex] = material;
+            cachedMedia[nextCacheIndex] = resolved;
+
+            if (cacheSize < CACHE_SIZE) {
+                cacheSize++;
+            }
+
+            nextCacheIndex = (nextCacheIndex + 1) & (CACHE_SIZE - 1);
+
+            return resolved;
+        }
+
         @Override
         public void accept(ResourceLocation material, double startFraction, double endFraction, int enteredAxes) {
             if (previous != null && !previous.equals(material)) {
-                WaveMedium from = previousMedium == null ? resolver.resolveMaterial(previous, frequencyHz) : previousMedium;
-                WaveMedium to = resolver.resolveMaterial(material, frequencyHz);
+                WaveMedium from = previousMedium == null ? medium(previous) : previousMedium;
+                WaveMedium to = medium(material);
 
                 boundaries.crossNormal(from, to, true);
                 previousMedium = to;

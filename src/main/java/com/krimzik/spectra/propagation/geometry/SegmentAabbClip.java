@@ -24,6 +24,10 @@ public final class SegmentAabbClip {
         result.enter = 0.0;
         result.exit = 1.0;
 
+        if (Math.max(startX, endX) < minX || Math.min(startX, endX) > maxX || Math.max(startY, endY) < minY || Math.min(startY, endY) > maxY || Math.max(startZ, endZ) < minZ || Math.min(startZ, endZ) > maxZ) {
+            return false;
+        }
+
         if (!clipAxis(startX, endX - startX, minX, maxX, result)) {
             return false;
         }

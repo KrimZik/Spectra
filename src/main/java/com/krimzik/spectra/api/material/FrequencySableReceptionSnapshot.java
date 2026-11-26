@@ -592,9 +592,9 @@ public final class FrequencySableReceptionSnapshot {
 
     public WorkerSample sampleFactor(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave) {
         SampleTimings timings = new SampleTimings();
+        long started = System.nanoTime();
         boolean shipHit = hasShipIntersections(index);
 
-        long started = System.nanoTime();
         double result = factor(index, frequencyHz, reflection, wave, timings);
         long totalNanos = System.nanoTime() - started;
 

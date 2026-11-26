@@ -333,6 +333,7 @@ public final class FrequencyMaterialAttenuation {
         int cachedSectionY = Integer.MIN_VALUE;
         boolean emptySection = false;
         double uniformSectionLoss = Double.NaN;
+        ResourceLocation uniformSectionMaterial = null;
         boolean skipAirSections = world == null ? FrequencyMaterialRules.canSkipAirSections() : world.skipAir();
 
         double t = 0.0;
@@ -372,6 +373,7 @@ public final class FrequencyMaterialAttenuation {
                 cachedSectionY = Integer.MIN_VALUE;
                 emptySection = false;
                 uniformSectionLoss = Double.NaN;
+                uniformSectionMaterial = null;
             }
 
             if (!chunkAvailable) {
@@ -454,15 +456,17 @@ public final class FrequencyMaterialAttenuation {
                     }
                 }
 
-                uniformSectionLoss = emptySection ? airLoss : Double.NaN;
+                uniformSectionLoss = emptySection ? airLoss : world == null ? (materialCache == null ? Double.NaN : materialCache.sectionLoss()) : (snapshotSection == null ? Double.NaN : snapshotSection.sectionLoss());
+                uniformSectionMaterial = emptySection ? FrequencyMaterialClassifier.AIR : world == null ? (materialCache == null ? null : materialCache.sectionMaterial()) : (snapshotSection == null ? null : snapshotSection.sectionMaterial());
+
                 if (trace != null) {
                     trace.observe(section, materialCache);
                 }
 
                 if (t == 0.0 && (((int) Math.floor(endX)) >> 4) == chunkX && (((int) Math.floor(endY)) >> 4) == cachedSectionY && (((int) Math.floor(endZ)) >> 4) == chunkZ) {
-                    double sectionLoss = emptySection ? airLoss : world == null ? (materialCache == null ? Double.NaN : materialCache.sectionLoss()) : (snapshotSection == null ? Double.NaN : snapshotSection.sectionLoss());
+                    double sectionLoss = uniformSectionLoss;
                     if (Double.isFinite(sectionLoss)) {
-                        ResourceLocation material = consumer == null ? null : emptySection ? FrequencyMaterialClassifier.AIR : world == null ? (materialCache == null ? null : materialCache.sectionMaterial()) : (snapshotSection == null ? null : snapshotSection.sectionMaterial());
+                        ResourceLocation material = consumer == null ? null : uniformSectionMaterial;
                         if (consumer == null || material != null) {
                             if (stats != null) {
                                 stats.sameSectionPaths++;
@@ -494,25 +498,7 @@ public final class FrequencyMaterialAttenuation {
 
                 int shift = 4;
                 double regionLoss = uniformSectionLoss;
-
-                if (Double.isNaN(regionLoss)) {
-                    if (world != null && snapshotSection != null) {
-                        regionLoss = snapshotSection.sectionLoss();
-                    } else if (materialCache != null) {
-                        regionLoss = materialCache.sectionLoss();
-                    }
-                }
-
-                ResourceLocation regionMaterial = null;
-                if (consumer != null && regionLoss >= 0.0) {
-                    if (emptySection) {
-                        regionMaterial = FrequencyMaterialClassifier.AIR;
-                    } else if (world != null && snapshotSection != null) {
-                        regionMaterial = snapshotSection.sectionMaterial();
-                    } else if (materialCache != null) {
-                        regionMaterial = materialCache.sectionMaterial();
-                    }
-                }
+                ResourceLocation regionMaterial = consumer == null ? null : uniformSectionMaterial;
 
                 if ((materialGrid != null || materialCache != null) && (!(regionLoss >= 0.0) || (consumer != null && regionMaterial == null))) {
                     if (materialGrid != null) {
