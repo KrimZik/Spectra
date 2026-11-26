@@ -107,12 +107,26 @@ public final class SpectraProfileCommand {
                                         .executes(context -> profileThreaded(context.getSource(), IntegerArgumentType.getInteger(context, "emitters"), 2))
                                         .then(Commands.argument("receivers", IntegerArgumentType.integer(1, 3000))
                                                 .executes(context -> profileThreaded(context.getSource(), IntegerArgumentType.getInteger(context, "emitters"), IntegerArgumentType.getInteger(context, "receivers"))))))
-        );
+                        .then(Commands.literal("threaded_batch")
+                                .executes(context -> profileThreaded(context.getSource(), 1200, 2, true))
+                                .then(Commands.argument("emitters", IntegerArgumentType.integer(1024, 20000))
+                                        .executes(context -> profileThreaded(
+                                                context.getSource(),
+                                                IntegerArgumentType.getInteger(context, "emitters"),
+                                                2,
+                                                true
+                                        ))
+                                        .then(Commands.argument("receivers", IntegerArgumentType.integer(1, 3000))
+                                                .executes(context -> profileThreaded(
+                                                        context.getSource(),
+                                                        IntegerArgumentType.getInteger(context, "emitters"),
+                                                        IntegerArgumentType.getInteger(context, "receivers"),
+                                                        true
+                                                ))))));
         event.getDispatcher().register(
                 Commands.literal("spectra_profile_material_lookup")
                         .requires(source -> source.hasPermission(2))
-                        .executes(context -> profileMaterialLookups(context.getSource()))
-        );
+                        .executes(context -> profileMaterialLookups(context.getSource())));
     }
 
     private static int profile(CommandSourceStack source, int count, int nearPercent) {
@@ -441,6 +455,10 @@ public final class SpectraProfileCommand {
     }
 
     private static int profileThreaded(CommandSourceStack source, int emitterCount, int receiverCount) {
+        return profileThreaded(source, emitterCount, receiverCount, false);
+    }
+
+    private static int profileThreaded(CommandSourceStack source, int emitterCount, int receiverCount, boolean batched) {
         if (activeThreadedProfile != null) {
             source.sendFailure(Component.literal("A threaded reception profile is already running"));
             return 0;
@@ -480,13 +498,23 @@ public final class SpectraProfileCommand {
             profile.startedTick = level.getGameTime();
 
             for (Receiver receiver : receivers) {
-                engine.scheduleReceptionInRange(receiver, RANGE, (emitter, current, distance, amplitude, travelTime) -> {
-                    if (Thread.currentThread() != profile.serverThread) {
-                        profile.offThread = true;
-                    }
+                if (batched) {
+                    engine.scheduleReceptionBatchInRange(receiver, RANGE, batch -> {
+                        if (Thread.currentThread() != profile.serverThread) {
+                            profile.offThread = true;
+                        }
 
-                    profile.callbacks++;
-                });
+                        profile.callbacks += batch.size();
+                    });
+                } else {
+                    engine.scheduleReceptionInRange(receiver, RANGE, (emitter, current, distance, amplitude, travelTime) -> {
+                        if (Thread.currentThread() != profile.serverThread) {
+                            profile.offThread = true;
+                        }
+
+                        profile.callbacks++;
+                    });
+                }
             }
 
             profile.submitNanos = System.nanoTime() - profile.startedNanos;
@@ -494,6 +522,7 @@ public final class SpectraProfileCommand {
             profile.immediateCallbacks = profile.callbacks;
             profile.queued = engine.pendingReceptionBatchCount();
 
+            LOGGER.info("[SPECTRA-PROFILE] THREADED_MODE batched={}", batched);
             LOGGER.info("[SPECTRA-PROFILE] THREADED_DECISION reason={} materials={} reflection={} workers={}", engine.lastReceptionDecision(), FrequencyMaterialAttenuation.enabled(), FrequencyMaterialConfig.reflectionEnabled(), FrequencyMaterialConfig.workerThreads());
 
             if (profile.queued == 0) {

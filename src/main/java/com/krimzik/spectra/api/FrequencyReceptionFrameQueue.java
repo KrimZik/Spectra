@@ -16,25 +16,33 @@ final class FrequencyReceptionFrameQueue {
         long capturedTick();
         double[] compute(BooleanSupplier obsolete);
         int deliver(double[] values, int offset, long deadlineNanos);
+        default void failed(Throwable failure) {}
     }
 
     private static final class State {
         volatile long lifecycle;
-        volatile long requested;
+        long requested;
         volatile long completed;
+        long newestCapturedTick = Long.MIN_VALUE;
+        boolean oneShotBusy;
+        final ArrayDeque<Work> waitingOneShot = new ArrayDeque<>();
     }
 
     private static final class Work {
         final Frame frame;
+        final Object receiverKey;
         final State state;
         final long lifecycle;
         final long sequence;
+        final boolean latestOnly;
 
-        Work(Frame frame, State state) {
+        Work(Frame frame, Object receiverKey, State state, boolean latestOnly) {
             this.frame = frame;
+            this.receiverKey = receiverKey;
             this.state = state;
-            lifecycle = state.lifecycle;
-            sequence = frame.latestOnly() ? ++state.requested : 0L;
+            this.lifecycle = state.lifecycle;
+            this.latestOnly = latestOnly;
+            this.sequence = latestOnly ? ++state.requested : 0L;
         }
 
         boolean invalidated() {
@@ -42,7 +50,7 @@ final class FrequencyReceptionFrameQueue {
         }
 
         boolean obsolete() {
-            return invalidated() || (frame.latestOnly() && sequence < state.completed);
+            return invalidated() || (latestOnly && sequence < state.completed);
         }
     }
 
@@ -62,78 +70,146 @@ final class FrequencyReceptionFrameQueue {
     private final Thread serverThread;
     private final Predicate<Runnable> submitter;
     private final Consumer<Throwable> failureHandler;
-    private final int maxInflight;
-    private final int maxPending;
+    private final int workers;
+    private final int capacity;
+    private final Object pendingLock = new Object();
     private final IdentityHashMap<Object, State> states = new IdentityHashMap<>();
     private final ArrayDeque<Work> pendingOneShot = new ArrayDeque<>();
     private final LinkedHashMap<Object, Work> pendingLatest = new LinkedHashMap<>();
     private final ConcurrentLinkedQueue<Finished> finished = new ConcurrentLinkedQueue<>();
     private final ArrayDeque<Delivery> ready = new ArrayDeque<>();
-    private int inflight;
+    private int activeDrainers;
+    private int runningComputations;
+    private int outstanding;
     private boolean preferLatest;
     private volatile boolean stopped;
 
-    FrequencyReceptionFrameQueue(Predicate<Runnable> submitter, Consumer<Throwable> failureHandler, int workers, int maxPending) {
+    FrequencyReceptionFrameQueue(Predicate<Runnable> submitter, Consumer<Throwable> failureHandler, int workers, int capacity) {
         this.serverThread = Thread.currentThread();
         this.submitter = Objects.requireNonNull(submitter);
         this.failureHandler = Objects.requireNonNull(failureHandler);
-        if (workers < 1 || maxPending < 1) {
+        if (workers < 1 || capacity < 1) {
             throw new IllegalArgumentException("Invalid reception queue limits");
         }
-        this.maxInflight = Math.min(maxPending, Math.max(128, workers * 512));
-        this.maxPending = maxPending;
+
+        this.workers = workers;
+        this.capacity = capacity;
     }
 
     boolean offer(Frame frame) {
         checkThread();
         Objects.requireNonNull(frame);
         Object key = Objects.requireNonNull(frame.receiverKey());
+        boolean latest = frame.latestOnly();
+        long capturedTick = frame.capturedTick();
+
         if (stopped) {
             return false;
         }
-        boolean replacement = frame.latestOnly() && pendingLatest.containsKey(key);
-        if (!replacement && pendingCount() >= maxPending) {
+
+        State state = states.get(key);
+        if (state != null && latest && capturedTick < state.newestCapturedTick) {
             return false;
         }
-        State state = states.computeIfAbsent(key, unused -> new State());
-        Work work = new Work(frame, state);
-        if (frame.latestOnly()) {
-            pendingLatest.put(key, work);
-        } else {
-            pendingOneShot.addLast(work);
+
+        synchronized (pendingLock) {
+            boolean replacement = latest && pendingLatest.containsKey(key);
+            if (!replacement && outstanding >= capacity) {
+                return false;
+            }
+
+            if (state == null) {
+                state = new State();
+                states.put(key, state);
+            }
+
+            if (latest) {
+                state.newestCapturedTick = capturedTick;
+            }
+
+            Work work = new Work(frame, key, state, latest);
+            if (latest) {
+                pendingLatest.put(key, work);
+            } else if (state.oneShotBusy) {
+                state.waitingOneShot.addLast(work);
+            } else {
+                state.oneShotBusy = true;
+                pendingOneShot.addLast(work);
+            }
+
+            if (!replacement) {
+                outstanding++;
+            }
         }
+
+        startWorkers();
         return true;
     }
 
     void invalidate(Object receiverKey) {
         checkThread();
         State state = states.remove(receiverKey);
+
         if (state != null) {
             state.lifecycle++;
         }
-        pendingLatest.remove(receiverKey);
-        pendingOneShot.removeIf(work -> work.frame.receiverKey() == receiverKey);
+
+        synchronized (pendingLock) {
+            if (state != null) {
+                outstanding -= state.waitingOneShot.size();
+                state.waitingOneShot.clear();
+                state.oneShotBusy = false;
+            }
+
+            if (pendingLatest.remove(receiverKey) != null) {
+                outstanding--;
+            }
+
+            for (var iterator = pendingOneShot.iterator(); iterator.hasNext();) {
+                if (iterator.next().receiverKey == receiverKey) {
+                    iterator.remove();
+                    outstanding--;
+                }
+            }
+        }
+
+        for (var iterator = ready.iterator(); iterator.hasNext();) {
+            if (iterator.next().work.receiverKey == receiverKey) {
+                iterator.remove();
+                decrementOutstanding();
+            }
+        }
     }
 
     void process(long deadlineNanos) {
         checkThread();
+
         if (stopped) {
             return;
         }
 
         Finished result;
         while (System.nanoTime() < deadlineNanos && (result = finished.poll()) != null) {
-            inflight--;
             Work work = result.work();
-            if (work.invalidated()) {
-                continue;
-            }
-            if (result.failure() != null) {
-                failureHandler.accept(result.failure());
-                continue;
-            }
-            if (result.values() != null) {
-                if (work.frame.latestOnly() && work.sequence > work.state.completed) {
+
+            if (work.obsolete()) {
+                settle(work);
+            } else if (result.failure() != null || result.values() == null) {
+                Throwable failure = result.failure() != null ? result.failure() : new IllegalStateException("Reception frame returned no results");
+
+                try {
+                    work.frame.failed(failure);
+                } catch (Throwable callbackFailure) {
+                    failureHandler.accept(callbackFailure);
+                } finally {
+                    settle(work);
+                }
+
+                if (result.failure() != null) {
+                    failureHandler.accept(result.failure());
+                }
+            } else {
+                if (work.latestOnly && work.sequence > work.state.completed) {
                     work.state.completed = work.sequence;
                 }
                 ready.addLast(new Delivery(work, result.values()));
@@ -141,89 +217,169 @@ final class FrequencyReceptionFrameQueue {
         }
 
         while (!ready.isEmpty() && System.nanoTime() < deadlineNanos) {
-            Delivery current = ready.peekFirst();
-            if (current.work.invalidated() || (current.offset == 0 && current.work.obsolete())) {
-                ready.removeFirst();
+            Delivery current = ready.removeFirst();
+            if (current.work.obsolete()) {
+                settle(current.work);
                 continue;
             }
-            int next = current.work.frame.deliver(current.values, current.offset, deadlineNanos);
-            if (next < current.offset || next > current.values.length) {
-                throw new IllegalStateException("Invalid reception frame delivery cursor");
+
+            int next;
+            try {
+                next = current.work.frame.deliver(current.values, current.offset, deadlineNanos);
+                if (next < current.offset || next > current.values.length) {
+                    throw new IllegalStateException("Invalid reception frame delivery cursor");
+                }
+            } catch (Throwable exception) {
+                settle(current.work);
+                failureHandler.accept(exception);
+                continue;
             }
-            if (next == current.offset && next < current.values.length) {
-                break;
+
+            if (current.work.obsolete() || next == current.values.length) {
+                settle(current.work);
+                continue;
             }
+
+            boolean progressed = next > current.offset;
             current.offset = next;
-            if (next == current.values.length) {
-                ready.removeFirst();
-            }
-        }
+            ready.addFirst(current);
 
-        while (inflight < maxInflight && hasPending() && System.nanoTime() < deadlineNanos) {
-            Work work = peekPending();
-            if (work.invalidated()) {
-                pollPending();
-                continue;
-            }
-            if (!submitter.test(() -> execute(work))) {
+            if (!progressed || System.nanoTime() >= deadlineNanos) {
                 break;
             }
-            pollPending();
-            inflight++;
         }
-    }
 
-    private boolean hasPending() {
-        return !pendingOneShot.isEmpty() || !pendingLatest.isEmpty();
-    }
-
-    private Work peekPending() {
-        boolean latest = (preferLatest || pendingOneShot.isEmpty()) && !pendingLatest.isEmpty();
-        return latest ? pendingLatest.firstEntry().getValue() : pendingOneShot.peekFirst();
-    }
-
-    private void pollPending() {
-        boolean latest = (preferLatest || pendingOneShot.isEmpty()) && !pendingLatest.isEmpty();
-        if (latest) {
-            pendingLatest.pollFirstEntry();
-        } else {
-            pendingOneShot.removeFirst();
-        }
-        preferLatest = !latest;
-    }
-
-    private void execute(Work work) {
-        double[] values = null;
-        Throwable failure = null;
-        try {
-            if (!stopped && !work.obsolete()) {
-                values = work.frame.compute(() -> stopped || work.obsolete());
-            }
-        } catch (Throwable exception) {
-            failure = exception;
-        } finally {
-            if (!stopped) {
-                finished.add(new Finished(work, values, failure));
-            }
-        }
+        startWorkers();
     }
 
     int pendingCount() {
         checkThread();
-        return pendingOneShot.size() + pendingLatest.size() + inflight + ready.size();
+        synchronized (pendingLock) {
+            return outstanding;
+        }
     }
 
     void shutdown() {
         checkThread();
         stopped = true;
+
         for (State state : states.values()) {
             state.lifecycle++;
         }
+
         states.clear();
-        pendingOneShot.clear();
-        pendingLatest.clear();
+
+        synchronized (pendingLock) {
+            pendingOneShot.clear();
+            pendingLatest.clear();
+            outstanding = 0;
+        }
+
         ready.clear();
         finished.clear();
+    }
+
+    private void startWorkers() {
+        synchronized (pendingLock) {
+            if (stopped) {
+                return;
+            }
+
+            int available = pendingOneShot.size() + pendingLatest.size();
+            while (available > 0 && activeDrainers < workers && activeDrainers < runningComputations + available) {
+                activeDrainers++;
+                boolean scheduled;
+
+                try {
+                    scheduled = submitter.test(this::drain);
+                } catch (RuntimeException exception) {
+                    activeDrainers--;
+                    throw exception;
+                }
+
+                if (!scheduled) {
+                    activeDrainers--;
+                    break;
+                }
+
+                available = pendingOneShot.size() + pendingLatest.size();
+            }
+        }
+    }
+
+    private void drain() {
+        if (Thread.currentThread() == serverThread) {
+            throw new IllegalStateException("Reception frame computation requires a worker thread");
+        }
+
+        while (true) {
+            Work work;
+
+            synchronized (pendingLock) {
+                if (stopped || (pendingOneShot.isEmpty() && pendingLatest.isEmpty())) {
+                    activeDrainers--;
+                    return;
+                }
+
+                boolean latest = (preferLatest || pendingOneShot.isEmpty()) && !pendingLatest.isEmpty();
+                work = latest ? pendingLatest.pollFirstEntry().getValue() : pendingOneShot.removeFirst();
+
+                preferLatest = !latest;
+                runningComputations++;
+            }
+
+            double[] values = null;
+            Throwable failure = null;
+
+            try {
+                if (!stopped && !work.obsolete()) {
+                    values = work.frame.compute(() -> stopped || work.obsolete());
+                }
+            } catch (Throwable exception) {
+                failure = exception;
+            } finally {
+                synchronized (pendingLock) {
+                    if (!stopped) {
+                        finished.add(new Finished(work, values, failure));
+                    }
+
+                    runningComputations--;
+                }
+            }
+        }
+    }
+
+    private void decrementOutstanding() {
+        synchronized (pendingLock) {
+            if (!stopped) {
+                outstanding--;
+            }
+        }
+    }
+
+    private void settle(Work work) {
+        synchronized (pendingLock) {
+            if (stopped) {
+                return;
+            }
+
+            outstanding--;
+
+            if (!work.latestOnly && !work.invalidated()) {
+                State state = work.state;
+                Work next = state.waitingOneShot.pollFirst();
+
+                if (next == null) {
+                    state.oneShotBusy = false;
+
+                    if (state.requested == 0L) {
+                        states.remove(work.receiverKey);
+                    }
+                } else {
+                    pendingOneShot.addLast(next);
+                }
+            }
+        }
     }
 
     private void checkThread() {

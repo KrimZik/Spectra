@@ -1,0 +1,8 @@
+package com.krimzik.spectra.api.consumers;
+
+import com.krimzik.spectra.api.FrequencyReceptionBatch;
+
+@FunctionalInterface
+public interface FrequencyReceptionBatchConsumer {
+    void accept(FrequencyReceptionBatch batch);
+}

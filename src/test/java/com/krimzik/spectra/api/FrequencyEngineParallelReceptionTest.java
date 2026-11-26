@@ -81,7 +81,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
             Thread.sleep(1);
         }
 
-        assertEquals(0, engine.pendingReceptionBatchCount(), "Reception batch did not complete");
+        assertEquals(0, engine.pendingReceptionBatchCount(), engine.receptionDebugState());
     }
 
     @Test
@@ -248,7 +248,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
     }
 
     @Test
-    void smallGroupUsesBudgetedSynchronousReception() throws Exception {
+    void smallGroupUsesWorkerReception() throws Exception {
         requireWorkers();
         registerEmitters(1024);
 
@@ -272,8 +272,8 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         drain();
 
         assertEquals(3072, callbacks.get());
-        assertEquals(0, engine.submittedReceptionBatchCount());
-        assertEquals(3, engine.receptionTimings().adaptiveSyncRequests());
+        assertTrue(engine.submittedReceptionBatchCount() > 0);
+        assertEquals(0, engine.receptionTimings().adaptiveSyncRequests());
         assertEquals(0, engine.pendingReceptionBatchCount());
     }
 
@@ -318,9 +318,8 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         assertEquals(32_768, callbacks.get());
         assertEquals(0, engine.pendingReceptionBatchCount());
 
-        assertTrue(engine.submittedReceptionBatchCount() > 0);
-        assertTrue(engine.submittedReceptionBatchCount() < 32);
-        assertTrue(engine.peakInFlightReceptionBatchCount() <= 8);
+        assertTrue(engine.submittedReceptionBatchCount() > 0, engine.receptionDebugState());
+        assertTrue(engine.submittedReceptionBatchCount() < 32, engine.receptionDebugState());
 
         FrequencyEngine.ReceptionTimings timings = engine.receptionTimings();
 
@@ -752,5 +751,40 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         assertEquals(0, engine.pendingReceptionBatchCount());
         assertTrue(engine.submittedReceptionBatchCount() >= 2);
         assertTrue(engine.receptionSchedulerDiagnostics().maxSingleValidationMs() > 0.0);
+    }
+
+    @Test
+    void batchedReceptionDeliversAllSignalsOnceOnServerThread() throws Exception {
+        requireWorkers();
+        registerEmitters(1024);
+
+        TestReceiver receiver = new TestReceiver(440.0, 0.0);
+        engine.registerReceiver(receiver);
+
+        Thread serverThread = Thread.currentThread();
+        AtomicInteger calls = new AtomicInteger();
+        AtomicInteger signals = new AtomicInteger();
+
+        engine.scheduleReceptionBatchInRange(receiver, 1.0, batch -> {
+            assertSame(serverThread, Thread.currentThread());
+            assertSame(receiver, batch.receiver());
+            assertEquals(1024, batch.size());
+
+            for (int i = 0; i < batch.size(); i++) {
+                assertNotNull(batch.emitter(i));
+                assertEquals(440.0, batch.signal(i).frequencyHz());
+                assertTrue(Double.isFinite(batch.distanceSquaredMeters(i)));
+                assertTrue(Double.isFinite(batch.receivedAmplitude(i)));
+                assertTrue(Double.isFinite(batch.travelTimeSeconds(i)));
+            }
+
+            calls.incrementAndGet();
+            signals.addAndGet(batch.size());
+        });
+
+        drain();
+
+        assertEquals(1, calls.get());
+        assertEquals(1024, signals.get());
     }
 }

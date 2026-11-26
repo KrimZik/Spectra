@@ -4,6 +4,7 @@ import com.krimzik.spectra.api.TRx.FrequencyEmitter;
 import com.krimzik.spectra.api.TRx.FrequencyReceiver;
 import com.krimzik.spectra.api.consumers.FrequencyDopplerMatchConsumer;
 import com.krimzik.spectra.api.consumers.FrequencyMatchConsumer;
+import com.krimzik.spectra.api.consumers.FrequencyReceptionBatchConsumer;
 import com.krimzik.spectra.api.consumers.FrequencyReceptionConsumer;
 import com.krimzik.spectra.api.material.*;
 import com.krimzik.spectra.api.motion.FrequencyMotion;
@@ -15,6 +16,7 @@ import com.krimzik.spectra.propagation.WaveMedium;
 import dev.ryanhcode.sable.companion.SubLevelAccess;
 
 import com.mojang.logging.LogUtils;
+import it.unimi.dsi.fastutil.doubles.DoubleArrayList;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
@@ -24,8 +26,11 @@ import it.unimi.dsi.fastutil.doubles.Double2IntOpenHashMap;
 import org.slf4j.Logger;
 
 import java.util.*;
+import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 public final class FrequencyEngine {
@@ -96,18 +101,15 @@ public final class FrequencyEngine {
     private boolean stopped;
     private int activeQueries;
 
-    private static final int MIN_PARALLEL_RECEPTION = 1024;
-    private static final int MAX_GROUP_ITEMS = 16384; //8192
+    private static final int MAX_GROUP_ITEMS = 16384;
+    private static final int MIN_PATHS_PER_WORKER = 2048;
     private static final int MAX_GROUP_RECEIVERS = 64;
-    private static final int MAX_IN_FLIGHT_RECEPTION = 8; //4
-    private static final int MAX_OUTSTANDING_RECEPTION_BATCHES = 16;
+    private static final int MAX_FRAME_BACKLOG = 128;
     private static final long RECEPTION_DISPATCH_SLICE_NS = 1_000_000L;
     private static final int MAX_QUEUED_RECEPTION = 16384;
     private static final int MAX_RECEPTION_RETRIES = 2;
     private static final long RECEPTION_TICK_BUDGET_NS = 4_000_000L;
     private static final long RECEPTION_BUDGET_HEADROOM_NS = 500_000L;
-    private static final int DIRECT_MAX_RECEIVERS = 16;
-    private static final long DIRECT_MAX_POTENTIAL_PAIRS = 24_000L;
 
     private final ArrayDeque<ReceptionRequest> receptionQueue = new ArrayDeque<>();
     private final ArrayDeque<PreparedReception> stagedReception = new ArrayDeque<>();
@@ -115,6 +117,8 @@ public final class FrequencyEngine {
     private int assemblingReceptionItems;
     private final ArrayDeque<ReceptionRequest> syncReception = new ArrayDeque<>();
     private final ArrayDeque<SharedReceptionBatch> activeReception = new ArrayDeque<>();
+    private FrequencyReceptionFrameQueue receptionFrameQueue;
+    private long receptionWorldEpoch;
     private int receptionWaitingRequests;
     private int submittedReceptionBatches;
     private int peakInFlightReceptionBatches;
@@ -168,9 +172,10 @@ public final class FrequencyEngine {
     private long receptionWorstTickSyncNanos;
     private long receptionWorstTickOtherNanos;
 
-    private record ParallelCandidate(FrequencyEmitter emitter, FrequencySignal signal, Vec3 position, double distanceSquared) {}
-    private record ReceptionRequest(FrequencyReceiver receiver, ReceiverRegistration registration, double range, FrequencyReceptionConsumer consumer, int retries) {}
-    private record PreparedReception(ReceptionRequest request, Vec3 position, double frequency, double tolerance, boolean reflection, List<ParallelCandidate> candidates, List<? extends SubLevelAccess> ships, long emitterSetRevision) {}
+    private record ParallelCandidate(FrequencyEmitter emitter, FrequencySignal signal, Vec3 position, double distanceSquared) implements FrequencyReceptionBatch.Candidate {}
+    private record ReceptionRequest(FrequencyReceiver receiver, ReceiverRegistration registration, double range, FrequencyReceptionConsumer consumer, FrequencyReceptionBatchConsumer batchConsumer, int retries) {}
+    private record DirectBatchCandidate(FrequencyEmitter emitter, FrequencySignal signal, double distanceSquared) implements FrequencyReceptionBatch.Candidate {}
+    private record PreparedReception(ReceptionRequest request, Vec3 position, double frequency, double tolerance, boolean reflection, List<ParallelCandidate> candidates, List<? extends SubLevelAccess> ships, long emitterSetRevision, long capturedTick) {}
     private record FixedFrameEmitter(FrequencyEmitter emitter, FrequencySignal signal, Vec3 position) {}
 
     private final class FixedEmitterFrame {
@@ -308,15 +313,36 @@ public final class FrequencyEngine {
         final List<PreparedReception> receivers;
         final List<FrequencySableReceptionSnapshot> snapshots;
         final int[] offsets;
-        final FrequencyParallelBatch.Job job;
-        double[] results;
-        int nextReceiver;
+        final long worldEpoch;
+        final long submittedNanos = System.nanoTime();
 
-        SharedReceptionBatch(List<PreparedReception> receivers, List<FrequencySableReceptionSnapshot> snapshots, int[] offsets, FrequencyParallelBatch.Job job) {
+        final double[] computed;
+        final double[] amplitudes;
+        final double[] travelTimes;
+        final AtomicIntegerArray invalidReceivers;
+        final AtomicLong firstRunNanos = new AtomicLong(Long.MAX_VALUE);
+        final AtomicLong completedNanos = new AtomicLong();
+        final LongAdder workerRunNanos = new LongAdder();
+
+        volatile double[] results;
+        volatile Throwable failure;
+
+        int remainingParts;
+        int nextReceiver;
+        int nextDeliverySlot = -1;
+        boolean profiled;
+
+        SharedReceptionBatch(List<PreparedReception> receivers, List<FrequencySableReceptionSnapshot> snapshots, int[] offsets, long worldEpoch, int parts) {
             this.receivers = receivers;
             this.snapshots = snapshots;
             this.offsets = offsets;
-            this.job = job;
+            this.worldEpoch = worldEpoch;
+            int total = offsets[offsets.length - 1];
+            this.computed = new double[total];
+            this.amplitudes = new double[total];
+            this.travelTimes = new double[total];
+            this.invalidReceivers = new AtomicIntegerArray(receivers.size());
+            this.remainingParts = parts;
         }
     }
 
@@ -1108,6 +1134,7 @@ public final class FrequencyEngine {
 
     void onChunkUnload(long chunkKey) {
         checkWritable();
+        receptionWorldEpoch++;
         pathAttenuation.clearCachedPaths();
 
         Set<FrequencyRegistration> registrations = chunkRegistrations.remove(chunkKey);
@@ -1243,6 +1270,7 @@ public final class FrequencyEngine {
 
         Objects.requireNonNull(sublevelId);
         checkWritable();
+        receptionWorldEpoch++;
 
         Set<FrequencyRegistration> registrations = sublevelRegistrations.remove(sublevelId);
         sublevelReceiverRegistrations.remove(sublevelId);
@@ -1589,8 +1617,51 @@ public final class FrequencyEngine {
             throw new IllegalStateException("Spectra reception queue capacity exceeded");
         }
 
-        ReceptionRequest request = new ReceptionRequest(receiver, registration, rangeMeters, consumer, 0);
+        ReceptionRequest request = new ReceptionRequest(receiver, registration, rangeMeters, consumer, null, 0);
 
+        if (registration.activeReceptionRequest == null) {
+            registration.activeReceptionRequest = request;
+            receptionQueue.addLast(request);
+        } else {
+            if (registration.waitingReceptionRequests == null) {
+                registration.waitingReceptionRequests = new ArrayDeque<>();
+            }
+
+            registration.waitingReceptionRequests.addLast(request);
+            registration.repeatedReception = true;
+            receptionWaitingRequests++;
+        }
+
+        lastReceptionDecision = "queued_request";
+    }
+
+    public void scheduleReceptionBatchInRange(FrequencyReceiver receiver, double rangeMeters, FrequencyReceptionBatchConsumer consumer) {
+        Objects.requireNonNull(receiver);
+        Objects.requireNonNull(consumer);
+        checkRunning();
+
+        if (!Double.isFinite(rangeMeters) || rangeMeters < 0.0) {
+            throw new IllegalArgumentException("Invalid signal range");
+        }
+
+        double frequency = receiver.tunedFrequencyHz();
+        double tolerance = receiver.toleranceHz();
+
+        if (!Double.isFinite(frequency) || frequency <= 0.0 || !Double.isFinite(tolerance) || tolerance < 0.0) {
+            throw new IllegalArgumentException("Invalid receiver tuning");
+        }
+
+        ReceiverRegistration registration = receivers.get(receiver);
+
+        if (registration == null) {
+            throw new IllegalStateException("Batch receiver must be registered");
+        }
+
+        if (pendingReceptionBatchCount() >= MAX_QUEUED_RECEPTION) {
+            throw new IllegalStateException("Spectra reception queue capacity exceeded");
+        }
+
+        ReceptionRequest request = new ReceptionRequest(receiver, registration, rangeMeters, null, consumer, 0);
         if (registration.activeReceptionRequest == null) {
             registration.activeReceptionRequest = request;
             receptionQueue.addLast(request);
@@ -1751,13 +1822,9 @@ public final class FrequencyEngine {
 
         final double[] sum = {0.0};
 
-        forEachReceivedInRange(
-                receiver,
-                rangeMeters,
-                (emitter, signal, distanceSquared, amplitude, travelTime) -> {
-                    sum[0] += FrequencyResonance.sampleReceived(signal.frequencyHz(), amplitude, signal.phaseRadians(), timeSeconds, travelTime, naturalFrequencyHz, dampingRatio);
-                }
-        );
+        forEachReceivedInRange(receiver, rangeMeters, (emitter, signal, distanceSquared, amplitude, travelTime) -> {
+            sum[0] += FrequencyResonance.sampleReceived(signal.frequencyHz(), amplitude, signal.phaseRadians(), timeSeconds, travelTime, naturalFrequencyHz, dampingRatio);
+        });
 
         return sum[0];
     }
@@ -1776,30 +1843,20 @@ public final class FrequencyEngine {
         long tick = FrequencySimulationTime.ticks(level);
         final double[] sum = {0.0};
 
-        forEachReceivedInRange(
-                receiver,
-                rangeMeters,
-                (emitter, signal, distanceSquared, amplitude, travelTime) -> {
-                    sum[0] += FrequencyResonance.sampleReceivedAtTick(signal.frequencyHz(), amplitude, signal.phaseRadians(), tick, travelTime, naturalFrequencyHz, dampingRatio);
-                }
-        );
+        forEachReceivedInRange(receiver, rangeMeters, (emitter, signal, distanceSquared, amplitude, travelTime) -> {
+            sum[0] += FrequencyResonance.sampleReceivedAtTick(signal.frequencyHz(), amplitude, signal.phaseRadians(), tick, travelTime, naturalFrequencyHz, dampingRatio);
+        });
 
         return sum[0];
     }
 
     public double sampleInterferenceInRange(FrequencyReceiver receiver, double rangeMeters, double timeSeconds) {
-        if (!Double.isFinite(timeSeconds))
-            throw new IllegalArgumentException("Invalid simulation time");
-
+        if (!Double.isFinite(timeSeconds)) throw new IllegalArgumentException("Invalid simulation time");
         final double[] sum = {0.0};
 
-        forEachReceivedInRange(
-                receiver,
-                rangeMeters,
-                (emitter, signal, distanceSquared, amplitude, travelTime) -> {
-                    sum[0] += FrequencyPropagation.sampleReceived(signal.frequencyHz(), amplitude, signal.phaseRadians(), timeSeconds, travelTime);
-                }
-        );
+        forEachReceivedInRange(receiver, rangeMeters, (emitter, signal, distanceSquared, amplitude, travelTime) -> {
+            sum[0] += FrequencyPropagation.sampleReceived(signal.frequencyHz(), amplitude, signal.phaseRadians(), timeSeconds, travelTime);
+        });
 
         return sum[0];
     }
@@ -1862,13 +1919,9 @@ public final class FrequencyEngine {
         long tick = FrequencySimulationTime.ticks(level);
         final double[] sum = {0.0};
 
-        forEachReceivedInRange(
-                receiver,
-                rangeMeters,
-                (emitter, signal, distanceSquared, amplitude, travelTime) -> {
-                    sum[0] += FrequencyPropagation.sampleReceivedAtTick(signal.frequencyHz(), amplitude, signal.phaseRadians(), tick, travelTime);
-                }
-        );
+        forEachReceivedInRange(receiver, rangeMeters, (emitter, signal, distanceSquared, amplitude, travelTime) -> {
+            sum[0] += FrequencyPropagation.sampleReceivedAtTick(signal.frequencyHz(), amplitude, signal.phaseRadians(), tick, travelTime);
+        });
 
         return sum[0];
     }
@@ -1899,6 +1952,26 @@ public final class FrequencyEngine {
         return count;
     }
 
+    String receptionDebugState() {
+        checkRunning();
+
+        int computing = 0;
+        int ready = 0;
+        int failed = 0;
+
+        for (SharedReceptionBatch batch : activeReception) {
+            if (batch.failure != null) {
+                failed++;
+            } else if (batch.results != null) {
+                ready++;
+            } else {
+                computing++;
+            }
+        }
+
+        return "pending=" + pendingReceptionBatchCount() + " queued=" + receptionQueue.size() + " staged=" + stagedReception.size() + " assembling=" + assemblingReception.size() + " synchronous=" + syncReception.size() + " waitingRequests=" + receptionWaitingRequests + " computingBatches=" + computing + " readyBatches=" + ready + " failedBatches=" + failed + " frameOutstanding=" + (receptionFrameQueue == null ? 0 : receptionFrameQueue.pendingCount()) + " submittedBatches=" + submittedReceptionBatches + " workers=" + FrequencyMaterialConfig.workerThreads() + " lastDecision=" + lastReceptionDecision;
+    }
+
     int submittedReceptionBatchCount() {
         checkRunning();
         return submittedReceptionBatches;
@@ -1908,7 +1981,7 @@ public final class FrequencyEngine {
         int running = 0;
 
         for (SharedReceptionBatch batch : activeReception) {
-            if (!batch.job.complete()) {
+            if (batch.results == null) {
                 running++;
             }
         }
@@ -1996,34 +2069,10 @@ public final class FrequencyEngine {
             boolean reflection = FrequencyMaterialConfig.reflectionEnabled();
             List<? extends SubLevelAccess> ships = reflection ? pathAttenuation.waveReceiverCandidates(position, request.range()) : pathAttenuation.receiverCandidates(position, request.range());
 
-            return new PreparedReception(request, position, frequency, tolerance, reflection, List.copyOf(candidates), List.copyOf(ships), emitterSetRevision);
+            return new PreparedReception(request, position, frequency, tolerance, reflection, List.copyOf(candidates), List.copyOf(ships), emitterSetRevision, level.getGameTime());
         } finally {
             receptionPrepareNanos += System.nanoTime() - started;
         }
-    }
-
-    private void selectSmallReceptionWorkload() {
-        if (receptionQueue.isEmpty() || !stagedReception.isEmpty() || !assemblingReception.isEmpty() || !activeReception.isEmpty() || !syncReception.isEmpty()) {
-            return;
-        }
-
-        for (ReceptionRequest request : receptionQueue) {
-            if (request.registration().repeatedReception) {
-                return;
-            }
-        }
-
-        int count = receptionQueue.size();
-        if (count > DIRECT_MAX_RECEIVERS || emitters.size() > MAX_GROUP_ITEMS || (long) count * emitters.size() > DIRECT_MAX_POTENTIAL_PAIRS) {
-            return;
-        }
-
-        adaptiveSyncRequests += count;
-        while (!receptionQueue.isEmpty()) {
-            syncReception.addLast(receptionQueue.removeFirst());
-        }
-
-        lastReceptionDecision = "adaptive_synchronous";
     }
 
     private void expandFixedEmitterBounds(Vec3 position) {
@@ -2080,14 +2129,121 @@ public final class FrequencyEngine {
         };
     }
 
+    private FrequencyReceptionFrameQueue receptionFrames() {
+        if (receptionFrameQueue == null) {
+            receptionFrameQueue = new FrequencyReceptionFrameQueue(task -> FrequencyApi.workers(level.getServer()).execute(task), exception -> LOGGER.error("Reception frame failed", exception), Math.max(1, FrequencyMaterialConfig.workerThreads()), MAX_QUEUED_RECEPTION);
+        }
+
+        return receptionFrameQueue;
+    }
+
+    private FrequencyReceptionFrameQueue.Frame frameFor(SharedReceptionBatch batch, boolean reflection, int start, int end) {
+        long capturedTick = batch.receivers.getFirst().capturedTick();
+        ReceptionPathSamples pathSamples = receptionPathSamples;
+        ReceptionWorkerSamples workerSamples = receptionWorkerSamples;
+
+        return new FrequencyReceptionFrameQueue.Frame() {
+            @Override
+            public Object receiverKey() {
+                return this;
+            }
+
+            @Override
+            public boolean latestOnly() {
+                return false;
+            }
+
+            @Override
+            public long capturedTick() {
+                return capturedTick;
+            }
+
+            @Override
+            public double[] compute(BooleanSupplier obsolete) {
+                long started = System.nanoTime();
+                batch.firstRunNanos.accumulateAndGet(started, Math::min);
+
+                try {
+                    double[] values = batch.computed;
+
+                    for (int i = 0; i < batch.receivers.size(); i++) {
+                        int from = Math.max(start, batch.offsets[i]);
+                        int to = Math.min(end, batch.offsets[i + 1]);
+
+                        if (from >= to) {
+                            continue;
+                        }
+
+                        PreparedReception prepared = batch.receivers.get(i);
+                        FrequencySableReceptionSnapshot snapshot = batch.snapshots.get(i);
+
+                        for (int slot = from; slot < to; slot++) {
+                            if ((slot & 255) == 0
+                                    && (obsolete.getAsBoolean() || batch.failure != null)) {
+                                return null;
+                            }
+
+                            int path = slot - batch.offsets[i];
+                            ParallelCandidate candidate = prepared.candidates().get(path);
+
+                            if (candidate.signal().amplitude() == 0.0) {
+                                values[slot] = 1.0;
+                            } else if (pathSamples != null && reflection && (slot & 255) == 0 && !snapshot.hasShipIntersections(path)) {
+                                var sample = FrequencyMaterialAttenuation.sampleSnapshotPath(() -> snapshot.factor(path, candidate.signal().frequencyHz(), reflection, receptionWave));
+                                pathSamples.add(sample);
+                                values[slot] = sample.factor();
+                            } else if (workerSamples != null && (slot & 255) == 128) {
+                                var sample = snapshot.sampleFactor(path, candidate.signal().frequencyHz(), reflection, receptionWave);
+                                workerSamples.add(sample);
+                                values[slot] = sample.factor();
+                            } else {
+                                values[slot] = snapshot.factor(path, candidate.signal().frequencyHz(), reflection, receptionWave);
+                            }
+
+                            double factor = values[slot];
+                            if (!Double.isFinite(factor) || factor < 0.0) {
+                                batch.invalidReceivers.set(i, 1);
+                                continue;
+                            }
+
+                            double distance = Math.sqrt(candidate.distanceSquared());
+                            batch.amplitudes[slot] = FrequencyPropagation.amplitudeAtDistance(candidate.signal().amplitude(), distance) * values[slot];
+                            batch.travelTimes[slot] = FrequencyPropagation.travelTimeSeconds(distance, candidate.signal().propagationSpeed());
+                        }
+                    }
+
+                    return values;
+                } finally {
+                    long finished = System.nanoTime();
+                    batch.workerRunNanos.add(finished - started);
+                    batch.completedNanos.accumulateAndGet(finished, Math::max);
+                }
+            }
+
+            @Override
+            public int deliver(double[] values, int offset, long deadlineNanos) {
+                if (--batch.remainingParts == 0 && batch.failure == null) {
+                    batch.results = values;
+                }
+
+                return values.length;
+            }
+
+            @Override
+            public void failed(Throwable failure) {
+                if (batch.failure == null) {
+                    batch.failure = failure;
+                }
+            }
+        };
+    }
+
     private void dispatchReceptionBatches(long deadline) {
-        int runningBatches = runningReceptionBatchCount();
-
         FixedEmitterFrame emitterFrame = emitters.size() >= 512 && fixedEmitterPositions.size() == emitters.size() && receptionQueue.size() + stagedReception.size() + assemblingReception.size() > 1 ? new FixedEmitterFrame() : null;
-        while (runningBatches < MAX_IN_FLIGHT_RECEPTION && activeReception.size() < MAX_OUTSTANDING_RECEPTION_BATCHES && System.nanoTime() < deadline && (!receptionQueue.isEmpty() || !stagedReception.isEmpty() || !assemblingReception.isEmpty())) {
+        while (activeReception.size() < MAX_FRAME_BACKLOG && System.nanoTime() < deadline && (!receptionQueue.isEmpty() || !stagedReception.isEmpty() || !assemblingReception.isEmpty())) {
             List<PreparedReception> selected = assemblingReception;
-            int total = assemblingReceptionItems;
 
+            int total = assemblingReceptionItems;
             while (selected.size() < MAX_GROUP_RECEIVERS && System.nanoTime() < deadline && (!stagedReception.isEmpty() || !receptionQueue.isEmpty())) {
                 PreparedReception prepared = stagedReception.pollFirst();
 
@@ -2106,7 +2262,21 @@ public final class FrequencyEngine {
 
                 int count = prepared.candidates().size();
                 if (count == 0) {
-                    completeReceptionRequest(prepared.request());
+                    ReceptionRequest request = prepared.request();
+
+                    if (request.batchConsumer() != null) {
+                        activeQueries++;
+
+                        try {
+                            request.batchConsumer().accept(new FrequencyReceptionBatch(request.receiver(), prepared.capturedTick(), List.of(), new double[0], new double[0], 0));
+                        } catch (RuntimeException exception) {
+                            LOGGER.error("Reception batch callback failed", exception);
+                        } finally {
+                            activeQueries--;
+                        }
+                    }
+
+                    completeReceptionRequest(request);
                     continue;
                 }
 
@@ -2129,11 +2299,17 @@ public final class FrequencyEngine {
                 }
             }
 
-            if (System.nanoTime() >= deadline) {
+            if (selected.isEmpty()) {
+                assemblingReceptionItems = 0;
+                break;
+            }
+
+            PreparedReception next = stagedReception.peekFirst();
+            if (total < MAX_GROUP_ITEMS && selected.size() < MAX_GROUP_RECEIVERS && (next == null ? !receptionQueue.isEmpty() : next.reflection() == selected.getFirst().reflection() && (long) total + next.candidates().size() <= MAX_GROUP_ITEMS)) {
                 return;
             }
 
-            if (total < MIN_PARALLEL_RECEPTION || FrequencyMaterialConfig.workerThreads() == 0) {
+            if (FrequencyMaterialConfig.workerThreads() == 0) {
                 for (PreparedReception prepared : selected) {
                     syncReception.addLast(prepared.request());
                 }
@@ -2186,7 +2362,7 @@ public final class FrequencyEngine {
             try {
                 snapshots = FrequencySableReceptionSnapshot.captureBatch(level, inputs, captureTimings, denseBounds == null ? null : denseBounds[0], denseBounds == null ? null : denseBounds[1]);
             } catch (IllegalArgumentException | IllegalStateException exception) {
-                LOGGER.warn("Shared reception snapshot unavailable: {}", exception.toString());
+                LOGGER.warn("Shared reception snapshot unavailable for {} receivers and {} paths; using synchronous fallback", selected.size(), total, exception);
 
                 for (PreparedReception prepared : selected) {
                     syncReception.addLast(prepared.request());
@@ -2214,57 +2390,37 @@ public final class FrequencyEngine {
                 offsets[i + 1] = offsets[i] + group.get(i).candidates().size();
             }
 
-            int[] owners = new int[total];
-            int[] paths = new int[total];
+            int pathCount = offsets[group.size()];
+            int workers = Math.max(1, FrequencyMaterialConfig.workerThreads());
+            int parts = Math.min(workers, Math.max(1, (pathCount + MIN_PATHS_PER_WORKER - 1) / MIN_PATHS_PER_WORKER));
 
-            for (int i = 0; i < group.size(); i++) {
-                for (int j = 0; j < group.get(i).candidates().size(); j++) {
-                    int slot = offsets[i] + j;
-                    owners[slot] = i;
-                    paths[slot] = j;
-                }
-            }
+            FrequencyReceptionFrameQueue frames = receptionFrames();
 
-            boolean reflection = group.getFirst().reflection();
-            ReceptionPathSamples pathSamples = receptionPathSamples;
-            ReceptionWorkerSamples workerSamples = receptionWorkerSamples;
-
-            FrequencyParallelBatch.Job job = FrequencyApi.workers(level.getServer()).submitBatch(total, index -> {
-                int owner = owners[index];
-                int path = paths[index];
-
-                ParallelCandidate candidate = group.get(owner).candidates().get(path);
-                if (candidate.signal().amplitude() == 0.0) {
-                    return 1.0;
+            if (frames.pendingCount() > MAX_QUEUED_RECEPTION - parts) {
+                for (int i = selected.size() - 1; i >= 0; i--) {
+                    receptionQueue.addFirst(selected.get(i).request());
                 }
 
-                if (pathSamples != null && reflection && (index & 255) == 0 && !snapshots.get(owner).hasShipIntersections(path)) {
-                    var sample = FrequencyMaterialAttenuation.sampleSnapshotPath(() -> snapshots.get(owner).factor(path, candidate.signal().frequencyHz(), reflection, receptionWave));
-                    pathSamples.add(sample);
-                    return sample.factor();
-                }
-
-                if (workerSamples != null && (index & 255) == 128) {
-                    var sample = snapshots.get(owner).sampleFactor(path, candidate.signal().frequencyHz(), reflection, receptionWave);
-
-                    workerSamples.add(sample);
-                    return sample.factor();
-                }
-
-                return snapshots.get(owner).factor(path, candidate.signal().frequencyHz(), reflection, receptionWave);
-            });
-
-            if (job == null) {
-                lastReceptionDecision = "worker_busy";
+                selected.clear();
+                assemblingReceptionItems = 0;
                 return;
             }
 
-            activeReception.addLast(new SharedReceptionBatch(group, snapshots, offsets, job));
-            runningBatches++;
-            peakInFlightReceptionBatches = Math.max(peakInFlightReceptionBatches, runningBatches);
+            SharedReceptionBatch batch = new SharedReceptionBatch(group, snapshots, offsets, receptionWorldEpoch, parts);
+            for (int part = 0; part < parts; part++) {
+                int from = (int) ((long) pathCount * part / parts);
+                int to = (int) ((long) pathCount * (part + 1) / parts);
+
+                if (!frames.offer(frameFor(batch, group.getFirst().reflection(), from, to))) {
+                    throw new IllegalStateException("Reception frame submission rejected");
+                }
+            }
+
+            activeReception.addLast(batch);
+            peakInFlightReceptionBatches = Math.max(peakInFlightReceptionBatches, runningReceptionBatchCount());
 
             submittedReceptionBatches++;
-            lastReceptionDecision = "worker_batch";
+            lastReceptionDecision = "worker_frame";
 
             selected.clear();
             assemblingReceptionItems = 0;
@@ -2401,7 +2557,7 @@ public final class FrequencyEngine {
         if (request.retries() >= MAX_RECEPTION_RETRIES) {
             syncReception.addLast(request);
         } else {
-            ReceptionRequest retried = new ReceptionRequest(request.receiver(), registration, request.range(), request.consumer(), request.retries() + 1);
+            ReceptionRequest retried = new ReceptionRequest(request.receiver(), registration, request.range(), request.consumer(), request.batchConsumer(), request.retries() + 1);
             if (registration.activeReceptionRequest == request) {
                 registration.activeReceptionRequest = retried;
             }
@@ -2428,23 +2584,26 @@ public final class FrequencyEngine {
         long syncBefore = receptionSyncNanos;
 
         try {
-            selectSmallReceptionWorkload();
+            if (receptionFrameQueue != null) {
+                receptionFrameQueue.process(workDeadline);
+            }
 
-            if (runningReceptionBatchCount() < MAX_IN_FLIGHT_RECEPTION && activeReception.size() < MAX_OUTSTANDING_RECEPTION_BATCHES) {
-                dispatchReceptionBatches(Math.min(workDeadline, tickStart + RECEPTION_DISPATCH_SLICE_NS));
+            dispatchReceptionBatches(Math.min(workDeadline, tickStart + RECEPTION_DISPATCH_SLICE_NS));
+            if (receptionFrameQueue != null) {
+                receptionFrameQueue.process(workDeadline);
             }
 
             while (!activeReception.isEmpty() && System.nanoTime() < workDeadline) {
                 SharedReceptionBatch batch = activeReception.peekFirst();
 
-                if (!batch.job.complete()) {
+                if (batch.results == null && batch.failure == null) {
                     receptionHeadBlockedTicks++;
 
                     SharedReceptionBatch ready = null;
                     int readyBehind = 0;
 
                     for (SharedReceptionBatch later : activeReception) {
-                        if (later != batch && later.job.complete()) {
+                        if (later != batch && (later.results != null || later.failure != null)) {
                             readyBehind++;
 
                             if (ready == null) {
@@ -2465,40 +2624,38 @@ public final class FrequencyEngine {
                     batch = ready;
                 }
 
-                if (batch.results == null) {
-                    try {
-                        batch.results = batch.job.results();
-                        receptionWorkerNanos += batch.job.workerRunNanos();
+                if (batch.failure != null) {
+                    activeReception.removeFirst();
+                    LOGGER.warn("Reception frame failed; retrying {} receivers", batch.receivers.size(), batch.failure);
 
-                        if (receptionWorkerSamples != null) {
-                            long collected = System.nanoTime();
-                            long submitted = batch.job.submittedNanos();
-                            long started = batch.job.firstRunNanos();
-                            long completed = batch.job.completedNanos();
-
-                            if (started != Long.MAX_VALUE && completed >= started) {
-                                long queued = Math.max(0L, started - submitted);
-                                long computing = completed - started;
-                                long ready = Math.max(0L, collected - completed);
-
-                                receptionBatchQueueNanos += queued;
-                                receptionBatchComputeNanos += computing;
-                                receptionBatchReadyNanos += ready;
-                                receptionBatchLatencyNanos += Math.max(0L, collected - submitted);
-                                receptionBatchMaxReadyNanos = Math.max(receptionBatchMaxReadyNanos, ready);
-                                receptionBatchProfileCount++;
-                            }
-                        }
-                    } catch (RuntimeException exception) {
-                        LOGGER.warn("Parallel reception failed; scheduling retries", exception);
-                        activeReception.removeFirst();
-
-                        for (PreparedReception prepared : batch.receivers) {
-                            retryReception(prepared.request());
-                        }
-
-                        continue;
+                    for (PreparedReception prepared : batch.receivers) {
+                        retryReception(prepared.request());
                     }
+
+                    continue;
+                }
+
+                if (!batch.profiled) {
+                    long collected = System.nanoTime();
+                    long started = batch.firstRunNanos.get();
+                    long completed = batch.completedNanos.get();
+
+                    if (started != Long.MAX_VALUE && completed >= started) {
+                        long queued = Math.max(0L, started - batch.submittedNanos);
+                        long computing = Math.max(0L, completed - started);
+                        long worker = batch.workerRunNanos.sum();
+                        long ready = Math.max(0L, collected - completed);
+
+                        receptionWorkerNanos += worker;
+                        receptionBatchQueueNanos += queued;
+                        receptionBatchComputeNanos += computing;
+                        receptionBatchReadyNanos += ready;
+                        receptionBatchLatencyNanos += Math.max(0L, collected - batch.submittedNanos);
+                        receptionBatchMaxReadyNanos = Math.max(receptionBatchMaxReadyNanos, ready);
+                        receptionBatchProfileCount++;
+                    }
+
+                    batch.profiled = true;
                 }
 
                 if (batch.nextReceiver >= batch.receivers.size()) {
@@ -2510,31 +2667,19 @@ public final class FrequencyEngine {
                     break;
                 }
 
-                int index = batch.nextReceiver++;
+                int index = batch.nextReceiver;
                 PreparedReception prepared = batch.receivers.get(index);
                 ReceptionRequest request = prepared.request();
 
                 if (receivers.get(request.receiver()) != request.registration()) {
+                    batch.nextReceiver++;
+                    batch.nextDeliverySlot = -1;
                     completeReceptionRequest(request);
                     continue;
                 }
 
-                long validationStart = System.nanoTime();
-                boolean current;
-
-                try {
-                    current = receptionStillCurrent(prepared, batch.snapshots.get(index));
-                } catch (RuntimeException exception) {
-                    LOGGER.warn("Parallel reception validation failed; scheduling retry", exception);
-                    retryReception(request);
-                    continue;
-                } finally {
-                    long elapsed = System.nanoTime() - validationStart;
-                    receptionValidationNanos += elapsed;
-                    receptionMaxSingleValidationNanos = Math.max(receptionMaxSingleValidationNanos, elapsed);
-                }
-
-                if (!current) {
+                if (batch.nextDeliverySlot < 0 && batch.worldEpoch != receptionWorldEpoch) {
+                    batch.nextReceiver++;
                     retryReception(request);
                     continue;
                 }
@@ -2542,37 +2687,69 @@ public final class FrequencyEngine {
                 int from = batch.offsets[index];
                 int to = batch.offsets[index + 1];
 
-                boolean valid = true;
-                for (int slot = from; slot < to; slot++) {
-                    double factor = batch.results[slot];
+                if (batch.nextDeliverySlot < 0) {
+                    long validationStart = System.nanoTime();
+                    boolean current;
 
-                    if (!Double.isFinite(factor) || factor < 0.0) {
-                        valid = false;
+                    try {
+                        current = receptionStillCurrent(prepared, batch.snapshots.get(index));
+                    } catch (RuntimeException exception) {
+                        LOGGER.warn("Parallel reception validation failed; scheduling retry", exception);
+                        batch.nextReceiver++;
+                        retryReception(request);
+                        continue;
+                    } finally {
+                        long elapsed = System.nanoTime() - validationStart;
+                        receptionValidationNanos += elapsed;
+                        receptionMaxSingleValidationNanos = Math.max(receptionMaxSingleValidationNanos, elapsed);
+                    }
+
+                    if (!current || batch.invalidReceivers.get(index) != 0) {
+                        batch.nextReceiver++;
+                        retryReception(request);
+                        continue;
+                    }
+
+                    batch.nextDeliverySlot = from;
+                }
+
+                if (request.batchConsumer() != null) {
+                    if (System.nanoTime() >= workDeadline) {
                         break;
                     }
-                }
 
-                if (!valid) {
-                    retryReception(request);
+                    long deliveryStart = System.nanoTime();
+                    activeQueries++;
+
+                    try {
+                        request.batchConsumer().accept(new FrequencyReceptionBatch(request.receiver(), prepared.capturedTick(), prepared.candidates(), batch.amplitudes, batch.travelTimes, from));
+                    } catch (RuntimeException exception) {
+                        LOGGER.error("Reception batch callback failed", exception);
+                    } finally {
+                        activeQueries--;
+
+                        long elapsed = System.nanoTime() - deliveryStart;
+                        receptionDeliveryNanos += elapsed;
+                        receptionMaxSingleDeliveryNanos = Math.max(receptionMaxSingleDeliveryNanos, elapsed);
+
+                        batch.nextDeliverySlot = -1;
+                        batch.nextReceiver++;
+                        completeReceptionRequest(request);
+                    }
+
                     continue;
-                }
-
-                if (System.nanoTime() >= workDeadline) {
-                    batch.nextReceiver--;
-                    break;
                 }
 
                 long deliveryStart = System.nanoTime();
                 activeQueries++;
 
                 try {
-                    for (int slot = from; slot < to; slot++) {
+                    while (batch.nextDeliverySlot < to && System.nanoTime() < workDeadline) {
+                        int slot = batch.nextDeliverySlot++;
                         ParallelCandidate candidate = prepared.candidates().get(slot - from);
 
-                        double distance = Math.sqrt(candidate.distanceSquared());
-                        double amplitude = FrequencyPropagation.amplitudeAtDistance(candidate.signal().amplitude(), distance) * batch.results[slot];
-
-                        double travelTime = FrequencyPropagation.travelTimeSeconds(distance, candidate.signal().propagationSpeed());
+                        double amplitude = batch.amplitudes[slot];
+                        double travelTime = batch.travelTimes[slot];
 
                         try {
                             request.consumer().accept(candidate.emitter(), candidate.signal(), candidate.distanceSquared(), amplitude, travelTime);
@@ -2586,15 +2763,19 @@ public final class FrequencyEngine {
                     long elapsed = System.nanoTime() - deliveryStart;
                     receptionDeliveryNanos += elapsed;
                     receptionMaxSingleDeliveryNanos = Math.max(receptionMaxSingleDeliveryNanos, elapsed);
-
-                    completeReceptionRequest(request);
                 }
+
+                if (batch.nextDeliverySlot < to) {
+                    break;
+                }
+
+                batch.nextDeliverySlot = -1;
+                batch.nextReceiver++;
+                completeReceptionRequest(request);
             }
 
-            selectSmallReceptionWorkload();
             while (!syncReception.isEmpty() && System.nanoTime() < workDeadline) {
                 ReceptionRequest request = syncReception.removeFirst();
-
                 if (receivers.get(request.receiver()) != request.registration()) {
                     completeReceptionRequest(request);
                     continue;
@@ -2603,7 +2784,21 @@ public final class FrequencyEngine {
                 long syncStart = System.nanoTime();
 
                 try {
-                    forEachReceivedInRange(request.receiver(), request.range(), request.consumer());
+                    if (request.batchConsumer() == null) {
+                        forEachReceivedInRange(request.receiver(), request.range(), request.consumer());
+                    } else {
+                        List<FrequencyReceptionBatch.Candidate> candidates = new ArrayList<>();
+                        DoubleArrayList amplitudes = new DoubleArrayList();
+                        DoubleArrayList travelTimes = new DoubleArrayList();
+
+                        forEachReceivedInRange(request.receiver(), request.range(), (emitter, signal, distanceSquared, amplitude, travelTime) -> {
+                            candidates.add(new DirectBatchCandidate(emitter, signal, distanceSquared));
+                            amplitudes.add(amplitude);
+                            travelTimes.add(travelTime);
+                        });
+
+                        request.batchConsumer().accept(new FrequencyReceptionBatch(request.receiver(), level.getGameTime(), List.copyOf(candidates), amplitudes.toDoubleArray(), travelTimes.toDoubleArray(), 0));
+                    }
                 } catch (RuntimeException exception) {
                     LOGGER.error("Deferred synchronous reception failed", exception);
                 } finally {
@@ -2616,6 +2811,10 @@ public final class FrequencyEngine {
             }
 
             dispatchReceptionBatches(workDeadline);
+
+            if (receptionFrameQueue != null) {
+                receptionFrameQueue.process(workDeadline);
+            }
         } finally {
             if (hadWork) {
                 long elapsed = System.nanoTime() - tickStart;
@@ -2696,8 +2895,9 @@ public final class FrequencyEngine {
     }
 
     void shutdown() {
-        for (SharedReceptionBatch batch : activeReception) {
-            batch.job.cancel();
+        if (receptionFrameQueue != null) {
+            receptionFrameQueue.shutdown();
+            receptionFrameQueue = null;
         }
 
         activeReception.clear();
