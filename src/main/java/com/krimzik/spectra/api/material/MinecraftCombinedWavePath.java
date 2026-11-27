@@ -108,7 +108,7 @@ public final class MinecraftCombinedWavePath implements FrequencyMaterialAttenua
         boundaries.crossNormal(first, second, reflectionEnabled);
     }
 
-    private static final class SnapshotWorkspace implements FrequencyMaterialAttenuation.MaterialSegmentConsumer {
+    private static final class SnapshotWorkspace implements FrequencyMaterialAttenuation.MaterialTransitionConsumer {
         final WaveBoundaryAccumulator boundaries = new WaveBoundaryAccumulator();
 
         MinecraftWaveMediumResolver resolver;

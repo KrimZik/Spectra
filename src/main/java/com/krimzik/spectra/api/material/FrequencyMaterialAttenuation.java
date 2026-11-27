@@ -187,6 +187,9 @@ public final class FrequencyMaterialAttenuation {
         }
     }
 
+    @FunctionalInterface
+    interface MaterialTransitionConsumer extends MaterialSegmentConsumer {}
+
     private static double boundaryTime(double offset, double direction, double inverseDirection) {
         return Double.isFinite(inverseDirection) ? offset * inverseDirection : offset / direction;
     }
@@ -292,434 +295,450 @@ public final class FrequencyMaterialAttenuation {
         try {
             boolean active = world.enabled();
             double airLoss = world.airLoss();
+            boolean transitionsOnly = consumer instanceof MaterialTransitionConsumer;
 
             if (stats != null) {
-            stats.paths++;
-            if (stats.probe != null && consumer != null) {
-                stats.probe.delegate = consumer;
-                consumer = stats.probe;
-            }
-        }
-
-        if (!active && consumer == null) {
-            return 1.0;
-        }
-
-        double dx = endX - startX;
-        double dy = endY - startY;
-        double dz = endZ - startZ;
-
-        double distance = MaterialAttenuationMath.distanceMeters(dx, dy, dz);
-        if (!(distance > 0.0) || !Double.isFinite(distance)) {
-            return 1.0;
-        }
-
-        int sx = Double.compare(dx, 0.0);
-        int sy = Double.compare(dy, 0.0);
-        int sz = Double.compare(dz, 0.0);
-
-        double inverseX = 1.0 / dx;
-        double inverseY = 1.0 / dy;
-        double inverseZ = 1.0 / dz;
-
-        int x = (int) Math.floor(startX);
-        int y = (int) Math.floor(startY);
-        int z = (int) Math.floor(startZ);
-
-        int cachedChunkX = Integer.MIN_VALUE;
-        int cachedChunkZ = Integer.MIN_VALUE;
-        int cachedSectionY = Integer.MIN_VALUE;
-
-        FrequencyMaterialWorldSnapshot.Chunk chunk = null;
-        FrequencyMaterialSectionSnapshot section = null;
-        FrequencyMaterialSectionSnapshot.MaterialGrid grid = null;
-
-        boolean chunkAvailable = false;
-        boolean emptySection = false;
-        double uniformSectionLoss = Double.NaN;
-        ResourceLocation uniformSectionMaterial = null;
-
-        int minY = world.minY();
-        int maxY = world.maxY();
-        int baseSectionY = minY >> 4;
-
-        double airBaseline = relativeToAir ? world.effectiveAirLoss() : 0.0;
-        double t = 0.0;
-        double loss = 0.0;
-        int enteredAxes = 0;
-
-        while (t < 1.0) {
-            if (stats != null) {
-                stats.steps++;
+                stats.paths++;
+                if (stats.probe != null && consumer != null) {
+                    stats.probe.delegate = consumer;
+                    consumer = stats.probe;
+                }
             }
 
-            int chunkX = x >> 4;
-            int chunkZ = z >> 4;
+            ResourceLocation lastMaterial = null;
 
-            if (chunkX != cachedChunkX || chunkZ != cachedChunkZ) {
-                long lookupStarted = stats == null ? 0L : System.nanoTime();
+            if (!active && consumer == null) {
+                return 1.0;
+            }
 
-                cachedChunkX = chunkX;
-                cachedChunkZ = chunkZ;
+            double dx = endX - startX;
+            double dy = endY - startY;
+            double dz = endZ - startZ;
 
-                chunk = world.chunk(chunkX, chunkZ);
-                chunkAvailable = chunk.loaded();
+            double distance = MaterialAttenuationMath.distanceMeters(dx, dy, dz);
+            if (!(distance > 0.0) || !Double.isFinite(distance)) {
+                return 1.0;
+            }
 
-                section = null;
-                grid = null;
-                cachedSectionY = Integer.MIN_VALUE;
-                emptySection = false;
-                uniformSectionLoss = Double.NaN;
-                uniformSectionMaterial = null;
+            int sx = Double.compare(dx, 0.0);
+            int sy = Double.compare(dy, 0.0);
+            int sz = Double.compare(dz, 0.0);
+
+            double inverseX = 1.0 / dx;
+            double inverseY = 1.0 / dy;
+            double inverseZ = 1.0 / dz;
+
+            int x = (int) Math.floor(startX);
+            int y = (int) Math.floor(startY);
+            int z = (int) Math.floor(startZ);
+
+            int cachedChunkX = Integer.MIN_VALUE;
+            int cachedChunkZ = Integer.MIN_VALUE;
+            int cachedSectionY = Integer.MIN_VALUE;
+
+            FrequencyMaterialWorldSnapshot.Chunk chunk = null;
+            FrequencyMaterialSectionSnapshot section = null;
+            FrequencyMaterialSectionSnapshot.MaterialGrid grid = null;
+
+            boolean chunkAvailable = false;
+            boolean emptySection = false;
+            double uniformSectionLoss = Double.NaN;
+            ResourceLocation uniformSectionMaterial = null;
+
+            int minY = world.minY();
+            int maxY = world.maxY();
+            int baseSectionY = minY >> 4;
+
+            double airBaseline = relativeToAir ? world.effectiveAirLoss() : 0.0;
+            double t = 0.0;
+            double loss = 0.0;
+            int enteredAxes = 0;
+
+            while (t < 1.0) {
+                if (stats != null) {
+                    stats.steps++;
+                }
+
+                int chunkX = x >> 4;
+                int chunkZ = z >> 4;
+
+                if (chunkX != cachedChunkX || chunkZ != cachedChunkZ) {
+                    long lookupStarted = stats == null ? 0L : System.nanoTime();
+
+                    cachedChunkX = chunkX;
+                    cachedChunkZ = chunkZ;
+
+                    chunk = world.chunk(chunkX, chunkZ);
+                    chunkAvailable = chunk.loaded();
+
+                    section = null;
+                    grid = null;
+                    cachedSectionY = Integer.MIN_VALUE;
+                    emptySection = false;
+                    uniformSectionLoss = Double.NaN;
+                    uniformSectionMaterial = null;
+
+                    if (stats != null) {
+                        stats.chunkSectionNanos += System.nanoTime() - lookupStarted;
+                    }
+                }
+
+                if (!chunkAvailable) {
+                    if (stats != null) {
+                        stats.unloadedChunks++;
+                    }
+
+                    if (consumer != null) {
+                        return Double.NaN;
+                    }
+
+                    double tx = sx > 0 ? boundaryTime(((long) chunkX + 1L) * 16.0 - startX, dx, inverseX) : sx < 0 ? boundaryTime((long) chunkX * 16.0 - startX, dx, inverseX) : Double.POSITIVE_INFINITY;
+                    double tz = sz > 0 ? boundaryTime(((long) chunkZ + 1L) * 16.0 - startZ, dz, inverseZ) : sz < 0 ? boundaryTime((long) chunkZ * 16.0 - startZ, dz, inverseZ) : Double.POSITIVE_INFINITY;
+
+                    double next = Math.min(1.0, Math.min(tx, tz));
+                    if (next >= 1.0 || next < t || !Double.isFinite(next)) {
+                        break;
+                    }
+
+                    boolean crossX = tx <= tz;
+                    boolean crossZ = tz <= tx;
+
+                    if (crossX) {
+                        x = sx > 0 ? (chunkX + 1) << 4 : (chunkX << 4) - 1;
+                    } else if (sx != 0) {
+                        double px = Math.fma(dx, next, startX);
+                        x = (int) Math.floor(Math.nextAfter(px, sx > 0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY));
+                    }
+
+                    if (crossZ) {
+                        z = sz > 0 ? (chunkZ + 1) << 4 : (chunkZ << 4) - 1;
+                    } else if (sz != 0) {
+                        double pz = Math.fma(dz, next, startZ);
+                        z = (int) Math.floor(Math.nextAfter(pz, sz > 0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY));
+                    }
+
+                    if (sy != 0) {
+                        double py = Math.fma(dy, next, startY);
+                        y = (int) Math.floor(Math.nextAfter(py, sy > 0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY));
+                    }
+
+                    t = next;
+                    if ((x >> 4) == chunkX && (z >> 4) == chunkZ) {
+                        break;
+                    }
+
+                    continue;
+                }
+
+                if (y >= minY && y < maxY && (y >> 4) != cachedSectionY) {
+                    long sectionStarted = stats == null ? 0L : System.nanoTime();
+                    if (stats != null) {
+                        stats.sections++;
+                    }
+
+                    cachedSectionY = y >> 4;
+                    int index = cachedSectionY - baseSectionY;
+
+                    section = chunk.section(index);
+                    emptySection = world.skipAir() && chunk.onlyAir(index);
+                    grid = null;
+
+                    uniformSectionLoss = emptySection ? airLoss : section == null ? Double.NaN : section.sectionLoss();
+                    uniformSectionMaterial = consumer == null ? null : emptySection ? FrequencyMaterialClassifier.AIR : section == null ? null : section.sectionMaterial();
+
+                    if (section != null && (Double.isNaN(section.sectionLoss()) || (consumer != null && section.sectionMaterial() == null))) {
+                        long gridStarted = stats == null ? 0L : System.nanoTime();
+
+                        grid = section.grid();
+
+                        if (stats != null) {
+                            stats.gridPreparationNanos += System.nanoTime() - gridStarted;
+                        }
+                    }
+
+                    if (stats != null) {
+                        stats.chunkSectionNanos += System.nanoTime() - sectionStarted;
+                    }
+
+                    if (t == 0.0 && (((int) Math.floor(endX)) >> 4) == chunkX && (((int) Math.floor(endY)) >> 4) == cachedSectionY && (((int) Math.floor(endZ)) >> 4) == chunkZ) {
+                        double sectionLoss = uniformSectionLoss;
+
+                        if (Double.isFinite(sectionLoss) && (consumer == null || uniformSectionMaterial != null)) {
+                            if (stats != null) {
+                                stats.sameSectionPaths++;
+                            }
+
+                            if (consumer != null) {
+                                if (stats != null) {
+                                    stats.materialSegments++;
+                                }
+
+                                consumer.acceptWithLoss(uniformSectionMaterial, 0.0, 1.0, 0, sectionLoss);
+                            }
+
+                            if (!active) {
+                                return 1.0;
+                            }
+
+                            long attenuationStarted = stats == null ? 0L : System.nanoTime();
+
+                            double totalLoss = (sectionLoss - airBaseline) * distance;
+                            double factor = relativeToAir ? FrequencyMaterialRules.relativeAmplitudeFactor(totalLoss) : FrequencyMaterialRules.amplitudeFactor(totalLoss);
+
+                            if (stats != null) {
+                                stats.attenuationNanos += System.nanoTime() - attenuationStarted;
+                            }
+
+                            return factor;
+                        }
+                    }
+                }
+
+                if (y >= minY && y < maxY) {
+                    if (stats != null) {
+                        stats.regionChecks++;
+                    }
+
+                    int shift = 4;
+                    double regionLoss = uniformSectionLoss;
+                    ResourceLocation regionMaterial = consumer == null ? null : uniformSectionMaterial;
+
+                    if (grid != null && (!(regionLoss >= 0.0) || (consumer != null && regionMaterial == null))) {
+                        long gridLookupStarted = stats == null ? 0L : System.nanoTime();
+
+                        int region = grid.region(x & 15, y & 15, z & 15);
+                        if (stats != null && (region < 0 || region < 0x1000)) {
+                            stats.twoBlockChecks++;
+                        }
+
+                        if (region >= 0) {
+                            int id = region & 0x0FFF;
+                            shift = 1 + (region >>> 12);
+
+                            FrequencyMaterialSectionSnapshot.Cell cell = grid.paletteCell(id);
+
+                            regionLoss = cell.lossDbPerMeter();
+                            regionMaterial = cell.material();
+                        } else {
+                            regionLoss = Double.NaN;
+                            regionMaterial = null;
+                        }
+
+                        if (stats != null) {
+                            stats.gridLookupNanos += System.nanoTime() - gridLookupStarted;
+                        }
+                    }
+
+                    if (regionLoss >= 0.0 && (consumer == null || regionMaterial != null)) {
+                        int regionX = x >> shift;
+                        int regionY = y >> shift;
+                        int regionZ = z >> shift;
+                        int size = 1 << shift;
+
+                        long boundaryStarted = stats == null ? 0L : System.nanoTime();
+
+                        double exitX = sx > 0 ? boundaryTime(((long) regionX + 1L) * size - startX, dx, inverseX) : sx < 0 ? boundaryTime((long) regionX * size - startX, dx, inverseX) : Double.POSITIVE_INFINITY;
+                        double exitY = sy > 0 ? boundaryTime(((long) regionY + 1L) * size - startY, dy, inverseY) : sy < 0 ? boundaryTime((long) regionY * size - startY, dy, inverseY) : Double.POSITIVE_INFINITY;
+                        double exitZ = sz > 0 ? boundaryTime(((long) regionZ + 1L) * size - startZ, dz, inverseZ) : sz < 0 ? boundaryTime((long) regionZ * size - startZ, dz, inverseZ) : Double.POSITIVE_INFINITY;
+                        double exit = Math.min(1.0, Math.min(exitX, Math.min(exitY, exitZ)));
+
+                        if (stats != null) {
+                            stats.boundaryNanos += System.nanoTime() - boundaryStarted;
+                        }
+
+                        if (exit > t && Double.isFinite(exit)) {
+                            if (stats != null) {
+                                if (shift == 4) {
+                                    stats.uniformSections++;
+                                } else if (shift == 3) {
+                                    stats.uniformEightRegions++;
+                                } else if (shift == 2) {
+                                    stats.uniformRegions++;
+                                } else {
+                                    stats.twoBlockSkips++;
+                                }
+                            }
+
+                            long attenuationStarted = stats == null ? 0L : System.nanoTime();
+                            loss = MaterialAttenuationMath.accumulateLoss(loss, regionLoss - airBaseline, distance * (exit - t));
+
+                            if (stats != null) {
+                                stats.attenuationNanos += System.nanoTime() - attenuationStarted;
+                            }
+
+                            if (consumer != null) {
+                                if (stats != null) {
+                                    stats.materialSegments++;
+                                }
+
+                                if (!transitionsOnly || lastMaterial == null || !lastMaterial.equals(regionMaterial)) {
+                                    consumer.acceptWithLoss(regionMaterial, t, exit, enteredAxes, regionLoss);
+                                    lastMaterial = regionMaterial;
+                                }
+                            }
+
+                            if (exit >= 1.0) {
+                                break;
+                            }
+
+                            long advanceStarted = stats == null ? 0L : System.nanoTime();
+
+                            if (sx != 0) {
+                                if (exitX <= exit) {
+                                    x = sx > 0 ? (regionX + 1) << shift : (regionX << shift) - 1;
+                                } else {
+                                    double px = Math.fma(dx, exit, startX);
+                                    x = (int) Math.floor(Math.nextAfter(px, sx > 0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY));
+                                }
+                            }
+
+                            if (sy != 0) {
+                                if (exitY <= exit) {
+                                    y = sy > 0 ? (regionY + 1) << shift : (regionY << shift) - 1;
+                                } else {
+                                    double py = Math.fma(dy, exit, startY);
+                                    y = (int) Math.floor(Math.nextAfter(py, sy > 0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY));
+                                }
+                            }
+
+                            if (sz != 0) {
+                                if (exitZ <= exit) {
+                                    z = sz > 0 ? (regionZ + 1) << shift : (regionZ << shift) - 1;
+                                } else {
+                                    double pz = Math.fma(dz, exit, startZ);
+                                    z = (int) Math.floor(Math.nextAfter(pz, sz > 0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY));
+                                }
+                            }
+
+                            enteredAxes = (exitX <= exit ? MaterialBoundaryScanner.X_AXIS : 0) | (exitY <= exit ? MaterialBoundaryScanner.Y_AXIS : 0) | (exitZ <= exit ? MaterialBoundaryScanner.Z_AXIS : 0);
+
+                            if (stats != null) {
+                                stats.boundaryNanos += System.nanoTime() - advanceStarted;
+                            }
+
+                            t = exit;
+                            continue;
+                        }
+                    }
+                }
+
+                if (stats != null && y >= minY && y < maxY) {
+                    stats.regionFallbacks++;
+                }
+
+                long fallbackBoundaryStarted = stats == null ? 0L : System.nanoTime();
+
+                double tx = sx > 0 ? boundaryTime(x + 1.0 - startX, dx, inverseX) : sx < 0 ? boundaryTime(x - startX, dx, inverseX) : Double.POSITIVE_INFINITY;
+                double ty = sy > 0 ? boundaryTime(y + 1.0 - startY, dy, inverseY) : sy < 0 ? boundaryTime(y - startY, dy, inverseY) : Double.POSITIVE_INFINITY;
+                double tz = sz > 0 ? boundaryTime(z + 1.0 - startZ, dz, inverseZ) : sz < 0 ? boundaryTime(z - startZ, dz, inverseZ) : Double.POSITIVE_INFINITY;
+
+                double next = Math.min(1.0, Math.min(tx, Math.min(ty, tz)));
 
                 if (stats != null) {
-                    stats.chunkSectionNanos += System.nanoTime() - lookupStarted;
-                }
-            }
-
-            if (!chunkAvailable) {
-                if (stats != null) {
-                    stats.unloadedChunks++;
+                    stats.boundaryNanos += System.nanoTime() - fallbackBoundaryStarted;
                 }
 
-                if (consumer != null) {
-                    return Double.NaN;
-                }
-
-                double tx = sx > 0 ? boundaryTime(((long) chunkX + 1L) * 16.0 - startX, dx, inverseX) : sx < 0 ? boundaryTime((long) chunkX * 16.0 - startX, dx, inverseX) : Double.POSITIVE_INFINITY;
-                double tz = sz > 0 ? boundaryTime(((long) chunkZ + 1L) * 16.0 - startZ, dz, inverseZ) : sz < 0 ? boundaryTime((long) chunkZ * 16.0 - startZ, dz, inverseZ) : Double.POSITIVE_INFINITY;
-
-                double next = Math.min(1.0, Math.min(tx, tz));
-                if (next >= 1.0 || next < t || !Double.isFinite(next)) {
+                if (next < t || !Double.isFinite(next)) {
                     break;
                 }
 
-                boolean crossX = tx <= tz;
-                boolean crossZ = tz <= tx;
+                if (y >= minY && y < maxY && next > t) {
+                    double length = distance * (next - t);
 
-                if (crossX) {
-                    x = sx > 0 ? (chunkX + 1) << 4 : (chunkX << 4) - 1;
-                } else if (sx != 0) {
-                    double px = Math.fma(dx, next, startX);
-                    x = (int) Math.floor(Math.nextAfter(px, sx > 0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY));
+                    if (emptySection) {
+                        long attenuationStarted = stats == null ? 0L : System.nanoTime();
+
+                        loss = MaterialAttenuationMath.accumulateLoss(loss, airLoss - airBaseline, length);
+
+                        if (stats != null) {
+                            stats.attenuationNanos += System.nanoTime() - attenuationStarted;
+                        }
+
+                        if (consumer != null) {
+                            if (stats != null) {
+                                stats.materialSegments++;
+                            }
+
+                            if (!transitionsOnly || lastMaterial == null || !lastMaterial.equals(FrequencyMaterialClassifier.AIR)) {
+                                consumer.acceptWithLoss(FrequencyMaterialClassifier.AIR, t, next, enteredAxes, airLoss);
+                                lastMaterial = FrequencyMaterialClassifier.AIR;
+                            }
+                        }
+                    } else {
+                        if (stats != null) {
+                            stats.blockReads++;
+                        }
+
+                        long blockLookupStarted = stats == null ? 0L : System.nanoTime();
+                        FrequencyMaterialSectionSnapshot.Cell cell = section == null ? null : section.cell(x & 15, y & 15, z & 15);
+                        double lossPerMeter = cell == null ? world.effectiveAirLoss() : cell.lossDbPerMeter();
+
+                        if (stats != null) {
+                            stats.gridLookupNanos += System.nanoTime() - blockLookupStarted;
+                        }
+
+                        long attenuationStarted = stats == null ? 0L : System.nanoTime();
+
+                        loss = MaterialAttenuationMath.accumulateLoss(loss, lossPerMeter - airBaseline, length);
+
+                        if (stats != null) {
+                            stats.attenuationNanos += System.nanoTime() - attenuationStarted;
+                        }
+
+                        if (consumer != null) {
+                            if (stats != null) {
+                                stats.materialSegments++;
+                            }
+
+                            ResourceLocation material = cell == null ? FrequencyMaterialClassifier.AIR : cell.material();
+
+                            if (!transitionsOnly || lastMaterial == null || !lastMaterial.equals(material)) {
+                                consumer.acceptWithLoss(material, t, next, enteredAxes, lossPerMeter);
+                                lastMaterial = material;
+                            }
+                        }
+                    }
                 }
 
-                if (crossZ) {
-                    z = sz > 0 ? (chunkZ + 1) << 4 : (chunkZ << 4) - 1;
-                } else if (sz != 0) {
-                    double pz = Math.fma(dz, next, startZ);
-                    z = (int) Math.floor(Math.nextAfter(pz, sz > 0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY));
-                }
-
-                if (sy != 0) {
-                    double py = Math.fma(dy, next, startY);
-                    y = (int) Math.floor(Math.nextAfter(py, sy > 0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY));
+                if (consumer != null && next > t && (y < minY || y >= maxY)) {
+                    if (!transitionsOnly || lastMaterial == null || !lastMaterial.equals(FrequencyMaterialClassifier.AIR)) {
+                        consumer.acceptWithLoss(FrequencyMaterialClassifier.AIR, t, next, enteredAxes, airLoss);
+                        lastMaterial = FrequencyMaterialClassifier.AIR;
+                    }
                 }
 
                 t = next;
-                if ((x >> 4) == chunkX && (z >> 4) == chunkZ) {
+                if (t >= 1.0) {
                     break;
                 }
 
-                continue;
-            }
-
-            if (y >= minY && y < maxY && (y >> 4) != cachedSectionY) {
-                long sectionStarted = stats == null ? 0L : System.nanoTime();
-                if (stats != null) {
-                    stats.sections++;
+                enteredAxes = 0;
+                if (tx <= next) {
+                    x += sx;
+                    enteredAxes |= MaterialBoundaryScanner.X_AXIS;
                 }
 
-                cachedSectionY = y >> 4;
-                int index = cachedSectionY - baseSectionY;
-
-                section = chunk.section(index);
-                emptySection = world.skipAir() && chunk.onlyAir(index);
-                grid = null;
-
-                uniformSectionLoss = emptySection ? airLoss : section == null ? Double.NaN : section.sectionLoss();
-                uniformSectionMaterial = consumer == null ? null : emptySection ? FrequencyMaterialClassifier.AIR : section == null ? null : section.sectionMaterial();
-
-                if (section != null && (Double.isNaN(section.sectionLoss()) || (consumer != null && section.sectionMaterial() == null))) {
-                    long gridStarted = stats == null ? 0L : System.nanoTime();
-
-                    grid = section.grid();
-
-                    if (stats != null) {
-                        stats.gridPreparationNanos += System.nanoTime() - gridStarted;
-                    }
+                if (ty <= next) {
+                    y += sy;
+                    enteredAxes |= MaterialBoundaryScanner.Y_AXIS;
                 }
 
-                if (stats != null) {
-                    stats.chunkSectionNanos += System.nanoTime() - sectionStarted;
-                }
-
-                if (t == 0.0 && (((int) Math.floor(endX)) >> 4) == chunkX && (((int) Math.floor(endY)) >> 4) == cachedSectionY && (((int) Math.floor(endZ)) >> 4) == chunkZ) {
-                    double sectionLoss = uniformSectionLoss;
-
-                    if (Double.isFinite(sectionLoss) && (consumer == null || uniformSectionMaterial != null)) {
-                        if (stats != null) {
-                            stats.sameSectionPaths++;
-                        }
-
-                        if (consumer != null) {
-                            if (stats != null) {
-                                stats.materialSegments++;
-                            }
-
-                            consumer.acceptWithLoss(uniformSectionMaterial, 0.0, 1.0, 0, sectionLoss);
-                        }
-
-                        if (!active) {
-                            return 1.0;
-                        }
-
-                        long attenuationStarted = stats == null ? 0L : System.nanoTime();
-
-                        double totalLoss = (sectionLoss - airBaseline) * distance;
-                        double factor = relativeToAir ? FrequencyMaterialRules.relativeAmplitudeFactor(totalLoss) : FrequencyMaterialRules.amplitudeFactor(totalLoss);
-
-                        if (stats != null) {
-                            stats.attenuationNanos += System.nanoTime() - attenuationStarted;
-                        }
-
-                        return factor;
-                    }
+                if (tz <= next) {
+                    z += sz;
+                    enteredAxes |= MaterialBoundaryScanner.Z_AXIS;
                 }
             }
 
-            if (y >= minY && y < maxY) {
-                if (stats != null) {
-                    stats.regionChecks++;
-                }
-
-                int shift = 4;
-                double regionLoss = uniformSectionLoss;
-                ResourceLocation regionMaterial = consumer == null ? null : uniformSectionMaterial;
-
-                if (grid != null && (!(regionLoss >= 0.0) || (consumer != null && regionMaterial == null))) {
-                    long gridLookupStarted = stats == null ? 0L : System.nanoTime();
-
-                    int region = grid.region(x & 15, y & 15, z & 15);
-                    if (stats != null && (region < 0 || region < 0x1000)) {
-                        stats.twoBlockChecks++;
-                    }
-
-                    if (region >= 0) {
-                        int id = region & 0x0FFF;
-                        shift = 1 + (region >>> 12);
-
-                        FrequencyMaterialSectionSnapshot.Cell cell = grid.paletteCell(id);
-
-                        regionLoss = cell.lossDbPerMeter();
-                        regionMaterial = cell.material();
-                    } else {
-                        regionLoss = Double.NaN;
-                        regionMaterial = null;
-                    }
-
-                    if (stats != null) {
-                        stats.gridLookupNanos += System.nanoTime() - gridLookupStarted;
-                    }
-                }
-
-                if (regionLoss >= 0.0 && (consumer == null || regionMaterial != null)) {
-                    int regionX = x >> shift;
-                    int regionY = y >> shift;
-                    int regionZ = z >> shift;
-                    int size = 1 << shift;
-
-                    long boundaryStarted = stats == null ? 0L : System.nanoTime();
-
-                    double exitX = sx > 0 ? boundaryTime(((long) regionX + 1L) * size - startX, dx, inverseX) : sx < 0 ? boundaryTime((long) regionX * size - startX, dx, inverseX) : Double.POSITIVE_INFINITY;
-                    double exitY = sy > 0 ? boundaryTime(((long) regionY + 1L) * size - startY, dy, inverseY) : sy < 0 ? boundaryTime((long) regionY * size - startY, dy, inverseY) : Double.POSITIVE_INFINITY;
-                    double exitZ = sz > 0 ? boundaryTime(((long) regionZ + 1L) * size - startZ, dz, inverseZ) : sz < 0 ? boundaryTime((long) regionZ * size - startZ, dz, inverseZ) : Double.POSITIVE_INFINITY;
-                    double exit = Math.min(1.0, Math.min(exitX, Math.min(exitY, exitZ)));
-
-                    if (stats != null) {
-                        stats.boundaryNanos += System.nanoTime() - boundaryStarted;
-                    }
-
-                    if (exit > t && Double.isFinite(exit)) {
-                        if (stats != null) {
-                            if (shift == 4) {
-                                stats.uniformSections++;
-                            } else if (shift == 3) {
-                                stats.uniformEightRegions++;
-                            } else if (shift == 2) {
-                                stats.uniformRegions++;
-                            } else {
-                                stats.twoBlockSkips++;
-                            }
-                        }
-
-                        long attenuationStarted = stats == null ? 0L : System.nanoTime();
-                        loss = MaterialAttenuationMath.accumulateLoss(loss, regionLoss - airBaseline, distance * (exit - t));
-
-                        if (stats != null) {
-                            stats.attenuationNanos += System.nanoTime() - attenuationStarted;
-                        }
-
-                        if (consumer != null) {
-                            if (stats != null) {
-                                stats.materialSegments++;
-                            }
-
-                            consumer.acceptWithLoss(regionMaterial, t, exit, enteredAxes, regionLoss);
-                        }
-
-                        if (exit >= 1.0) {
-                            break;
-                        }
-
-                        long advanceStarted = stats == null ? 0L : System.nanoTime();
-
-                        if (sx != 0) {
-                            if (exitX <= exit) {
-                                x = sx > 0 ? (regionX + 1) << shift : (regionX << shift) - 1;
-                            } else {
-                                double px = Math.fma(dx, exit, startX);
-                                x = (int) Math.floor(Math.nextAfter(px, sx > 0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY));
-                            }
-                        }
-
-                        if (sy != 0) {
-                            if (exitY <= exit) {
-                                y = sy > 0 ? (regionY + 1) << shift : (regionY << shift) - 1;
-                            } else {
-                                double py = Math.fma(dy, exit, startY);
-                                y = (int) Math.floor(Math.nextAfter(py, sy > 0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY));
-                            }
-                        }
-
-                        if (sz != 0) {
-                            if (exitZ <= exit) {
-                                z = sz > 0 ? (regionZ + 1) << shift : (regionZ << shift) - 1;
-                            } else {
-                                double pz = Math.fma(dz, exit, startZ);
-                                z = (int) Math.floor(Math.nextAfter(pz, sz > 0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY));
-                            }
-                        }
-
-                        enteredAxes = (exitX <= exit ? MaterialBoundaryScanner.X_AXIS : 0) | (exitY <= exit ? MaterialBoundaryScanner.Y_AXIS : 0) | (exitZ <= exit ? MaterialBoundaryScanner.Z_AXIS : 0);
-
-                        if (stats != null) {
-                            stats.boundaryNanos += System.nanoTime() - advanceStarted;
-                        }
-
-                        t = exit;
-                        continue;
-                    }
-                }
+            if (!active) {
+                return 1.0;
             }
 
-            if (stats != null && y >= minY && y < maxY) {
-                stats.regionFallbacks++;
-            }
-
-            long fallbackBoundaryStarted = stats == null ? 0L : System.nanoTime();
-
-            double tx = sx > 0 ? boundaryTime(x + 1.0 - startX, dx, inverseX) : sx < 0 ? boundaryTime(x - startX, dx, inverseX) : Double.POSITIVE_INFINITY;
-            double ty = sy > 0 ? boundaryTime(y + 1.0 - startY, dy, inverseY) : sy < 0 ? boundaryTime(y - startY, dy, inverseY) : Double.POSITIVE_INFINITY;
-            double tz = sz > 0 ? boundaryTime(z + 1.0 - startZ, dz, inverseZ) : sz < 0 ? boundaryTime(z - startZ, dz, inverseZ) : Double.POSITIVE_INFINITY;
-
-            double next = Math.min(1.0, Math.min(tx, Math.min(ty, tz)));
+            long attenuationStarted = stats == null ? 0L : System.nanoTime();
+            double factor = relativeToAir ? FrequencyMaterialRules.relativeAmplitudeFactor(loss) : FrequencyMaterialRules.amplitudeFactor(loss);
 
             if (stats != null) {
-                stats.boundaryNanos += System.nanoTime() - fallbackBoundaryStarted;
+                stats.attenuationNanos += System.nanoTime() - attenuationStarted;
             }
-
-            if (next < t || !Double.isFinite(next)) {
-                break;
-            }
-
-            if (y >= minY && y < maxY && next > t) {
-                double length = distance * (next - t);
-
-                if (emptySection) {
-                    long attenuationStarted = stats == null ? 0L : System.nanoTime();
-
-                    loss = MaterialAttenuationMath.accumulateLoss(loss, airLoss - airBaseline, length);
-
-                    if (stats != null) {
-                        stats.attenuationNanos += System.nanoTime() - attenuationStarted;
-                    }
-
-                    if (consumer != null) {
-                        if (stats != null) {
-                            stats.materialSegments++;
-                        }
-
-                        consumer.acceptWithLoss(FrequencyMaterialClassifier.AIR, t, next, enteredAxes, airLoss);
-                    }
-                } else {
-                    if (stats != null) {
-                        stats.blockReads++;
-                    }
-
-                    long blockLookupStarted = stats == null ? 0L : System.nanoTime();
-                    FrequencyMaterialSectionSnapshot.Cell cell = section == null ? null : section.cell(x & 15, y & 15, z & 15);
-                    double lossPerMeter = cell == null ? world.effectiveAirLoss() : cell.lossDbPerMeter();
-
-                    if (stats != null) {
-                        stats.gridLookupNanos += System.nanoTime() - blockLookupStarted;
-                    }
-
-                    long attenuationStarted = stats == null ? 0L : System.nanoTime();
-
-                    loss = MaterialAttenuationMath.accumulateLoss(loss, lossPerMeter - airBaseline, length);
-
-                    if (stats != null) {
-                        stats.attenuationNanos += System.nanoTime() - attenuationStarted;
-                    }
-
-                    if (consumer != null) {
-                        if (stats != null) {
-                            stats.materialSegments++;
-                        }
-
-                        ResourceLocation material = cell == null ? FrequencyMaterialClassifier.AIR : cell.material();
-                        consumer.acceptWithLoss(material, t, next, enteredAxes, lossPerMeter);
-                    }
-                }
-            }
-
-            if (consumer != null && next > t && (y < minY || y >= maxY)) {
-                consumer.acceptWithLoss(FrequencyMaterialClassifier.AIR, t, next, enteredAxes, airLoss);
-            }
-
-            t = next;
-            if (t >= 1.0) {
-                break;
-            }
-
-            enteredAxes = 0;
-            if (tx <= next) {
-                x += sx;
-                enteredAxes |= MaterialBoundaryScanner.X_AXIS;
-            }
-
-            if (ty <= next) {
-                y += sy;
-                enteredAxes |= MaterialBoundaryScanner.Y_AXIS;
-            }
-
-            if (tz <= next) {
-                z += sz;
-                enteredAxes |= MaterialBoundaryScanner.Z_AXIS;
-            }
-        }
-
-        if (!active) {
-            return 1.0;
-        }
-
-        long attenuationStarted = stats == null ? 0L : System.nanoTime();
-        double factor = relativeToAir ? FrequencyMaterialRules.relativeAmplitudeFactor(loss) : FrequencyMaterialRules.amplitudeFactor(loss);
-
-        if (stats != null) {
-            stats.attenuationNanos += System.nanoTime() - attenuationStarted;
-        }
 
             return factor;
         } finally {
@@ -1108,6 +1127,7 @@ public final class FrequencyMaterialAttenuation {
                         if (stats != null) {
                             stats.materialSegments++;
                         }
+
                         consumer.acceptWithLoss(FrequencyMaterialClassifier.AIR, t, next, enteredAxes, airLoss);
                     }
                 } else {
