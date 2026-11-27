@@ -437,6 +437,14 @@ public final class FrequencyEngine {
         final LongAdder uniformEightRegions = new LongAdder();
         final LongAdder uniformRegions = new LongAdder();
         final LongAdder blockReads = new LongAdder();
+        final LongAdder totalNanos = new LongAdder();
+        final LongAdder chunkSectionNanos = new LongAdder();
+        final LongAdder gridPreparationNanos = new LongAdder();
+        final LongAdder gridLookupNanos = new LongAdder();
+        final LongAdder boundaryNanos = new LongAdder();
+        final LongAdder attenuationNanos = new LongAdder();
+        final LongAdder callbackNanos = new LongAdder();
+        final LongAdder scannerNanos = new LongAdder();
 
         void add(FrequencyMaterialAttenuation.SnapshotPathSample sample) {
             sampled.increment();
@@ -461,13 +469,34 @@ public final class FrequencyEngine {
             uniformEightRegions.add(sample.uniformEightRegions());
             uniformRegions.add(sample.uniformRegions());
             blockReads.add(sample.blockReads());
+            totalNanos.add(sample.totalNanos());
+            chunkSectionNanos.add(sample.chunkSectionNanos());
+            gridPreparationNanos.add(sample.gridPreparationNanos());
+            gridLookupNanos.add(sample.gridLookupNanos());
+            boundaryNanos.add(sample.boundaryNanos());
+            attenuationNanos.add(sample.attenuationNanos());
+            callbackNanos.add(sample.callbackNanos());
+            scannerNanos.add(sample.scannerNanos());
         }
 
         String summary() {
             long count = sampled.sum();
             double inverse = 1.0 / Math.max(1L, count);
+            double micros = inverse * 0.001;
 
-            return String.format(Locale.ROOT, "stride=256 sampled=%d uniform=%d mixed=%d empty=%d unresolved=%d avgSegments=%.2f avgSteps=%.2f avgSections=%.2f avgRegionChecks=%.2f avgUniformSections=%.2f avgUniformEightRegions=%.2f avgUniformRegions=%.2f avgBlockReads=%.2f", count, uniform.sum(), mixed.sum(), empty.sum(), unresolved.sum(), segments.sum() * inverse, steps.sum() * inverse, sections.sum() * inverse, regionChecks.sum() * inverse, uniformSections.sum() * inverse, uniformEightRegions.sum() * inverse, uniformRegions.sum() * inverse, blockReads.sum() * inverse);
+            long total = totalNanos.sum();
+            long chunks = chunkSectionNanos.sum();
+            long grid = gridLookupNanos.sum();
+            long boundary = boundaryNanos.sum();
+            long attenuation = attenuationNanos.sum();
+            long callback = callbackNanos.sum();
+            long unclassified = Math.max(0L, total - chunks - grid - boundary - attenuation - callback);
+
+            long scanner = scannerNanos.sum();
+            long scannerOther = Math.max(0L, scanner - chunks - grid - boundary - attenuation - callback);
+            long outsideScanner = Math.max(0L, total - scanner);
+
+            return String.format(Locale.ROOT, "stride=256 sampled=%d uniform=%d mixed=%d empty=%d unresolved=%d avgSegments=%.2f avgSteps=%.2f avgSections=%.2f avgRegionChecks=%.2f avgUniformSections=%.2f avgUniformEightRegions=%.2f avgUniformRegions=%.2f avgBlockReads=%.2f", count, uniform.sum(), mixed.sum(), empty.sum(), unresolved.sum(), segments.sum() * inverse, steps.sum() * inverse, sections.sum() * inverse, regionChecks.sum() * inverse, uniformSections.sum() * inverse, uniformEightRegions.sum() * inverse, uniformRegions.sum() * inverse, blockReads.sum() * inverse) + String.format(Locale.ROOT, " avgSampleUs=%.3f avgChunkSectionUs=%.3f avgGridPreparationUs=%.3f avgGridLookupUs=%.3f avgBoundaryUs=%.3f avgAttenuationUs=%.3f avgCallbackUs=%.3f avgUnclassifiedUs=%.3f", total * micros, chunks * micros, gridPreparationNanos.sum() * micros, grid * micros, boundary * micros, attenuation * micros, callback * micros, unclassified * micros) + String.format(Locale.ROOT, " avgScannerUs=%.3f avgScannerOtherUs=%.3f avgOutsideScannerUs=%.3f", scanner * micros, scannerOther * micros, outsideScanner * micros);
         }
     }
 

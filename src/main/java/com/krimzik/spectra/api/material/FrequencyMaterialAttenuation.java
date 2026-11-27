@@ -94,6 +94,12 @@ public final class FrequencyMaterialAttenuation {
         long twoBlockSkips;
         long twoBlockBuilds;
         long twoBlockBuildReads;
+        long chunkSectionNanos;
+        long gridPreparationNanos;
+        long gridLookupNanos;
+        long boundaryNanos;
+        long attenuationNanos;
+        long scannerNanos;
         MaterialProbe probe;
 
         @Override
@@ -107,6 +113,7 @@ public final class FrequencyMaterialAttenuation {
         ResourceLocation firstMaterial;
         double firstLoss;
         long segments;
+        long callbackNanos;
         boolean mixed;
 
         @Override
@@ -124,11 +131,17 @@ public final class FrequencyMaterialAttenuation {
             }
 
             segments++;
-            delegate.acceptWithLoss(material, from, to, axes, loss);
+            long started = System.nanoTime();
+
+            try {
+                delegate.acceptWithLoss(material, from, to, axes, loss);
+            } finally {
+                callbackNanos += System.nanoTime() - started;
+            }
         }
     }
 
-    public record SnapshotPathSample(double factor, boolean complete, boolean uniform, long segments, long steps, long sections, long regionChecks, long uniformSections, long uniformEightRegions, long uniformRegions, long blockReads) {}
+    public record SnapshotPathSample(double factor, boolean complete, boolean uniform, long segments, long steps, long sections, long regionChecks, long uniformSections, long uniformEightRegions, long uniformRegions, long blockReads, long totalNanos, long chunkSectionNanos, long gridPreparationNanos, long gridLookupNanos, long boundaryNanos, long attenuationNanos, long callbackNanos, long scannerNanos) {}
 
     public static TraversalStats beginTraversalStats() {
         if (ACTIVE_STATS.get() != null) {
@@ -151,10 +164,13 @@ public final class FrequencyMaterialAttenuation {
         stats.probe = new MaterialProbe();
 
         try {
+            long started = System.nanoTime();
             double factor = calculation.getAsDouble();
+            long totalNanos = System.nanoTime() - started;
+
             MaterialProbe probe = stats.probe;
 
-            return new SnapshotPathSample(factor, Double.isFinite(factor) && probe.segments > 0, probe.segments > 0 && !probe.mixed, probe.segments, stats.steps, stats.sections, stats.regionChecks, stats.uniformSections, stats.uniformEightRegions, stats.uniformRegions, stats.blockReads);
+            return new SnapshotPathSample(factor, Double.isFinite(factor) && probe.segments > 0, probe.segments > 0 && !probe.mixed, probe.segments, stats.steps, stats.sections, stats.regionChecks, stats.uniformSections, stats.uniformEightRegions, stats.uniformRegions, stats.blockReads, totalNanos, stats.chunkSectionNanos, stats.gridPreparationNanos, stats.gridLookupNanos, stats.boundaryNanos, stats.attenuationNanos, probe.callbackNanos, stats.scannerNanos);
         } finally {
             endTraversalStats();
         }
@@ -270,11 +286,14 @@ public final class FrequencyMaterialAttenuation {
     }
 
     private static double scanSnapshot(FrequencyMaterialWorldSnapshot world, double startX, double startY, double startZ, double endX, double endY, double endZ, boolean relativeToAir, MaterialSegmentConsumer consumer) {
-        boolean active = world.enabled();
-        double airLoss = world.airLoss();
-
         TraversalStats stats = ACTIVE_STATS.get();
-        if (stats != null) {
+        long scannerStarted = stats == null ? 0L : System.nanoTime();
+
+        try {
+            boolean active = world.enabled();
+            double airLoss = world.airLoss();
+
+            if (stats != null) {
             stats.paths++;
             if (stats.probe != null && consumer != null) {
                 stats.probe.delegate = consumer;
@@ -338,6 +357,8 @@ public final class FrequencyMaterialAttenuation {
             int chunkZ = z >> 4;
 
             if (chunkX != cachedChunkX || chunkZ != cachedChunkZ) {
+                long lookupStarted = stats == null ? 0L : System.nanoTime();
+
                 cachedChunkX = chunkX;
                 cachedChunkZ = chunkZ;
 
@@ -350,6 +371,10 @@ public final class FrequencyMaterialAttenuation {
                 emptySection = false;
                 uniformSectionLoss = Double.NaN;
                 uniformSectionMaterial = null;
+
+                if (stats != null) {
+                    stats.chunkSectionNanos += System.nanoTime() - lookupStarted;
+                }
             }
 
             if (!chunkAvailable) {
@@ -400,6 +425,7 @@ public final class FrequencyMaterialAttenuation {
             }
 
             if (y >= minY && y < maxY && (y >> 4) != cachedSectionY) {
+                long sectionStarted = stats == null ? 0L : System.nanoTime();
                 if (stats != null) {
                     stats.sections++;
                 }
@@ -415,7 +441,17 @@ public final class FrequencyMaterialAttenuation {
                 uniformSectionMaterial = consumer == null ? null : emptySection ? FrequencyMaterialClassifier.AIR : section == null ? null : section.sectionMaterial();
 
                 if (section != null && (Double.isNaN(section.sectionLoss()) || (consumer != null && section.sectionMaterial() == null))) {
+                    long gridStarted = stats == null ? 0L : System.nanoTime();
+
                     grid = section.grid();
+
+                    if (stats != null) {
+                        stats.gridPreparationNanos += System.nanoTime() - gridStarted;
+                    }
+                }
+
+                if (stats != null) {
+                    stats.chunkSectionNanos += System.nanoTime() - sectionStarted;
                 }
 
                 if (t == 0.0 && (((int) Math.floor(endX)) >> 4) == chunkX && (((int) Math.floor(endY)) >> 4) == cachedSectionY && (((int) Math.floor(endZ)) >> 4) == chunkZ) {
@@ -438,8 +474,16 @@ public final class FrequencyMaterialAttenuation {
                             return 1.0;
                         }
 
+                        long attenuationStarted = stats == null ? 0L : System.nanoTime();
+
                         double totalLoss = (sectionLoss - airBaseline) * distance;
-                        return relativeToAir ? FrequencyMaterialRules.relativeAmplitudeFactor(totalLoss) : FrequencyMaterialRules.amplitudeFactor(totalLoss);
+                        double factor = relativeToAir ? FrequencyMaterialRules.relativeAmplitudeFactor(totalLoss) : FrequencyMaterialRules.amplitudeFactor(totalLoss);
+
+                        if (stats != null) {
+                            stats.attenuationNanos += System.nanoTime() - attenuationStarted;
+                        }
+
+                        return factor;
                     }
                 }
             }
@@ -454,6 +498,8 @@ public final class FrequencyMaterialAttenuation {
                 ResourceLocation regionMaterial = consumer == null ? null : uniformSectionMaterial;
 
                 if (grid != null && (!(regionLoss >= 0.0) || (consumer != null && regionMaterial == null))) {
+                    long gridLookupStarted = stats == null ? 0L : System.nanoTime();
+
                     int region = grid.region(x & 15, y & 15, z & 15);
                     if (stats != null && (region < 0 || region < 0x1000)) {
                         stats.twoBlockChecks++;
@@ -471,6 +517,10 @@ public final class FrequencyMaterialAttenuation {
                         regionLoss = Double.NaN;
                         regionMaterial = null;
                     }
+
+                    if (stats != null) {
+                        stats.gridLookupNanos += System.nanoTime() - gridLookupStarted;
+                    }
                 }
 
                 if (regionLoss >= 0.0 && (consumer == null || regionMaterial != null)) {
@@ -479,10 +529,16 @@ public final class FrequencyMaterialAttenuation {
                     int regionZ = z >> shift;
                     int size = 1 << shift;
 
+                    long boundaryStarted = stats == null ? 0L : System.nanoTime();
+
                     double exitX = sx > 0 ? boundaryTime(((long) regionX + 1L) * size - startX, dx, inverseX) : sx < 0 ? boundaryTime((long) regionX * size - startX, dx, inverseX) : Double.POSITIVE_INFINITY;
                     double exitY = sy > 0 ? boundaryTime(((long) regionY + 1L) * size - startY, dy, inverseY) : sy < 0 ? boundaryTime((long) regionY * size - startY, dy, inverseY) : Double.POSITIVE_INFINITY;
                     double exitZ = sz > 0 ? boundaryTime(((long) regionZ + 1L) * size - startZ, dz, inverseZ) : sz < 0 ? boundaryTime((long) regionZ * size - startZ, dz, inverseZ) : Double.POSITIVE_INFINITY;
                     double exit = Math.min(1.0, Math.min(exitX, Math.min(exitY, exitZ)));
+
+                    if (stats != null) {
+                        stats.boundaryNanos += System.nanoTime() - boundaryStarted;
+                    }
 
                     if (exit > t && Double.isFinite(exit)) {
                         if (stats != null) {
@@ -497,7 +553,13 @@ public final class FrequencyMaterialAttenuation {
                             }
                         }
 
+                        long attenuationStarted = stats == null ? 0L : System.nanoTime();
                         loss = MaterialAttenuationMath.accumulateLoss(loss, regionLoss - airBaseline, distance * (exit - t));
+
+                        if (stats != null) {
+                            stats.attenuationNanos += System.nanoTime() - attenuationStarted;
+                        }
+
                         if (consumer != null) {
                             if (stats != null) {
                                 stats.materialSegments++;
@@ -509,6 +571,8 @@ public final class FrequencyMaterialAttenuation {
                         if (exit >= 1.0) {
                             break;
                         }
+
+                        long advanceStarted = stats == null ? 0L : System.nanoTime();
 
                         if (sx != 0) {
                             if (exitX <= exit) {
@@ -539,6 +603,10 @@ public final class FrequencyMaterialAttenuation {
 
                         enteredAxes = (exitX <= exit ? MaterialBoundaryScanner.X_AXIS : 0) | (exitY <= exit ? MaterialBoundaryScanner.Y_AXIS : 0) | (exitZ <= exit ? MaterialBoundaryScanner.Z_AXIS : 0);
 
+                        if (stats != null) {
+                            stats.boundaryNanos += System.nanoTime() - advanceStarted;
+                        }
+
                         t = exit;
                         continue;
                     }
@@ -549,11 +617,18 @@ public final class FrequencyMaterialAttenuation {
                 stats.regionFallbacks++;
             }
 
+            long fallbackBoundaryStarted = stats == null ? 0L : System.nanoTime();
+
             double tx = sx > 0 ? boundaryTime(x + 1.0 - startX, dx, inverseX) : sx < 0 ? boundaryTime(x - startX, dx, inverseX) : Double.POSITIVE_INFINITY;
             double ty = sy > 0 ? boundaryTime(y + 1.0 - startY, dy, inverseY) : sy < 0 ? boundaryTime(y - startY, dy, inverseY) : Double.POSITIVE_INFINITY;
             double tz = sz > 0 ? boundaryTime(z + 1.0 - startZ, dz, inverseZ) : sz < 0 ? boundaryTime(z - startZ, dz, inverseZ) : Double.POSITIVE_INFINITY;
 
             double next = Math.min(1.0, Math.min(tx, Math.min(ty, tz)));
+
+            if (stats != null) {
+                stats.boundaryNanos += System.nanoTime() - fallbackBoundaryStarted;
+            }
+
             if (next < t || !Double.isFinite(next)) {
                 break;
             }
@@ -562,7 +637,13 @@ public final class FrequencyMaterialAttenuation {
                 double length = distance * (next - t);
 
                 if (emptySection) {
+                    long attenuationStarted = stats == null ? 0L : System.nanoTime();
+
                     loss = MaterialAttenuationMath.accumulateLoss(loss, airLoss - airBaseline, length);
+
+                    if (stats != null) {
+                        stats.attenuationNanos += System.nanoTime() - attenuationStarted;
+                    }
 
                     if (consumer != null) {
                         if (stats != null) {
@@ -576,9 +657,21 @@ public final class FrequencyMaterialAttenuation {
                         stats.blockReads++;
                     }
 
+                    long blockLookupStarted = stats == null ? 0L : System.nanoTime();
                     FrequencyMaterialSectionSnapshot.Cell cell = section == null ? null : section.cell(x & 15, y & 15, z & 15);
                     double lossPerMeter = cell == null ? world.effectiveAirLoss() : cell.lossDbPerMeter();
+
+                    if (stats != null) {
+                        stats.gridLookupNanos += System.nanoTime() - blockLookupStarted;
+                    }
+
+                    long attenuationStarted = stats == null ? 0L : System.nanoTime();
+
                     loss = MaterialAttenuationMath.accumulateLoss(loss, lossPerMeter - airBaseline, length);
+
+                    if (stats != null) {
+                        stats.attenuationNanos += System.nanoTime() - attenuationStarted;
+                    }
 
                     if (consumer != null) {
                         if (stats != null) {
@@ -621,7 +714,19 @@ public final class FrequencyMaterialAttenuation {
             return 1.0;
         }
 
-        return relativeToAir ? FrequencyMaterialRules.relativeAmplitudeFactor(loss) : FrequencyMaterialRules.amplitudeFactor(loss);
+        long attenuationStarted = stats == null ? 0L : System.nanoTime();
+        double factor = relativeToAir ? FrequencyMaterialRules.relativeAmplitudeFactor(loss) : FrequencyMaterialRules.amplitudeFactor(loss);
+
+        if (stats != null) {
+            stats.attenuationNanos += System.nanoTime() - attenuationStarted;
+        }
+
+            return factor;
+        } finally {
+            if (stats != null) {
+                stats.scannerNanos += System.nanoTime() - scannerStarted;
+            }
+        }
     }
 
     private static double scan(ServerLevel level, FrequencyMaterialWorldSnapshot world, double startX, double startY, double startZ, double endX, double endY, double endZ, boolean relativeToAir, FrequencyMaterialPathCache.Trace trace, MaterialSegmentConsumer consumer) {
@@ -934,7 +1039,6 @@ public final class FrequencyMaterialAttenuation {
                         }
 
                         loss = MaterialAttenuationMath.accumulateLoss(loss, regionLoss - airBaseline, distance * (exit - t));
-
                         if (consumer != null) {
                             if (stats != null) {
                                 stats.materialSegments++;
