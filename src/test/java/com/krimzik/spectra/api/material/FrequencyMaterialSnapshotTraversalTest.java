@@ -969,4 +969,43 @@ class FrequencyMaterialSnapshotTraversalTest {
         assertEquals(fresh.factorSnapshot(second, start, end, frequency), after, 1.0e-12);
         assertNotEquals(before, after, 1.0e-12);
     }
+
+    @Test
+    void mixedVoxelTraversalMatchesLiveAcrossRandomDirections() {
+        PalettedContainer<BlockState> states = states();
+
+        for (int y = 0; y < 4; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    int material = (x + z * 3 + y * 5) % 3;
+
+                    states.set(x, y, z, switch (material) {
+                        case 0 -> Blocks.STONE.defaultBlockState();
+                        case 1 -> Blocks.GLASS.defaultBlockState();
+                        default -> Blocks.AIR.defaultBlockState();
+                    });
+                }
+            }
+        }
+
+        chunk(0, 0, states);
+
+        FrequencyMaterialWorldSnapshot snapshot = FrequencyMaterialWorldSnapshot.builder(level).includeBounds(new Vec3(0.0, 64.0, 0.0), new Vec3(15.999, 67.999, 15.999)).build();
+
+        java.util.Random random = new java.util.Random(5319L);
+
+        for (int i = 0; i < 128; i++) {
+            Vec3 start = new Vec3(0.125 + random.nextDouble() * 15.75, 64.125 + random.nextDouble() * 3.75, 0.125 + random.nextDouble() * 15.75);
+            Vec3 end = new Vec3(0.125 + random.nextDouble() * 15.75, 64.125 + random.nextDouble() * 3.75, 0.125 + random.nextDouble() * 15.75);
+
+            List<Segment> liveSegments = new ArrayList<>();
+            List<Segment> snapshotSegments = new ArrayList<>();
+
+            double live = FrequencyMaterialAttenuation.factorWithMaterials(level, start, end, (material, from, to, axes) -> liveSegments.add(new Segment(material, from, to, axes)));
+            double captured = FrequencyMaterialAttenuation.factorSnapshotWithMaterials(snapshot, start, end, (material, from, to, axes) -> snapshotSegments.add(new Segment(material, from, to, axes)));
+
+            assertEquals(live, captured, 1.0e-12);
+            assertEquals(liveSegments, snapshotSegments);
+        }
+    }
 }
