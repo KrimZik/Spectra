@@ -157,6 +157,10 @@ public final class MinecraftCombinedWavePath implements FrequencyMaterialAttenua
     }
 
     public double factorSnapshot(FrequencyMaterialWorldSnapshot snapshot, Vec3 start, Vec3 end, double frequencyHz) {
+        return factorSnapshot(snapshot, start, end, frequencyHz, Double.NaN);
+    }
+
+    public double factorSnapshot(FrequencyMaterialWorldSnapshot snapshot, Vec3 start, Vec3 end, double frequencyHz, double distanceMeters) {
         SnapshotWorkspace workspace = snapshotWorkspaces.get();
 
         if (workspace.busy) {
@@ -166,7 +170,7 @@ public final class MinecraftCombinedWavePath implements FrequencyMaterialAttenua
         workspace.begin(resolver, frequencyHz);
 
         try {
-            double attenuation = FrequencyMaterialAttenuation.factorSnapshotWithMaterials(snapshot, start, end, workspace);
+            double attenuation = FrequencyMaterialAttenuation.factorSnapshotWithMaterials(snapshot, start, end, workspace, distanceMeters);
             return Double.isFinite(attenuation) ? attenuation * workspace.boundaries.directAmplitudeFactor() : Double.NaN;
         } finally {
             workspace.end();

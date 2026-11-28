@@ -2421,6 +2421,8 @@ public final class FrequencyEngine {
                                 distanceSquared = candidate.distanceSquared();
                             }
 
+                            double distance = Math.sqrt(distanceSquared);
+
                             if (signal.amplitude() == 0.0) {
                                 values[slot] = 1.0;
                             } else if (pathSamples != null && reflection && (slot & 255) == 0 && !snapshot.hasShipIntersections(path)) {
@@ -2433,7 +2435,7 @@ public final class FrequencyEngine {
                                 workerSamples.add(sample);
                                 values[slot] = sample.factor();
                             } else {
-                                values[slot] = snapshot.factor(path, signal.frequencyHz(), reflection, receptionWave);
+                                values[slot] = snapshot.factor(path, signal.frequencyHz(), reflection, receptionWave, distance);
                             }
 
                             double factor = values[slot];
@@ -2442,8 +2444,6 @@ public final class FrequencyEngine {
                                 batch.invalidReceivers.set(i, 1);
                                 continue;
                             }
-
-                            double distance = Math.sqrt(distanceSquared);
 
                             batch.amplitudes[slot] = FrequencyPropagation.amplitudeAtDistance(signal.amplitude(), distance) * factor;
                             batch.travelTimes[slot] = FrequencyPropagation.travelTimeSeconds(distance, signal.propagationSpeed());

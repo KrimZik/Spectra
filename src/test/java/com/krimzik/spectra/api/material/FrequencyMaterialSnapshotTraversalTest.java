@@ -1045,4 +1045,58 @@ class FrequencyMaterialSnapshotTraversalTest {
 
         assertEquals(expected, actual, 1.0e-12);
     }
+
+    @Test
+    void mixedVoxelFastPathPreservesMaterialsAndReflection() {
+        PalettedContainer<BlockState> states = states();
+
+        for (int x = 0; x < 16; x++) {
+            states.set(x, 0, 0, (x & 1) == 0 ? Blocks.STONE.defaultBlockState() : Blocks.GLASS.defaultBlockState());
+        }
+
+        chunk(0, 0, states);
+
+        Vec3 a = new Vec3(0.5, 64.5, 0.5);
+        Vec3 b = new Vec3(15.5, 64.5, 0.5);
+
+        FrequencyMaterialWorldSnapshot snapshot = FrequencyMaterialWorldSnapshot.builder(level).includePath(a, b).build();
+        MinecraftWaveMediumResolver resolver = new MinecraftWaveMediumResolver(new WaveMedium(343.0, 1.0, 0.0), Map.of(FrequencyMaterialClassifier.STONE, new WaveMedium(3000.0, 3.0, 0.0), FrequencyMaterialClassifier.GLASS, new WaveMedium(2000.0, 2.0, 0.0)), List.of());
+        MinecraftCombinedWavePath wave = new MinecraftCombinedWavePath(new MinecraftMaterialPropagation(level), resolver);
+
+        for (int direction = 0; direction < 2; direction++) {
+            Vec3 start = direction == 0 ? a : b;
+            Vec3 end = direction == 0 ? b : a;
+
+            List<Segment> liveSegments = new ArrayList<>();
+            List<Segment> snapshotSegments = new ArrayList<>();
+
+            double live = FrequencyMaterialAttenuation.factorWithMaterials(level, start, end, (material, from, to, axes) -> liveSegments.add(new Segment(material, from, to, axes)));
+            double captured = FrequencyMaterialAttenuation.factorSnapshotWithMaterials(snapshot, start, end, (material, from, to, axes) -> snapshotSegments.add(new Segment(material, from, to, axes)));
+
+            assertEquals(live, captured, 1.0e-12);
+            assertEquals(liveSegments, snapshotSegments);
+
+            assertEquals(wave.evaluate(start, end, List.of(), 1000.0, true), wave.factorSnapshot(snapshot, start, end, 1000.0), 1.0e-12);
+        }
+    }
+
+    @Test
+    void precomputedDistancePreservesSnapshotWave() {
+        PalettedContainer<BlockState> states = states();
+        states.set(1, 0, 0, Blocks.STONE.defaultBlockState());
+        states.set(2, 0, 0, Blocks.GLASS.defaultBlockState());
+        chunk(0, 0, states);
+
+        Vec3 start = new Vec3(0.35, 64.5, 0.55);
+        Vec3 end = new Vec3(4.75, 64.5, 0.55);
+
+        FrequencyMaterialWorldSnapshot snapshot = FrequencyMaterialWorldSnapshot.builder(level).includePath(start, end).build();
+        MinecraftWaveMediumResolver resolver = new MinecraftWaveMediumResolver(new WaveMedium(343.0, 1.0, 0.0), Map.of(FrequencyMaterialClassifier.STONE, new WaveMedium(3000.0, 3.0, 0.0)), List.of());
+        MinecraftCombinedWavePath wave = new MinecraftCombinedWavePath(new MinecraftMaterialPropagation(level), resolver);
+
+        double original = wave.factorSnapshot(snapshot, start, end, 915_000_000.0);
+        double reused = wave.factorSnapshot(snapshot, start, end, 915_000_000.0, Math.sqrt(start.distanceToSqr(end)));
+
+        assertEquals(original, reused, 1.0e-12);
+    }
 }

@@ -607,6 +607,14 @@ public final class FrequencySableReceptionSnapshot {
         return factor(index, frequencyHz, reflection, wave, null);
     }
 
+    public double factor(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave, double distanceMeters) {
+        if (reflection && pathSpans(index).isEmpty()) {
+            return wave.factorSnapshot(world, emitters.get(index), receiver, frequencyHz, distanceMeters);
+        }
+
+        return factor(index, frequencyHz, reflection, wave, null);
+    }
+
     private double factor(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave, SampleTimings timings) {
         Vec3 start = emitters.get(index);
         List<Span> spans = pathSpans(index);
