@@ -148,16 +148,18 @@ public final class FrequencySignalVisualization {
                 Vec3 transmitter = FrequencySpace.worldPosition(level, batch.emitter(i).position());
                 FrequencyReceptionQuality.Result quality = batch.receptionQuality(i);
                 double sourceAmplitude = batch.signal(i).amplitude();
+                double powerFraction = batch.powerFraction(i);
+                double inBandSourceAmplitude = sourceAmplitude * Math.sqrt(powerFraction);
                 double received = batch.receivedAmplitude(i);
                 double distance = Math.sqrt(batch.distanceSquaredMeters(i));
 
                 FrequencySignalPathDetail.Result path = null;
-                if (Double.isFinite(received) && sourceAmplitude > 0.0) {
+                if (Double.isFinite(received) && inBandSourceAmplitude > 0.0) {
                     try {
                         if (detail == null) {
                             detail = new FrequencySignalPathDetail(level, receiverPosition, RANGE);
                         }
-                        path = detail.describe(transmitter, receiverPosition, sourceAmplitude, batch.signal(i).frequencyHz());
+                        path = detail.describe(transmitter, receiverPosition, inBandSourceAmplitude, batch.signal(i).frequencyHz());
                     } catch (RuntimeException exception) {
                         path = null;
                     }
@@ -165,7 +167,8 @@ public final class FrequencySignalVisualization {
 
                 boolean complete = path != null && path.complete() && !path.limited() && Math.abs(path.predictedAmplitude() - received) <= 1.0e-7 * Math.max(1.0e-10, Math.abs(received));
 
-                traces.add(new Trace(emitterPlotPos(batch.emitter(i).position()), sourceAmplitude, received, distance,
+                traces.add(new Trace(emitterPlotPos(batch.emitter(i).position()), inBandSourceAmplitude,
+                        batch.signal(i).frequencyHz(), batch.signal(i).bandwidthHz(), powerFraction, received, distance,
                         quality.sinrDb(), quality.status(),
                         path == null ? Double.NaN : path.totalLossDb(),
                         path == null ? Double.NaN : path.transmission(),
@@ -193,7 +196,7 @@ public final class FrequencySignalVisualization {
         }
     }
 
-    public record Trace(BlockPos transmitter, double sourceAmplitude, double amplitude, double distanceMeters, double sinrDb, FrequencyReceptionQuality.Status status, double attenuationDb, double transmissionFactor, double predictedAmplitude, int materialChanges, boolean complete, boolean limited, List<Span> spans) {
+    public record Trace(BlockPos transmitter, double sourceAmplitude, double centerFrequencyHz, double bandwidthHz, double inBandPowerFraction, double amplitude, double distanceMeters, double sinrDb, FrequencyReceptionQuality.Status status, double attenuationDb, double transmissionFactor, double predictedAmplitude, int materialChanges, boolean complete, boolean limited, List<Span> spans) {
         public Trace {
             if (spans.size() > FrequencySignalPathDetail.MAX_SPANS) {
                 throw new IllegalArgumentException("Too many material spans");
@@ -213,6 +216,9 @@ public final class FrequencySignalVisualization {
                     for (Trace trace : reply.traces) {
                         buffer.writeBlockPos(trace.transmitter);
                         buffer.writeDouble(trace.sourceAmplitude);
+                        buffer.writeDouble(trace.centerFrequencyHz);
+                        buffer.writeDouble(trace.bandwidthHz);
+                        buffer.writeDouble(trace.inBandPowerFraction);
                         buffer.writeDouble(trace.amplitude);
                         buffer.writeDouble(trace.distanceMeters);
                         buffer.writeDouble(trace.sinrDb);
@@ -246,6 +252,9 @@ public final class FrequencySignalVisualization {
                     for (int i = 0; i < size; i++) {
                         BlockPos source = buffer.readBlockPos();
                         double sourceAmplitude = buffer.readDouble();
+                        double centerFrequencyHz = buffer.readDouble();
+                        double bandwidthHz = buffer.readDouble();
+                        double inBandPowerFraction = buffer.readDouble();
                         double amplitude = buffer.readDouble();
                         double distance = buffer.readDouble();
                         double sinr = buffer.readDouble();
@@ -274,7 +283,7 @@ public final class FrequencySignalVisualization {
                             double transmission = buffer.readDouble();
                             spans.add(new Span(from, to, material, startDb, dbPerMeter, transmission));
                         }
-                        traces.add(new Trace(source, sourceAmplitude, amplitude, distance, sinr, statuses[state], attenuationDb, transmissionFactor, predictedAmplitude, changes, complete, limited, spans));
+                        traces.add(new Trace(source, sourceAmplitude, centerFrequencyHz, bandwidthHz, inBandPowerFraction, amplitude, distance, sinr, statuses[state], attenuationDb, transmissionFactor, predictedAmplitude, changes, complete, limited, spans));
                     }
                     return new Reply(pos, error, total, traces);
                 }

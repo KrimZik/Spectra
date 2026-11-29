@@ -56,7 +56,7 @@ public final class FrequencyDevReceiver {
     }
 
     static FrequencyReceiver receiverAt(ServerLevel level, BlockPos pos) {
-        if (!level.hasChunkAt(pos)) {
+        if (!level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) {
             return null;
         }
         if (level.getBlockEntity(pos) instanceof TestBlockEntity block && block.registration != null && !block.isRemoved()) {
@@ -192,7 +192,7 @@ public final class FrequencyDevReceiver {
 
         @Override
         public double toleranceHz() {
-            return 0.0;
+            return 10_000.0;
         }
     }
 }

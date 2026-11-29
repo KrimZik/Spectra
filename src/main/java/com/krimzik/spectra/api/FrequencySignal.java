@@ -2,19 +2,24 @@ package com.krimzik.spectra.api;
 
 import com.krimzik.spectra.math.FrequencyMath;
 
-public record FrequencySignal(double frequencyHz, double amplitude, double phaseRadians, double propagationSpeed) {
+public record FrequencySignal(double frequencyHz, double amplitude, double phaseRadians, double propagationSpeed, double bandwidthHz) {
+    public FrequencySignal(double frequencyHz, double amplitude, double phaseRadians, double propagationSpeed) {
+        this(frequencyHz, amplitude, phaseRadians, propagationSpeed, 0.0);
+    }
+
     public FrequencySignal {
-        if (!Double.isFinite(frequencyHz) || frequencyHz <= 0)
-            throw new IllegalArgumentException("Invalid frequency");
+        FrequencySpectrum.validate(frequencyHz, bandwidthHz);
+        if (!Double.isFinite(amplitude) || amplitude < 0.0) throw new IllegalArgumentException("Invalid amplitude");
+        if (!Double.isFinite(phaseRadians)) throw new IllegalArgumentException("Invalid phase");
+        if (!Double.isFinite(propagationSpeed) || propagationSpeed <= 0.0) throw new IllegalArgumentException("Invalid propagation speed");
+    }
 
-        if (!Double.isFinite(amplitude) || amplitude < 0)
-            throw new IllegalArgumentException("Invalid amplitude");
+    public double lowFrequencyHz() {
+        return FrequencySpectrum.low(frequencyHz, bandwidthHz);
+    }
 
-        if (!Double.isFinite(phaseRadians))
-            throw new IllegalArgumentException("Invalid phase");
-
-        if (!Double.isFinite(propagationSpeed) || propagationSpeed <= 0)
-            throw new IllegalArgumentException("Invalid propagation speed");
+    public double highFrequencyHz() {
+        return FrequencySpectrum.high(frequencyHz, bandwidthHz);
     }
 
     public double sample(double timeSeconds) {

@@ -10,7 +10,8 @@ public final class FrequencyReceptionQuality {
         INTERFERED,
         NO_SIGNAL,
         UNKNOWN,
-        DISABLED
+        DISABLED,
+        INTERFERENCE_ONLY
     }
 
     public record Result(FrequencyEmitter desiredEmitter, double desiredPower, double interferencePower, double noisePower, double sinrDb, int interferingEmitters, int unknownPaths, Status status) {
@@ -65,7 +66,7 @@ public final class FrequencyReceptionQuality {
             if (power > 0.0) {
                 sum += power;
                 positive++;
-                if (power > strongestPower) {
+                if (power > strongestPower && isTuned(i)) {
                     strongestPower = power;
                     strongest = i;
                 }
@@ -80,6 +81,17 @@ public final class FrequencyReceptionQuality {
         positiveSignals = positive;
         unknownPaths = invalid;
         strongestIndex = strongest;
+    }
+
+    private double power(int index) {
+        double amplitude = batch.receivedAmplitude(index);
+        return amplitude * amplitude;
+    }
+
+    private boolean isTuned(int index) {
+        double frequency = batch.signal(index).frequencyHz();
+        double half = batch.receiver().bandwidthHz() * 0.5;
+        return Math.abs(frequency - batch.receiver().tunedFrequencyHz()) <= half;
     }
 
     public boolean enabled() {
@@ -111,10 +123,12 @@ public final class FrequencyReceptionQuality {
             return Status.UNKNOWN;
         }
 
-        double amplitude = batch.receivedAmplitude(index);
-        double desiredPower = amplitude * amplitude;
+        double desiredPower = power(index);
         if (!(desiredPower > 0.0)) {
             return Status.NO_SIGNAL;
+        }
+        if (!isTuned(index)) {
+            return Status.INTERFERENCE_ONLY;
         }
 
         double interferencePower = Math.max(0.0, totalPower - desiredPower);
@@ -135,8 +149,7 @@ public final class FrequencyReceptionQuality {
             return new Result(emitter, Double.NaN, Double.NaN, noisePower, Double.NaN, 0, 0, Status.DISABLED);
         }
 
-        double amplitude = batch.receivedAmplitude(index);
-        double desiredPower = amplitude * amplitude;
+        double desiredPower = power(index);
         double interferencePower = Double.isFinite(desiredPower) ? Math.max(0.0, totalPower - desiredPower) : Double.NaN;
         Status status = status(index);
         int interfering = Math.max(0, positiveSignals - (desiredPower > 0.0 ? 1 : 0));
@@ -158,7 +171,7 @@ public final class FrequencyReceptionQuality {
         if (strongestIndex >= 0) {
             return result(strongestIndex);
         }
-        Status status = !enabled ? Status.DISABLED : unknownPaths != 0 ? Status.UNKNOWN : Status.NO_SIGNAL;
+        Status status = !enabled ? Status.DISABLED : unknownPaths != 0 ? Status.UNKNOWN : positiveSignals != 0 ? Status.INTERFERENCE_ONLY : Status.NO_SIGNAL;
         return new Result(null, status == Status.DISABLED ? Double.NaN : 0.0, status == Status.DISABLED ? Double.NaN : totalPower, noisePower, status == Status.NO_SIGNAL ? Double.NEGATIVE_INFINITY : Double.NaN, positiveSignals, unknownPaths, status);
     }
 }

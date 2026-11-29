@@ -69,6 +69,15 @@ public final class FrequencyReceptionBatch {
         return travelTimes[offset + Objects.checkIndex(index, size())];
     }
 
+    public double powerFraction(int index) {
+        FrequencySignal signal = signal(index);
+        return FrequencySpectrum.receivedPowerFraction(signal.frequencyHz(), signal.bandwidthHz(), receiver.tunedFrequencyHz(), receiver.bandwidthHz(), receiver.filterSkirtHz());
+    }
+
+    public double receivedInBandAmplitude(int index) {
+        return receivedAmplitude(index);
+    }
+
     public FrequencyReceptionQuality quality() {
         return quality;
     }

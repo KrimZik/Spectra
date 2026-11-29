@@ -118,8 +118,7 @@ class FrequencyReceptionQualityTest {
     @Test
     void respectsBatchArrayOffset() {
         var a = new Emitter(Vec3.ZERO, SIGNAL);
-        var batch = new FrequencyReceptionBatch(new Receiver(Vec3.ZERO, SIGNAL.frequencyHz(), 0.0), 1L,
-                List.of(new Candidate(a, SIGNAL, 1.0)), new double[]{1000.0, 0.5}, new double[]{0.0, 1.0}, 1);
+        var batch = new FrequencyReceptionBatch(new Receiver(Vec3.ZERO, SIGNAL.frequencyHz(), 0.0), 1L, List.of(new Candidate(a, SIGNAL, 1.0)), new double[]{1000.0, 0.5}, new double[]{0.0, 1.0}, 1);
         assertEquals(0.25, batch.receptionQuality(0).desiredPower(), 1.0e-12);
     }
 
