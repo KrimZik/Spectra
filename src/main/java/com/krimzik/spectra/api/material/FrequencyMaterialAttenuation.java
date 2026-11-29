@@ -571,7 +571,8 @@ public final class FrequencyMaterialAttenuation {
 
                             if (id != lastPaletteId) {
                                 FrequencyMaterialSectionSnapshot.Cell cell = grid.paletteCell(id);
-                                lastPaletteLoss = frequencyLoss == null ? cell.lossDbPerMeter() : frequencyLoss.loss(cell.profileIndex(), cell.lossDbPerMeter());
+                                lastPaletteLoss = frequencyLoss == null ? cell.lossDbPerMeter()
+                                        : frequencyLoss.loss(cell.profileIndex(), cell.lossDbPerMeter());
                                 lastPaletteMaterial = needsMaterial ? cell.material() : null;
                                 lastPaletteId = id;
                             }
@@ -596,7 +597,8 @@ public final class FrequencyMaterialAttenuation {
 
                         long boundaryStarted = stats == null ? 0L : System.nanoTime();
 
-                        boolean endsInRegion = t == 0.0 && (endVoxelX >> shift) == regionX && (endVoxelY >> shift) == regionY && (endVoxelZ >> shift) == regionZ;
+                        boolean endsInRegion = t == 0.0 && (endVoxelX >> shift) == regionX
+                                && (endVoxelY >> shift) == regionY && (endVoxelZ >> shift) == regionZ;
                         double exitX = Double.POSITIVE_INFINITY;
                         double exitY = Double.POSITIVE_INFINITY;
                         double exitZ = Double.POSITIVE_INFINITY;
