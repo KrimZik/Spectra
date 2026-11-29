@@ -1,0 +1,37 @@
+{
+  "material": "spectra:glass",
+  "frequency_scaling": [
+    {
+      "hz": 100000,
+      "multiplier": 0.5
+    },
+    {
+      "hz": 1000000,
+      "multiplier": 0.6
+    },
+    {
+      "hz": 100000000,
+      "multiplier": 0.8
+    },
+    {
+      "hz": 1000000000,
+      "multiplier": 1.0
+    },
+    {
+      "hz": 3000000000,
+      "multiplier": 1.13
+    },
+    {
+      "hz": 10000000000,
+      "multiplier": 1.4
+    },
+    {
+      "hz": 30000000000,
+      "multiplier": 1.65
+    },
+    {
+      "hz": 100000000000,
+      "multiplier": 1.9
+    }
+  ]
+}

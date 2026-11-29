@@ -37,7 +37,11 @@ public final class FrequencyMaterialRules {
         }
     }
 
-    public record Properties(Double decibelsPerMeter, Double speedMetersPerSecond, Double impedance) {
+    public record Properties(Double decibelsPerMeter, Double speedMetersPerSecond, Double impedance, FrequencyMaterialFrequencyCurve frequencyScaling) {
+        public Properties(Double decibelsPerMeter, Double speedMetersPerSecond, Double impedance) {
+            this(decibelsPerMeter, speedMetersPerSecond, impedance, null);
+        }
+
         public Properties {
             if (decibelsPerMeter != null && (!Double.isFinite(decibelsPerMeter) || decibelsPerMeter < 0.0)) {
                 throw new IllegalArgumentException("Invalid attenuation");
@@ -53,10 +57,10 @@ public final class FrequencyMaterialRules {
         }
 
         public Properties merge(Properties other) {
-            return new Properties(combine(decibelsPerMeter, other.decibelsPerMeter), combine(speedMetersPerSecond, other.speedMetersPerSecond), combine(impedance, other.impedance));
+            return new Properties(combine(decibelsPerMeter, other.decibelsPerMeter), combine(speedMetersPerSecond, other.speedMetersPerSecond), combine(impedance, other.impedance), combine(frequencyScaling, other.frequencyScaling));
         }
 
-        private static Double combine(Double first, Double second) {
+        private static <T> T combine(T first, T second) {
             if (first != null && second != null && !first.equals(second)) {
                 throw new IllegalArgumentException("Conflicting material properties");
             }

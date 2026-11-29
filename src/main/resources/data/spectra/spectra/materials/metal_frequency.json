@@ -1,0 +1,37 @@
+{
+  "material": "spectra:metal",
+  "frequency_scaling": [
+    {
+      "hz": 100000,
+      "multiplier": 0.75
+    },
+    {
+      "hz": 1000000,
+      "multiplier": 0.8
+    },
+    {
+      "hz": 100000000,
+      "multiplier": 0.9
+    },
+    {
+      "hz": 1000000000,
+      "multiplier": 1.0
+    },
+    {
+      "hz": 3000000000,
+      "multiplier": 1.12
+    },
+    {
+      "hz": 10000000000,
+      "multiplier": 1.25
+    },
+    {
+      "hz": 30000000000,
+      "multiplier": 1.5
+    },
+    {
+      "hz": 100000000000,
+      "multiplier": 1.75
+    }
+  ]
+}

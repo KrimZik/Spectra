@@ -261,4 +261,93 @@ class FrequencyMaterialDataTest {
 
         assertEquals(7.0, FrequencyMaterialRules.decibelsPerMeter(Blocks.STONE.defaultBlockState()));
     }
+
+
+    @Test
+    void frequencyScalingPreservesBaseMaterialLoss() {
+        listener.apply(
+                Map.of(
+                        ResourceLocation.parse("spectra:stone_frequency"),
+                        JsonParser.parseString("""
+                            {
+                              "material": "spectra:stone",
+                              "frequency_scaling": [
+                                {"hz": 100000000, "multiplier": 0.5},
+                                {"hz": 1000000000, "multiplier": 1.0},
+                                {"hz": 10000000000, "multiplier": 2.0}
+                              ]
+                            }
+                            """)
+                ),
+                resources,
+                profiler
+        );
+
+        var properties = FrequencyMaterialRules.properties(FrequencyMaterialClassifier.STONE);
+        assertNotNull(properties);
+        assertNotNull(properties.frequencyScaling());
+
+        var curve = properties.frequencyScaling();
+
+        assertEquals(0.5, curve.multiplier(100_000_000.0), 1.0e-12);
+        assertEquals(1.0, curve.multiplier(1_000_000_000.0), 1.0e-12);
+        assertEquals(2.0, curve.multiplier(10_000_000_000.0), 1.0e-12);
+
+        assertEquals(0.75, curve.multiplier(Math.sqrt(100_000_000.0 * 1_000_000_000.0)), 1.0e-12);
+
+        assertEquals(0.5, curve.multiplier(1_000_000.0), 1.0e-12);
+        assertEquals(2.0, curve.multiplier(100_000_000_000.0), 1.0e-12);
+
+        assertEquals(3.0, FrequencyMaterialRules.decibelsPerMeter(Blocks.STONE.defaultBlockState()), 0.0);
+
+        listener.apply(Map.of(), resources, profiler);
+
+        assertNull(FrequencyMaterialRules.properties(FrequencyMaterialClassifier.STONE));
+    }
+
+    @Test
+    void invalidFrequencyScalingDoesNotReplaceMaterialRules() {
+        listener.apply(
+                Map.of(
+                        ResourceLocation.parse("spectra:valid"),
+                        JsonParser.parseString("""
+                            {
+                              "material": "spectra:stone",
+                              "frequency_scaling": [
+                                {"hz": 100000000, "multiplier": 0.5},
+                                {"hz": 1000000000, "multiplier": 1.0}
+                              ]
+                            }
+                            """)
+                ),
+                resources,
+                profiler
+        );
+
+        assertThrows(IllegalArgumentException.class, () ->
+                listener.apply(
+                        Map.of(
+                                ResourceLocation.parse("spectra:invalid"),
+                                JsonParser.parseString("""
+                                    {
+                                      "material": "spectra:stone",
+                                      "frequency_scaling": [
+                                        {"hz": 1000000000, "multiplier": 1.0},
+                                        {"hz": 100000000, "multiplier": 0.5}
+                                      ]
+                                    }
+                                    """)
+                        ),
+                        resources,
+                        profiler
+                )
+        );
+
+        var properties = FrequencyMaterialRules.properties(FrequencyMaterialClassifier.STONE);
+
+        assertNotNull(properties);
+        assertNotNull(properties.frequencyScaling());
+        assertEquals(1.0, properties.frequencyScaling().multiplier(1_000_000_000.0), 1.0e-12);
+    }
+
 }

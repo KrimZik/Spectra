@@ -1,6 +1,7 @@
 package com.krimzik.spectra.api.material;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import net.minecraft.core.registries.Registries;
@@ -38,8 +39,9 @@ public final class FrequencyMaterialData extends SimpleJsonResourceReloadListene
             Double loss = optionalNumber(object, "db_loss");
             Double speed = optionalNumber(object, "speed_mps");
             Double impedance = optionalNumber(object, "impedance");
+            FrequencyMaterialFrequencyCurve frequencyScaling = optionalFrequencyScaling(object);
 
-            if (material == null && (speed != null || impedance != null)) {
+            if (material == null && (speed != null || impedance != null || frequencyScaling != null)) {
                 throw new IllegalArgumentException("Wave properties require a material in " + entry.getKey());
             }
 
@@ -47,8 +49,8 @@ public final class FrequencyMaterialData extends SimpleJsonResourceReloadListene
                 throw new IllegalArgumentException("Missing material or block/tag in " + entry.getKey());
             }
 
-            if (material != null && (loss != null || speed != null || impedance != null)) {
-                FrequencyMaterialRules.Properties properties = new FrequencyMaterialRules.Properties(loss, speed, impedance);
+            if (material != null && (loss != null || speed != null || impedance != null || frequencyScaling != null)) {
+                FrequencyMaterialRules.Properties properties = new FrequencyMaterialRules.Properties(loss, speed, impedance, frequencyScaling);
                 definitions.merge(material, properties, FrequencyMaterialRules.Properties::merge);
             }
 
@@ -63,6 +65,33 @@ public final class FrequencyMaterialData extends SimpleJsonResourceReloadListene
         }
 
         FrequencyMaterialRules.replaceMaterials(rules, definitions);
+    }
+
+    private static FrequencyMaterialFrequencyCurve optionalFrequencyScaling(JsonObject object) {
+        if (!object.has("frequency_scaling")) {
+            return null;
+        }
+
+        JsonArray points = object.getAsJsonArray("frequency_scaling");
+        if (points.size() < 2) {
+            throw new IllegalArgumentException("Frequency scaling requires at least two points");
+        }
+
+        double[] frequencies = new double[points.size()];
+        double[] multipliers = new double[points.size()];
+
+        for (int i = 0; i < points.size(); i++) {
+            JsonObject point = points.get(i).getAsJsonObject();
+
+            if (!point.has("hz") || !point.has("multiplier")) {
+                throw new IllegalArgumentException("Incomplete frequency scaling point");
+            }
+
+            frequencies[i] = point.get("hz").getAsDouble();
+            multipliers[i] = point.get("multiplier").getAsDouble();
+        }
+
+        return new FrequencyMaterialFrequencyCurve(frequencies, multipliers);
     }
 
     private static Double optionalNumber(JsonObject object, String name) {

@@ -1,0 +1,37 @@
+{
+  "material": "spectra:logs",
+  "frequency_scaling": [
+    {
+      "hz": 100000,
+      "multiplier": 0.5
+    },
+    {
+      "hz": 1000000,
+      "multiplier": 0.6
+    },
+    {
+      "hz": 100000000,
+      "multiplier": 0.82
+    },
+    {
+      "hz": 1000000000,
+      "multiplier": 1.0
+    },
+    {
+      "hz": 3000000000,
+      "multiplier": 1.15
+    },
+    {
+      "hz": 10000000000,
+      "multiplier": 1.4
+    },
+    {
+      "hz": 30000000000,
+      "multiplier": 1.7
+    },
+    {
+      "hz": 100000000000,
+      "multiplier": 2.0
+    }
+  ]
+}
