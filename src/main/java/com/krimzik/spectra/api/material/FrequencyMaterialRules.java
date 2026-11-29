@@ -11,10 +11,11 @@ import net.minecraft.world.level.block.state.BlockState;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 
 public final class FrequencyMaterialRules {
     public record Rule(ResourceLocation block, TagKey<Block> tag, ResourceLocation material, Double decibelsPerMeter) {
@@ -76,6 +77,9 @@ public final class FrequencyMaterialRules {
     private static volatile double airLossDbPerMeter;
     private static volatile double waterLossDbPerMeter = 0.5;
     private static volatile long materialRevision;
+    private static volatile MaterialProfiles frequencyProfiles = MaterialProfiles.EMPTY;
+    private static final ThreadLocal<FrequencyLossLookup> FREQUENCY_LOSS = ThreadLocal.withInitial(FrequencyLossLookup::new);
+    private static final ThreadLocal<FrequencyLossLookup> ACTIVE_FREQUENCY = new ThreadLocal<>();
 
     public static long revision() {
         return materialRevision;
@@ -125,6 +129,7 @@ public final class FrequencyMaterialRules {
 
         overrides = nextRules;
         materials = nextMaterials;
+        frequencyProfiles = MaterialProfiles.build(nextMaterials);
         FrequencyMaterialClassifier.invalidate();
         attenuationCache = null;
         materialRevision++;
@@ -132,6 +137,14 @@ public final class FrequencyMaterialRules {
 
     public static Properties properties(ResourceLocation material) {
         return materials.get(material);
+    }
+
+    public static boolean hasFrequencyProfiles() {
+        return frequencyProfiles != MaterialProfiles.EMPTY;
+    }
+
+    static int materialProfileIndex(ResourceLocation material) {
+        return frequencyProfiles.index(material);
     }
 
     static ResourceLocation assignedMaterial(BlockState state) {
@@ -236,5 +249,102 @@ public final class FrequencyMaterialRules {
 
     static double relativeAmplitudeFactor(double lossDb) {
         return MaterialAttenuationMath.relativeAmplitudeFactor(lossDb);
+    }
+
+    public static void activateFrequency(double frequencyHz) {
+        ACTIVE_FREQUENCY.set(frequencyLossLookup(frequencyHz));
+    }
+
+    public static void clearActiveFrequency() {
+        ACTIVE_FREQUENCY.remove();
+    }
+
+    static FrequencyLossLookup activeFrequencyLookup() {
+        return ACTIVE_FREQUENCY.get();
+    }
+
+    static FrequencyLossLookup frequencyLossLookup(double frequencyHz) {
+        MaterialProfiles profiles = frequencyProfiles;
+        if (profiles == MaterialProfiles.EMPTY) return null;
+        if (!Double.isFinite(frequencyHz) || frequencyHz <= 0.0) {
+            throw new IllegalArgumentException("Invalid frequency");
+        }
+
+        FrequencyLossLookup lookup = FREQUENCY_LOSS.get();
+        lookup.prepare(frequencyHz, profiles);
+        return lookup;
+    }
+
+    private record MaterialProfiles(Map<ResourceLocation, Integer> indices,
+                                    FrequencyMaterialFrequencyCurve[] curves, int airIndex) {
+        private static final MaterialProfiles EMPTY = new MaterialProfiles(Map.of(), new FrequencyMaterialFrequencyCurve[1], 0);
+
+        static MaterialProfiles build(Map<ResourceLocation, Properties> definitions) {
+            ArrayList<Map.Entry<ResourceLocation, Properties>> ordered = new ArrayList<>(definitions.entrySet());
+            ordered.sort(Map.Entry.comparingByKey());
+            HashMap<ResourceLocation, Integer> indices = new HashMap<>();
+            ArrayList<FrequencyMaterialFrequencyCurve> curves = new ArrayList<>();
+            curves.add(null);
+
+            for (var entry : ordered) {
+                FrequencyMaterialFrequencyCurve curve = entry.getValue().frequencyScaling();
+                if (curve != null) {
+                    indices.put(entry.getKey(), curves.size());
+                    curves.add(curve);
+                }
+            }
+
+            if (indices.isEmpty()) return EMPTY;
+            return new MaterialProfiles(Map.copyOf(indices), curves.toArray(FrequencyMaterialFrequencyCurve[]::new),
+                    indices.getOrDefault(FrequencyMaterialClassifier.AIR, 0));
+        }
+
+        int index(ResourceLocation material) {
+            if (material == null) return 0;
+            return indices.getOrDefault(material, 0);
+        }
+    }
+
+    static final class FrequencyLossLookup {
+        private MaterialProfiles profiles;
+        private long cachedFrequencyBits = Long.MIN_VALUE;
+        private double logFrequency;
+        private double[] multipliers = new double[0];
+
+        void prepare(double frequencyHz, MaterialProfiles profiles) {
+            long bits = Double.doubleToLongBits(frequencyHz);
+            if (this.profiles == profiles && bits == cachedFrequencyBits) return;
+
+            this.profiles = profiles;
+            cachedFrequencyBits = bits;
+            logFrequency = Math.log(frequencyHz);
+
+            if (multipliers.length != profiles.curves().length) {
+                multipliers = new double[profiles.curves().length];
+            }
+            Arrays.fill(multipliers, Double.NaN);
+            multipliers[0] = 1.0;
+        }
+
+        double airLoss(double baseLoss) {
+            return loss(profiles.airIndex(), baseLoss);
+        }
+
+        double loss(int profileIndex, double baseLoss) {
+            if (profileIndex <= 0 || baseLoss == 0.0 || profileIndex >= multipliers.length) return baseLoss;
+            double multiplier = multipliers[profileIndex];
+
+            if (Double.isNaN(multiplier)) {
+                multiplier = profiles.curves()[profileIndex].multiplierAtLogFrequency(logFrequency);
+                multipliers[profileIndex] = multiplier;
+            }
+
+            return baseLoss * multiplier;
+        }
+
+        double loss(ResourceLocation material, double baseLoss) {
+            if (baseLoss == 0.0) return 0.0;
+            return loss(profiles.index(material), baseLoss);
+        }
     }
 }

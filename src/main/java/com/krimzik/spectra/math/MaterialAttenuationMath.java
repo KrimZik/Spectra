@@ -32,7 +32,7 @@ public final class MaterialAttenuationMath {
             throw new IllegalArgumentException("Invalid attenuation");
         }
 
-        return Math.exp(-DB_TO_AMPLITUDE * lossDb);
+        return lossDb == 0.0 ? 1.0 : Math.exp(-DB_TO_AMPLITUDE * lossDb);
     }
 
     public static double scaledFactor(double factor, double worldMeters, double localMeters) {

@@ -8,7 +8,7 @@ import net.minecraft.world.level.chunk.PalettedContainer;
 import java.util.*;
 
 public final class FrequencyMaterialSectionSnapshot {
-    public record Cell(double lossDbPerMeter, ResourceLocation material) {}
+    public record Cell(double lossDbPerMeter, ResourceLocation material, int profileIndex) {}
 
     static final class MaterialGrid {
         private final short[] voxels;
@@ -41,14 +41,17 @@ public final class FrequencyMaterialSectionSnapshot {
     private final long materialRevision;
     private final double sectionLoss;
     private final ResourceLocation sectionMaterial;
+    private final int sectionProfileIndex;
     private volatile MaterialGrid materialGrid;
 
-    private FrequencyMaterialSectionSnapshot(PalettedContainer<BlockState> states, IdentityHashMap<BlockState, Cell> cells, long materialRevision, double sectionLoss, ResourceLocation sectionMaterial) {
+    private FrequencyMaterialSectionSnapshot(PalettedContainer<BlockState> states, IdentityHashMap<BlockState, Cell> cells, long materialRevision,
+                                             double sectionLoss, ResourceLocation sectionMaterial, int sectionProfileIndex) {
         this.states = states;
         this.cells = cells;
         this.materialRevision = materialRevision;
         this.sectionLoss = sectionLoss;
         this.sectionMaterial = sectionMaterial;
+        this.sectionProfileIndex = sectionProfileIndex;
     }
 
     public static FrequencyMaterialSectionSnapshot capture(LevelChunkSection section) {
@@ -58,11 +61,16 @@ public final class FrequencyMaterialSectionSnapshot {
         PalettedContainer<BlockState> states = section.getStates().copy();
         IdentityHashMap<BlockState, Cell> cells = new IdentityHashMap<>();
 
-        states.getAll(state -> cells.computeIfAbsent(state, key -> new Cell(FrequencyMaterialRules.decibelsPerMeter(key), FrequencyMaterialClassifier.classify(key))));
+        states.getAll(state -> cells.computeIfAbsent(state, key -> {
+            ResourceLocation material = FrequencyMaterialClassifier.classify(key);
+            return new Cell(FrequencyMaterialRules.decibelsPerMeter(key), material,
+                    FrequencyMaterialRules.materialProfileIndex(material));
+        }));
 
         Cell first = cells.values().iterator().next();
         double loss = first.lossDbPerMeter();
         ResourceLocation material = first.material();
+        int profileIndex = first.profileIndex();
 
         for (Cell cell : cells.values()) {
             if (loss != cell.lossDbPerMeter()) {
@@ -72,9 +80,13 @@ public final class FrequencyMaterialSectionSnapshot {
             if (material != null && !material.equals(cell.material())) {
                 material = null;
             }
+
+            if (profileIndex != cell.profileIndex()) {
+                profileIndex = -1;
+            }
         }
 
-        return new FrequencyMaterialSectionSnapshot(states, cells, revision, loss, material);
+        return new FrequencyMaterialSectionSnapshot(states, cells, revision, loss, material, profileIndex);
     }
 
     public Cell cell(int x, int y, int z) {
@@ -88,6 +100,10 @@ public final class FrequencyMaterialSectionSnapshot {
 
     ResourceLocation sectionMaterial() {
         return sectionMaterial;
+    }
+
+    int sectionProfileIndex() {
+        return sectionProfileIndex;
     }
 
     public boolean currentRules() {

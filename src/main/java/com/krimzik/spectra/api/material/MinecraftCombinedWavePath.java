@@ -16,6 +16,7 @@ public final class MinecraftCombinedWavePath implements FrequencyMaterialAttenua
     private final MinecraftWaveMediumResolver resolver;
     private final WaveBoundaryAccumulator boundaries = new WaveBoundaryAccumulator();
     private final ThreadLocal<SnapshotWorkspace> snapshotWorkspaces = ThreadLocal.withInitial(SnapshotWorkspace::new);
+    private final ThreadLocal<CombinedWorkspace> combinedWorkspaces = ThreadLocal.withInitial(CombinedWorkspace::new);
 
     private ResourceLocation previousMaterial;
     private double frequencyHz;
@@ -24,6 +25,7 @@ public final class MinecraftCombinedWavePath implements FrequencyMaterialAttenua
     private double attenuationFactor = Double.NaN;
     private boolean reflectionEnabled;
     private boolean attenuationEnabled;
+    private FrequencyMaterialRules.FrequencyLossLookup frequencyLoss;
 
     public MinecraftCombinedWavePath(MinecraftMaterialPropagation propagation, MinecraftWaveMediumResolver resolver) {
         this.propagation = Objects.requireNonNull(propagation);
@@ -54,6 +56,7 @@ public final class MinecraftCombinedWavePath implements FrequencyMaterialAttenua
         }
 
         this.frequencyHz = frequencyHz;
+        this.frequencyLoss = FrequencyMaterialRules.frequencyLossLookup(frequencyHz);
         this.pathLength = distance;
         this.reflectionEnabled = reflectionEnabled;
         this.attenuationEnabled = FrequencyMaterialAttenuation.enabled();
@@ -64,12 +67,12 @@ public final class MinecraftCombinedWavePath implements FrequencyMaterialAttenua
         boundaries.reset();
 
         if (candidates.isEmpty()) {
-            double attenuation = propagation.factorWithWorldBoundaries(start, end, this);
+            double attenuation = propagation.factorWithWorldLossSegments(start, end, this);
             if (!Double.isFinite(attenuation)) {
                 return Double.NaN;
             }
 
-            attenuationFactor = attenuation;
+            attenuationFactor = attenuationEnabled ? FrequencyMaterialRules.amplitudeFactor(lossDb) : 1.0;
         } else {
             boolean complete = propagation.forEachCombinedMaterialLossSegment(start, end, candidates, this);
             if (!complete) {
@@ -94,7 +97,8 @@ public final class MinecraftCombinedWavePath implements FrequencyMaterialAttenua
         }
 
         if (attenuationEnabled) {
-            lossDb = Math.fma(decibelsPerMeter, pathLength * (endFraction - startFraction), lossDb);
+            double effectiveLoss = frequencyLoss == null ? decibelsPerMeter : frequencyLoss.loss(material, decibelsPerMeter);
+            lossDb = Math.fma(effectiveLoss, pathLength * (endFraction - startFraction), lossDb);
         }
 
         previousMaterial = material;
@@ -170,7 +174,7 @@ public final class MinecraftCombinedWavePath implements FrequencyMaterialAttenua
         workspace.begin(resolver, frequencyHz);
 
         try {
-            double attenuation = FrequencyMaterialAttenuation.factorSnapshotWithMaterials(snapshot, start, end, workspace, distanceMeters);
+            double attenuation = FrequencyMaterialAttenuation.factorSnapshotWithMaterials(snapshot, start, end, workspace, distanceMeters, frequencyHz);
             return Double.isFinite(attenuation) ? attenuation * workspace.boundaries.directAmplitudeFactor() : Double.NaN;
         } finally {
             workspace.end();
@@ -190,7 +194,7 @@ public final class MinecraftCombinedWavePath implements FrequencyMaterialAttenua
         try {
             long worldStarted = System.nanoTime();
 
-            double attenuation = FrequencyMaterialAttenuation.factorSnapshotWithMaterials(snapshot, start, end, workspace);
+            double attenuation = FrequencyMaterialAttenuation.factorSnapshotWithMaterials(snapshot, start, end, workspace, Double.NaN, frequencyHz);
 
             timings.worldNanos += System.nanoTime() - worldStarted - workspace.boundaryNanos;
             timings.waveNanos += workspace.boundaryNanos;
@@ -206,42 +210,75 @@ public final class MinecraftCombinedWavePath implements FrequencyMaterialAttenua
         }
     }
 
+    private static final class CombinedWorkspace implements FrequencyMaterialAttenuation.MaterialSegmentConsumer {
+        final WaveBoundaryAccumulator transmission = new WaveBoundaryAccumulator();
+        MinecraftWaveMediumResolver resolver;
+        FrequencyMaterialRules.FrequencyLossLookup frequencyLoss;
+        ResourceLocation previous;
+        double distance;
+        double frequencyHz;
+        double loss;
+        boolean attenuationEnabled;
+        boolean busy;
+
+        void begin(MinecraftWaveMediumResolver resolver, double distance, double frequencyHz, boolean attenuationEnabled) {
+            busy = true;
+            this.resolver = resolver;
+            this.distance = distance;
+            this.frequencyHz = frequencyHz;
+            this.attenuationEnabled = attenuationEnabled;
+            frequencyLoss = attenuationEnabled ? FrequencyMaterialRules.frequencyLossLookup(frequencyHz) : null;
+            previous = null;
+            loss = 0.0;
+            transmission.reset();
+        }
+
+        @Override
+        public void accept(ResourceLocation material, double from, double to, int axes) {
+            throw new IllegalStateException("Missing exact material attenuation");
+        }
+
+        @Override
+        public void acceptWithLoss(ResourceLocation material, double from, double to, int axes, double decibelsPerMeter) {
+            if (previous != null && !previous.equals(material)) {
+                transmission.crossNormal(resolver.resolveMaterial(previous, frequencyHz), resolver.resolveMaterial(material, frequencyHz), true);
+            }
+
+            if (attenuationEnabled) {
+                double coefficient = frequencyLoss == null ? decibelsPerMeter : frequencyLoss.loss(material, decibelsPerMeter);
+                loss = Math.fma(coefficient, distance * (to - from), loss);
+            }
+
+            previous = material;
+        }
+
+        double factor() {
+            double attenuation = attenuationEnabled ? FrequencyMaterialRules.amplitudeFactor(loss) : 1.0;
+            return attenuation * transmission.directAmplitudeFactor();
+        }
+
+        void end() {
+            resolver = null;
+            frequencyLoss = null;
+            previous = null;
+            busy = false;
+        }
+    }
+
     public double factorSnapshotCombined(MaterialPathOverlay overlay, double distance, double frequencyHz, boolean attenuationEnabled) {
         if (!Double.isFinite(distance) || distance < 0.0 || !Double.isFinite(frequencyHz) || frequencyHz <= 0.0) {
             throw new IllegalArgumentException("Invalid snapshot wave path");
         }
 
-        WaveBoundaryAccumulator transmission = new WaveBoundaryAccumulator();
-        class Collector implements FrequencyMaterialAttenuation.MaterialSegmentConsumer {
-            ResourceLocation previous;
-            double loss;
+        CombinedWorkspace workspace = combinedWorkspaces.get();
+        if (workspace.busy) workspace = new CombinedWorkspace();
+        workspace.begin(resolver, distance, frequencyHz, attenuationEnabled);
 
-            @Override
-            public void accept(ResourceLocation material, double from, double to, int axes) {
-                throw new IllegalStateException("Missing exact material attenuation");
-            }
-
-            @Override
-            public void acceptWithLoss(ResourceLocation material, double from, double to, int axes, double decibelsPerMeter) {
-                if (previous != null && !previous.equals(material)) {
-                    transmission.crossNormal(resolver.resolveMaterial(previous, frequencyHz), resolver.resolveMaterial(material, frequencyHz), true);
-                }
-
-                if (attenuationEnabled) {
-                    loss = Math.fma(decibelsPerMeter, distance * (to - from), loss);
-                }
-
-                previous = material;
-            }
+        try {
+            return overlay.replayWithLoss(workspace) ? workspace.factor() : Double.NaN;
+        } finally {
+            workspace.end();
         }
-
-        Collector collector = new Collector();
-        if (!overlay.replayWithLoss(collector)) {
-            return Double.NaN;
-        }
-
-        double attenuation = attenuationEnabled ? FrequencyMaterialRules.amplitudeFactor(collector.loss) : 1.0;
-        return attenuation * transmission.directAmplitudeFactor();
     }
 
     public double attenuationFactor() {
