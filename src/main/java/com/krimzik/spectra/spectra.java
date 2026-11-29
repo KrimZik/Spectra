@@ -15,10 +15,11 @@ public final class spectra {
     public spectra(IEventBus modEventBus, ModContainer modContainer) {
         FrequencyMaterialConfig.register(modEventBus, modContainer);
         FrequencyApi.init();
+        FrequencyDevTransmitter.register(modEventBus);
+        FrequencyDevReceiver.register(modEventBus);
+        FrequencySignalVisualization.register(modEventBus);
 
         if (!FMLEnvironment.production) {
-            FrequencyDevTransmitter.register(modEventBus);
-            FrequencyDevReceiver.register(modEventBus);
             FrequencyMotionDiagnostic.install();
             FrequencyEmitterLifecycleDiagnostic.install();
             FrequencyBlockStressDiagnostic.install();

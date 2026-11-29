@@ -51,6 +51,20 @@ public final class FrequencyDevReceiver {
         BLOCK_ENTITIES.register(modBus);
     }
 
+    public static boolean isDevReceiver(BlockEntity candidate) {
+        return candidate instanceof TestBlockEntity;
+    }
+
+    static FrequencyReceiver receiverAt(ServerLevel level, BlockPos pos) {
+        if (!level.hasChunkAt(pos)) {
+            return null;
+        }
+        if (level.getBlockEntity(pos) instanceof TestBlockEntity block && block.registration != null && !block.isRemoved()) {
+            return block.receiver;
+        }
+        return null;
+    }
+
     private static final class TestBlock extends BaseEntityBlock {
         private static final MapCodec<TestBlock> CODEC = simpleCodec(TestBlock::new);
 
