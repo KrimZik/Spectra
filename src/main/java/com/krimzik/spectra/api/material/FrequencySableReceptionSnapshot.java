@@ -608,8 +608,11 @@ public final class FrequencySableReceptionSnapshot {
     }
 
     public double factor(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave, double distanceMeters) {
-        if (reflection && pathSpans(index).isEmpty()) {
-            return wave.factorSnapshot(world, emitters.get(index), receiver, frequencyHz, distanceMeters);
+        if (pathSpans(index).isEmpty()) {
+            Vec3 start = emitters.get(index);
+            return reflection
+                    ? wave.factorSnapshot(world, start, receiver, frequencyHz, distanceMeters)
+                    : FrequencyMaterialAttenuation.factorSnapshotFrequency(world, start, receiver, frequencyHz, distanceMeters);
         }
 
         return factor(index, frequencyHz, reflection, wave, null);
@@ -625,7 +628,7 @@ public final class FrequencySableReceptionSnapshot {
             }
 
             long started = timings == null ? 0L : System.nanoTime();
-            double result = FrequencyMaterialAttenuation.factorSnapshot(world, start, receiver);
+            double result = FrequencyMaterialAttenuation.factorSnapshotFrequency(world, start, receiver, frequencyHz, Double.NaN);
 
             if (timings != null) {
                 timings.worldNanos += System.nanoTime() - started;
@@ -636,7 +639,7 @@ public final class FrequencySableReceptionSnapshot {
 
         if (!reflection) {
             long started = timings == null ? 0L : System.nanoTime();
-            double result = FrequencyMaterialAttenuation.factorSnapshot(world, start, receiver);
+            double result = FrequencyMaterialAttenuation.factorSnapshotFrequency(world, start, receiver, frequencyHz, Double.NaN);
 
             if (timings != null) {
                 timings.worldNanos += System.nanoTime() - started;
@@ -645,7 +648,7 @@ public final class FrequencySableReceptionSnapshot {
             for (Span span : spans) {
                 long shipStarted = timings == null ? 0L : System.nanoTime();
 
-                double ship = FrequencyMaterialAttenuation.factorSnapshotRelativeToAir(world, span.from(), span.to());
+                double ship = FrequencyMaterialAttenuation.factorSnapshotRelativeToAirFrequency(world, span.from(), span.to(), frequencyHz);
                 if (span.scaled() && span.localMeters() > 0.0 && Double.isFinite(span.localMeters()) && Double.isFinite(span.worldMeters())) {
                     ship = MaterialAttenuationMath.scaledFactor(ship, span.worldMeters(), span.localMeters());
                 }

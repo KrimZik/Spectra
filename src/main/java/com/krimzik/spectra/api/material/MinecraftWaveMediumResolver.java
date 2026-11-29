@@ -30,9 +30,12 @@ public final class MinecraftWaveMediumResolver implements WaveMediumResolver<Blo
     private final Map<ResourceLocation, WaveMedium> blocks;
     private final List<Rule> tags;
     private final Map<ResourceLocation, WaveMedium> materials;
-    private volatile ConcurrentHashMap<BlockState, WaveMedium> cache = new ConcurrentHashMap<>();
-    private volatile ConcurrentHashMap<ResourceLocation, WaveMedium> materialCache = new ConcurrentHashMap<>();
-    private volatile long cacheRevision = FrequencyMaterialRules.revision();
+
+    private record CacheState(long revision, ConcurrentHashMap<BlockState, WaveMedium> states,
+                              ConcurrentHashMap<ResourceLocation, WaveMedium> materials) {}
+
+    private volatile CacheState cacheState = new CacheState(FrequencyMaterialRules.revision(),
+            new ConcurrentHashMap<>(), new ConcurrentHashMap<>());
 
     public MinecraftWaveMediumResolver(WaveMedium fallback, List<Rule> rules) {
         this(fallback, Map.of(), rules);
@@ -75,8 +78,7 @@ public final class MinecraftWaveMediumResolver implements WaveMediumResolver<Blo
             throw new IllegalArgumentException("Invalid frequency");
         }
 
-        refreshCaches();
-        return cache.computeIfAbsent(state, this::resolveUncached);
+        return currentCache().states().computeIfAbsent(state, this::resolveUncached);
     }
 
     public WaveMedium resolveMaterial(ResourceLocation material, double frequencyHz) {
@@ -86,7 +88,6 @@ public final class MinecraftWaveMediumResolver implements WaveMediumResolver<Blo
             throw new IllegalArgumentException("Invalid frequency");
         }
 
-        refreshCaches();
         return namedMaterial(material);
     }
 
@@ -94,19 +95,25 @@ public final class MinecraftWaveMediumResolver implements WaveMediumResolver<Blo
         return !blocks.isEmpty() || !tags.isEmpty();
     }
 
-    private void refreshCaches() {
-        long revision = FrequencyMaterialRules.revision();
+    private CacheState currentCache() {
+        CacheState current = cacheState;
+        if (current.revision() == FrequencyMaterialRules.revision()) {
+            return current;
+        }
 
-        if (cacheRevision != revision) {
-            cache = new ConcurrentHashMap<>();
-            materialCache = new ConcurrentHashMap<>();
-            cacheRevision = revision;
+        synchronized (this) {
+            current = cacheState;
+            long revision = FrequencyMaterialRules.revision();
+            if (current.revision() != revision) {
+                current = new CacheState(revision, new ConcurrentHashMap<>(), new ConcurrentHashMap<>());
+                cacheState = current;
+            }
+            return current;
         }
     }
 
     private WaveMedium namedMaterial(ResourceLocation material) {
-        WaveMedium cached = materialCache.get(material);
-        return cached != null ? cached : materialCache.computeIfAbsent(material, this::resolveNamedMaterial);
+        return currentCache().materials().computeIfAbsent(material, this::resolveNamedMaterial);
     }
 
     private WaveMedium resolveNamedMaterial(ResourceLocation material) {

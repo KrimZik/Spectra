@@ -481,6 +481,7 @@ public final class SpectraProfileCommand {
 
         ServerLevel level = source.getLevel();
         FrequencyEngine engine = new FrequencyEngine(level);
+        engine.enableReceptionCpuProfiling();
 
         if (sampled) {
             engine.enableReceptionPathSampling();
@@ -625,6 +626,7 @@ public final class SpectraProfileCommand {
             double occupancy = wallMs > 0.0 ? 100.0 * stages.workerThreadRunMs() / (workers * wallMs) : 0.0;
 
             LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] WORKER_UTILIZATION estimatedTaskOccupancyPct=%.2f workerThreadRunMs=%.3f workerCapacityMs=%.3f", occupancy, stages.workerThreadRunMs(), workers * wallMs));
+            LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] WORKER_CPU measuredCpuMs=%.3f taskElapsedMs=%.3f", profile.engine.receptionWorkerCpuMs(), stages.workerThreadRunMs()));
             LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] RECEPTION_STAGES prepareMs=%.3f snapshotMs=%.3f validationMs=%.3f deliveryMs=%.3f synchronousMs=%.3f workerThreadRunMs=%.3f p95ActiveTickMs=%.3f maxActiveTickMs=%.3f activeTicks=%d adaptiveSyncRequests=%d materialValidationMs=%.3f emitterValidationMs=%.3f", stages.prepareMs(), stages.snapshotMs(), stages.validationMs(), stages.deliveryMs(), stages.synchronousMs(), stages.workerThreadRunMs(), stages.p95ActiveTickMs(), stages.maxActiveTickMs(), stages.activeTicks(), stages.adaptiveSyncRequests(), stages.materialValidationMs(), stages.emitterValidationMs()));
             LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] SNAPSHOT_CAPTURE pathsMs=%.3f worldMs=%.3f otherMs=%.3f", stages.snapshotPathsMs(), stages.snapshotWorldMs(), Math.max(0.0, stages.snapshotMs() - stages.snapshotPathsMs() - stages.snapshotWorldMs())));
 
