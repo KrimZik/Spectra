@@ -86,6 +86,7 @@ public final class FrequencyMaterialAttenuation {
         long uniformRegions;
         long blockReads;
         long sameSectionPaths;
+        long sameRegionPaths;
         long steps;
         long regionChecks;
         long regionFallbacks;
@@ -104,7 +105,7 @@ public final class FrequencyMaterialAttenuation {
 
         @Override
         public String toString() {
-            return "paths=" + paths + " unloadedChunks=" + unloadedChunks + " sections=" + sections + " uniformSections=" + uniformSections + " uniformRegions=" + uniformRegions + " blockReads=" + blockReads + " sameSectionPaths=" + sameSectionPaths + " steps=" + steps + " regionChecks=" + regionChecks + " regionFallbacks=" + regionFallbacks + " materialSegments=" + materialSegments + " twoBlockChecks=" + twoBlockChecks + " twoBlockSkips=" + twoBlockSkips + " twoBlockBuilds=" + twoBlockBuilds + " twoBlockBuildReads=" + twoBlockBuildReads + " uniformEightRegions=" + uniformEightRegions;
+            return "paths=" + paths + " unloadedChunks=" + unloadedChunks + " sections=" + sections + " uniformSections=" + uniformSections + " uniformRegions=" + uniformRegions + " blockReads=" + blockReads + " sameSectionPaths=" + sameSectionPaths + " sameRegionPaths=" + sameRegionPaths + " steps=" + steps + " regionChecks=" + regionChecks + " regionFallbacks=" + regionFallbacks + " materialSegments=" + materialSegments + " twoBlockChecks=" + twoBlockChecks + " twoBlockSkips=" + twoBlockSkips + " twoBlockBuilds=" + twoBlockBuilds + " twoBlockBuildReads=" + twoBlockBuildReads + " uniformEightRegions=" + uniformEightRegions;
         }
     }
 
@@ -362,6 +363,9 @@ public final class FrequencyMaterialAttenuation {
             int x = (int) Math.floor(startX);
             int y = (int) Math.floor(startY);
             int z = (int) Math.floor(startZ);
+            int endVoxelX = (int) Math.floor(endX);
+            int endVoxelY = (int) Math.floor(endY);
+            int endVoxelZ = (int) Math.floor(endZ);
 
             int cachedChunkX = Integer.MIN_VALUE;
             int cachedChunkZ = Integer.MIN_VALUE;
@@ -377,6 +381,9 @@ public final class FrequencyMaterialAttenuation {
             ResourceLocation uniformSectionMaterial = null;
 
             int uniformSectionProfileIndex = 0;
+            int lastPaletteId = -1;
+            double lastPaletteLoss = Double.NaN;
+            ResourceLocation lastPaletteMaterial = null;
             int minY = world.minY();
             int maxY = world.maxY();
             int baseSectionY = minY >> 4;
@@ -413,6 +420,7 @@ public final class FrequencyMaterialAttenuation {
                     uniformSectionLoss = Double.NaN;
                     uniformSectionMaterial = null;
                     uniformSectionProfileIndex = 0;
+                    lastPaletteId = -1;
 
                     if (stats != null) {
                         stats.chunkSectionNanos += System.nanoTime() - lookupStarted;
@@ -478,6 +486,7 @@ public final class FrequencyMaterialAttenuation {
                     section = chunk.section(index);
                     emptySection = world.skipAir() && chunk.onlyAir(index);
                     grid = null;
+                    lastPaletteId = -1;
 
                     uniformSectionLoss = emptySection ? airLoss : section == null ? Double.NaN : section.sectionLoss();
                     uniformSectionMaterial = !needsMaterial ? null : emptySection ? FrequencyMaterialClassifier.AIR : section == null ? null : section.sectionMaterial();
@@ -503,7 +512,7 @@ public final class FrequencyMaterialAttenuation {
                         stats.chunkSectionNanos += System.nanoTime() - sectionStarted;
                     }
 
-                    if (t == 0.0 && (((int) Math.floor(endX)) >> 4) == chunkX && (((int) Math.floor(endY)) >> 4) == cachedSectionY && (((int) Math.floor(endZ)) >> 4) == chunkZ) {
+                    if (t == 0.0 && (endVoxelX >> 4) == chunkX && (endVoxelY >> 4) == cachedSectionY && (endVoxelZ >> 4) == chunkZ) {
                         double sectionLoss = uniformSectionLoss;
 
                         if (Double.isFinite(sectionLoss) && (!needsMaterial || uniformSectionMaterial != null)
@@ -560,11 +569,15 @@ public final class FrequencyMaterialAttenuation {
                             int id = region & 0x0FFF;
                             shift = 1 + (region >>> 12);
 
-                            FrequencyMaterialSectionSnapshot.Cell cell = grid.paletteCell(id);
+                            if (id != lastPaletteId) {
+                                FrequencyMaterialSectionSnapshot.Cell cell = grid.paletteCell(id);
+                                lastPaletteLoss = frequencyLoss == null ? cell.lossDbPerMeter() : frequencyLoss.loss(cell.profileIndex(), cell.lossDbPerMeter());
+                                lastPaletteMaterial = needsMaterial ? cell.material() : null;
+                                lastPaletteId = id;
+                            }
 
-                            regionLoss = frequencyLoss == null ? cell.lossDbPerMeter()
-                                    : frequencyLoss.loss(cell.profileIndex(), cell.lossDbPerMeter());
-                            regionMaterial = needsMaterial ? cell.material() : null;
+                            regionLoss = lastPaletteLoss;
+                            regionMaterial = needsMaterial ? lastPaletteMaterial : null;
                         } else {
                             regionLoss = Double.NaN;
                             regionMaterial = null;
@@ -583,10 +596,22 @@ public final class FrequencyMaterialAttenuation {
 
                         long boundaryStarted = stats == null ? 0L : System.nanoTime();
 
-                        double exitX = sx > 0 ? boundaryTime(((long) regionX + 1L) * size - startX, dx, inverseX) : sx < 0 ? boundaryTime((long) regionX * size - startX, dx, inverseX) : Double.POSITIVE_INFINITY;
-                        double exitY = sy > 0 ? boundaryTime(((long) regionY + 1L) * size - startY, dy, inverseY) : sy < 0 ? boundaryTime((long) regionY * size - startY, dy, inverseY) : Double.POSITIVE_INFINITY;
-                        double exitZ = sz > 0 ? boundaryTime(((long) regionZ + 1L) * size - startZ, dz, inverseZ) : sz < 0 ? boundaryTime((long) regionZ * size - startZ, dz, inverseZ) : Double.POSITIVE_INFINITY;
-                        double exit = Math.min(1.0, Math.min(exitX, Math.min(exitY, exitZ)));
+                        boolean endsInRegion = t == 0.0 && (endVoxelX >> shift) == regionX && (endVoxelY >> shift) == regionY && (endVoxelZ >> shift) == regionZ;
+                        double exitX = Double.POSITIVE_INFINITY;
+                        double exitY = Double.POSITIVE_INFINITY;
+                        double exitZ = Double.POSITIVE_INFINITY;
+                        double exit = 1.0;
+
+                        if (endsInRegion) {
+                            if (stats != null) {
+                                stats.sameRegionPaths++;
+                            }
+                        } else {
+                            exitX = sx > 0 ? boundaryTime(((long) regionX + 1L) * size - startX, dx, inverseX) : sx < 0 ? boundaryTime((long) regionX * size - startX, dx, inverseX) : Double.POSITIVE_INFINITY;
+                            exitY = sy > 0 ? boundaryTime(((long) regionY + 1L) * size - startY, dy, inverseY) : sy < 0 ? boundaryTime((long) regionY * size - startY, dy, inverseY) : Double.POSITIVE_INFINITY;
+                            exitZ = sz > 0 ? boundaryTime(((long) regionZ + 1L) * size - startZ, dz, inverseZ) : sz < 0 ? boundaryTime((long) regionZ * size - startZ, dz, inverseZ) : Double.POSITIVE_INFINITY;
+                            exit = Math.min(1.0, Math.min(exitX, Math.min(exitY, exitZ)));
+                        }
 
                         if (stats != null) {
                             stats.boundaryNanos += System.nanoTime() - boundaryStarted;
@@ -713,7 +738,8 @@ public final class FrequencyMaterialAttenuation {
                         }
 
                         long blockLookupStarted = stats == null ? 0L : System.nanoTime();
-                        FrequencyMaterialSectionSnapshot.Cell cell = section == null ? null : section.cell(x & 15, y & 15, z & 15);
+                        FrequencyMaterialSectionSnapshot.Cell cell = grid != null ? grid.cell(x & 15, y & 15, z & 15)
+                                : section == null ? null : section.cell(x & 15, y & 15, z & 15);
                         double lossPerMeter = cell == null ? effectiveAirLoss : cell.lossDbPerMeter();
                         ResourceLocation material = cell == null ? FrequencyMaterialClassifier.AIR : cell.material();
                         if (frequencyLoss != null && cell != null) {

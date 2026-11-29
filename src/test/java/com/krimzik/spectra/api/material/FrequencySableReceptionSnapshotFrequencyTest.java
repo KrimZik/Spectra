@@ -14,6 +14,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -47,6 +48,7 @@ class FrequencySableReceptionSnapshotFrequencyTest {
     @AfterEach
     void cleanup() {
         FrequencyMaterialRules.clearActiveFrequency();
+        FrequencySableReceptionSnapshot.endStageProfiling();
         FrequencyMaterialAttenuation.setEnabled(false);
         FrequencyMaterialRules.replaceOverrides(List.of());
         FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
@@ -106,4 +108,29 @@ class FrequencySableReceptionSnapshotFrequencyTest {
 
         assertTrue(snapshot.currentOnServer(List.of()));
     }
+    @Test
+    void stageSamplingPreservesFrequencyAttenuation() {
+        FrequencyMaterialRules.replaceMaterials(List.of(), Map.of(FrequencyMaterialClassifier.STONE, new FrequencyMaterialRules.Properties(null, null, null, new FrequencyMaterialFrequencyCurve(new double[]{100_000_000.0, 10_000_000_000.0}, new double[]{0.5, 2.0}))));
+        stoneChunk();
+
+        Vec3 emitter = new Vec3(0.5, 64.5, 0.5);
+        Vec3 receiver = new Vec3(2.5, 64.5, 0.5);
+        FrequencySableReceptionSnapshot snapshot = FrequencySableReceptionSnapshot.capture(
+                level, receiver, Collections.nCopies(256, emitter), List.of());
+
+        double expected = FrequencyMaterialRules.amplitudeFactor(1.5);
+        FrequencySableReceptionSnapshot.beginStageProfiling();
+        String summary;
+
+        try {
+            for (int i = 0; i < 256; i++) {
+                assertEquals(expected, snapshot.factor(i, 100_000_000.0, false, null, 2.0), 1.0e-12);
+            }
+        } finally {
+            summary = FrequencySableReceptionSnapshot.endStageProfiling();
+        }
+
+        assertTrue(summary.contains("stride=256 samples=1 shipHits=0 noShip=1"));
+    }
+
 }

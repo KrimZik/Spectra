@@ -31,10 +31,16 @@ public final class FrequencyMaterialWorldSnapshot {
         }
 
         private Section captured(int index) {
-            if (index < 0 || index >= sections.length || sections[index] == null) {
+            if (index < 0 || index >= sections.length) {
                 throw new IllegalStateException("Material section was not captured");
             }
-            return sections[index];
+
+            Section result = sections[index];
+            if (result == null) {
+                throw new IllegalStateException("Material section was not captured");
+            }
+
+            return result;
         }
 
         FrequencyMaterialSectionSnapshot section(int index) {
@@ -46,9 +52,76 @@ public final class FrequencyMaterialWorldSnapshot {
         }
     }
 
+    static final class ChunkWindow {
+        private static final int MAX_SLOTS = 256;
+
+        private final int minX;
+        private final int minZ;
+        private final int maxX;
+        private final int maxZ;
+        private final int height;
+        private final Chunk[] entries;
+
+        private ChunkWindow(int minX, int minZ, int maxX, int maxZ, int height, Chunk[] entries) {
+            this.minX = minX;
+            this.minZ = minZ;
+            this.maxX = maxX;
+            this.maxZ = maxZ;
+            this.height = height;
+            this.entries = entries;
+        }
+
+        static ChunkWindow create(Long2ObjectOpenHashMap<Chunk> chunks) {
+            if (chunks.isEmpty()) {
+                return null;
+            }
+
+            int minX = Integer.MAX_VALUE;
+            int minZ = Integer.MAX_VALUE;
+            int maxX = Integer.MIN_VALUE;
+            int maxZ = Integer.MIN_VALUE;
+
+            for (var entry : chunks.long2ObjectEntrySet()) {
+                long key = entry.getLongKey();
+                int x = ChunkPos.getX(key);
+                int z = ChunkPos.getZ(key);
+                minX = Math.min(minX, x);
+                minZ = Math.min(minZ, z);
+                maxX = Math.max(maxX, x);
+                maxZ = Math.max(maxZ, z);
+            }
+
+            long width = (long) maxX - minX + 1L;
+            long height = (long) maxZ - minZ + 1L;
+            if (width > MAX_SLOTS || height > MAX_SLOTS || width * height > MAX_SLOTS) {
+                return null;
+            }
+
+            int stride = (int) height;
+            Chunk[] entries = new Chunk[(int) (width * height)];
+            for (var entry : chunks.long2ObjectEntrySet()) {
+                long key = entry.getLongKey();
+                int x = ChunkPos.getX(key);
+                int z = ChunkPos.getZ(key);
+                entries[(x - minX) * stride + z - minZ] = entry.getValue();
+            }
+
+            return new ChunkWindow(minX, minZ, maxX, maxZ, stride, entries);
+        }
+
+        Chunk get(int x, int z) {
+            if (x < minX || x > maxX || z < minZ || z > maxZ) {
+                return null;
+            }
+
+            return entries[(x - minX) * height + z - minZ];
+        }
+    }
+
     private final ServerLevel level;
     private final MinecraftServer server;
     private final Long2ObjectOpenHashMap<Chunk> chunks;
+    private final ChunkWindow chunkWindow;
     private final int minY;
     private final int maxY;
     private final long revision;
@@ -61,6 +134,7 @@ public final class FrequencyMaterialWorldSnapshot {
         this.level = level;
         this.server = level.getServer();
         this.chunks = chunks;
+        this.chunkWindow = ChunkWindow.create(chunks);
         this.minY = level.getMinBuildHeight();
         this.maxY = level.getMaxBuildHeight();
         this.revision = revision;
@@ -75,8 +149,7 @@ public final class FrequencyMaterialWorldSnapshot {
     }
 
     Chunk chunk(int x, int z) {
-        long key = ChunkPos.asLong(x, z);
-        Chunk result = chunks.get(key);
+        Chunk result = chunkWindow == null ? chunks.get(ChunkPos.asLong(x, z)) : chunkWindow.get(x, z);
 
         if (result == null) {
             throw new IllegalStateException("Material chunk was not captured");

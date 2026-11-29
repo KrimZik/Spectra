@@ -14,8 +14,10 @@ import net.minecraft.world.phys.Vec3;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.concurrent.atomic.LongAdder;
 
 public final class FrequencySableReceptionSnapshot {
     public static final class CaptureTimings {
@@ -225,13 +227,66 @@ public final class FrequencySableReceptionSnapshot {
         }
     }
 
+    private static final class StageProfile {
+        final LongAdder samples = new LongAdder();
+        final LongAdder shipHits = new LongAdder();
+        final LongAdder totalNanos = new LongAdder();
+        final LongAdder geometryNanos = new LongAdder();
+        final LongAdder worldNanos = new LongAdder();
+        final LongAdder shipNanos = new LongAdder();
+        final LongAdder waveNanos = new LongAdder();
+
+        void add(WorkerSample sample) {
+            samples.increment();
+            if (sample.shipHit()) {
+                shipHits.increment();
+            }
+            totalNanos.add(sample.totalNanos());
+            geometryNanos.add(sample.geometryNanos());
+            worldNanos.add(sample.worldNanos());
+            shipNanos.add(sample.shipNanos());
+            waveNanos.add(sample.waveNanos());
+        }
+
+        String summary() {
+            long count = samples.sum();
+            long total = totalNanos.sum();
+            long geometry = geometryNanos.sum();
+            long world = worldNanos.sum();
+            long ship = shipNanos.sum();
+            long wave = waveNanos.sum();
+            long residual = Math.max(0L, total - geometry - world - ship - wave);
+            double percent = total == 0L ? 0.0 : 100.0 / total;
+            double average = count == 0L ? 0.0 : 0.001 / count;
+
+            return String.format(Locale.ROOT,
+                    "stride=256 samples=%d shipHits=%d noShip=%d avgTotalUs=%.3f avgGeometryUs=%.3f avgWorldUs=%.3f avgShipUs=%.3f avgWaveUs=%.3f avgResidualUs=%.3f geometryPct=%.2f worldPct=%.2f shipPct=%.2f wavePct=%.2f residualPct=%.2f",
+                    count, shipHits.sum(), count - shipHits.sum(), total * average, geometry * average,
+                    world * average, ship * average, wave * average, residual * average,
+                    geometry * percent, world * percent, ship * percent, wave * percent, residual * percent);
+        }
+    }
+
     private static final ThreadLocal<OverlayWorkspace> OVERLAYS = ThreadLocal.withInitial(OverlayWorkspace::new);
+    private static volatile StageProfile activeStageProfile;
+
+    public static void beginStageProfiling() {
+        activeStageProfile = new StageProfile();
+    }
+
+    public static String endStageProfiling() {
+        StageProfile profile = activeStageProfile;
+        activeStageProfile = null;
+        return profile == null ? "disabled" : profile.summary();
+    }
+
     private final FrequencyMaterialWorldSnapshot world;
     private final Vec3 receiver;
     private final List<Ship> ships;
     private final List<List<Span>> paths;
     private final List<Vec3> emitters;
     private final AtomicReferenceArray<List<Span>> deferredPaths;
+    private final int samplingOffset;
 
     private FrequencySableReceptionSnapshot(FrequencyMaterialWorldSnapshot world, Vec3 receiver, List<Ship> ships, List<List<Span>> paths, List<Vec3> emitters) {
         this(world, receiver, ships, paths, emitters, false);
@@ -244,6 +299,9 @@ public final class FrequencySableReceptionSnapshot {
         this.paths = List.copyOf(paths);
         this.emitters = List.copyOf(emitters);
         this.deferredPaths = deferred ? new AtomicReferenceArray<>(emitters.size()) : null;
+        long positionBits = Double.doubleToLongBits(receiver.x) ^ Long.rotateLeft(Double.doubleToLongBits(receiver.y), 17)
+                ^ Long.rotateLeft(Double.doubleToLongBits(receiver.z), 31);
+        this.samplingOffset = (int) (positionBits ^ (positionBits >>> 32)) & 255;
     }
 
     public static FrequencySableReceptionSnapshot capture(ServerLevel level, Vec3 receiver, List<Vec3> emitters, List<? extends SubLevelAccess> candidates) {
@@ -591,16 +649,20 @@ public final class FrequencySableReceptionSnapshot {
     }
 
     public WorkerSample sampleFactor(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave) {
+        return sampleFactor(index, frequencyHz, reflection, wave, Double.NaN);
+    }
+
+    private WorkerSample sampleFactor(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave, double distanceMeters) {
         SampleTimings timings = new SampleTimings();
 
         long started = System.nanoTime();
-        boolean shipHit = hasShipIntersections(index);
+        List<Span> spans = pathSpans(index);
         long geometryFinished = System.nanoTime();
 
-        double result = factor(index, frequencyHz, reflection, wave, timings);
+        double result = factor(index, frequencyHz, reflection, wave, timings, distanceMeters, spans);
         long totalNanos = System.nanoTime() - started;
 
-        return new WorkerSample(result, shipHit, totalNanos, geometryFinished - started, timings.worldNanos, timings.shipNanos, timings.waveNanos);
+        return new WorkerSample(result, !spans.isEmpty(), totalNanos, geometryFinished - started, timings.worldNanos, timings.shipNanos, timings.waveNanos);
     }
 
     public double factor(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave) {
@@ -608,27 +670,38 @@ public final class FrequencySableReceptionSnapshot {
     }
 
     public double factor(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave, double distanceMeters) {
-        if (pathSpans(index).isEmpty()) {
+        StageProfile profile = activeStageProfile;
+        if (profile != null && ((index + samplingOffset) & 255) == 0) {
+            WorkerSample sample = sampleFactor(index, frequencyHz, reflection, wave, distanceMeters);
+            profile.add(sample);
+            return sample.factor();
+        }
+
+        List<Span> spans = pathSpans(index);
+        if (spans.isEmpty()) {
             Vec3 start = emitters.get(index);
             return reflection
                     ? wave.factorSnapshot(world, start, receiver, frequencyHz, distanceMeters)
                     : FrequencyMaterialAttenuation.factorSnapshotFrequency(world, start, receiver, frequencyHz, distanceMeters);
         }
 
-        return factor(index, frequencyHz, reflection, wave, null);
+        return factor(index, frequencyHz, reflection, wave, null, distanceMeters, spans);
     }
 
     private double factor(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave, SampleTimings timings) {
+        return factor(index, frequencyHz, reflection, wave, timings, Double.NaN, pathSpans(index));
+    }
+
+    private double factor(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave, SampleTimings timings, double distanceMeters, List<Span> spans) {
         Vec3 start = emitters.get(index);
-        List<Span> spans = pathSpans(index);
 
         if (spans.isEmpty()) {
             if (reflection) {
-                return timings == null ? wave.factorSnapshot(world, start, receiver, frequencyHz) : wave.factorSnapshotProfiled(world, start, receiver, frequencyHz, timings);
+                return timings == null ? wave.factorSnapshot(world, start, receiver, frequencyHz, distanceMeters) : wave.factorSnapshotProfiled(world, start, receiver, frequencyHz, timings);
             }
 
             long started = timings == null ? 0L : System.nanoTime();
-            double result = FrequencyMaterialAttenuation.factorSnapshotFrequency(world, start, receiver, frequencyHz, Double.NaN);
+            double result = FrequencyMaterialAttenuation.factorSnapshotFrequency(world, start, receiver, frequencyHz, distanceMeters);
 
             if (timings != null) {
                 timings.worldNanos += System.nanoTime() - started;
@@ -639,7 +712,7 @@ public final class FrequencySableReceptionSnapshot {
 
         if (!reflection) {
             long started = timings == null ? 0L : System.nanoTime();
-            double result = FrequencyMaterialAttenuation.factorSnapshotFrequency(world, start, receiver, frequencyHz, Double.NaN);
+            double result = FrequencyMaterialAttenuation.factorSnapshotFrequency(world, start, receiver, frequencyHz, distanceMeters);
 
             if (timings != null) {
                 timings.worldNanos += System.nanoTime() - started;
@@ -694,7 +767,8 @@ public final class FrequencySableReceptionSnapshot {
         }
 
         long waveStarted = timings == null ? 0L : System.nanoTime();
-        double result = wave.factorSnapshotCombined(workspace.overlay, start.distanceTo(receiver), frequencyHz, world.enabled());
+        double pathDistance = distanceMeters > 0.0 && Double.isFinite(distanceMeters) ? distanceMeters : start.distanceTo(receiver);
+        double result = wave.factorSnapshotCombined(workspace.overlay, pathDistance, frequencyHz, world.enabled());
 
         if (timings != null) {
             timings.waveNanos += System.nanoTime() - waveStarted;

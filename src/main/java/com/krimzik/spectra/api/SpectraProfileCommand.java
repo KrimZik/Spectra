@@ -50,6 +50,7 @@ public final class SpectraProfileCommand {
         final Thread serverThread;
         final int emitters;
         final int receivers;
+        final boolean stageProfiling;
         Receiver[] receiverSamples;
 
         long callbacks;
@@ -63,11 +64,12 @@ public final class SpectraProfileCommand {
         int queued;
         boolean offThread;
 
-        ThreadedProfile(ServerLevel level, FrequencyEngine engine, int emitters, int receivers) {
+        ThreadedProfile(ServerLevel level, FrequencyEngine engine, int emitters, int receivers, boolean stageProfiling) {
             this.level = level;
             this.engine = engine;
             this.emitters = emitters;
             this.receivers = receivers;
+            this.stageProfiling = stageProfiling;
             this.serverThread = Thread.currentThread();
         }
     }
@@ -133,6 +135,17 @@ public final class SpectraProfileCommand {
                                                         IntegerArgumentType.getInteger(context, "receivers"),
                                                         true,
                                                         false
+                                                )))))
+                        .then(Commands.literal("threaded_batch_stages")
+                                .then(Commands.argument("emitters", IntegerArgumentType.integer(1024, 20000))
+                                        .then(Commands.argument("receivers", IntegerArgumentType.integer(1, 3000))
+                                                .executes(context -> profileThreaded(
+                                                        context.getSource(),
+                                                        IntegerArgumentType.getInteger(context, "emitters"),
+                                                        IntegerArgumentType.getInteger(context, "receivers"),
+                                                        true,
+                                                        false,
+                                                        true
                                                 ))))));
         event.getDispatcher().register(
                 Commands.literal("spectra_profile_material_lookup")
@@ -474,6 +487,10 @@ public final class SpectraProfileCommand {
     }
 
     private static int profileThreaded(CommandSourceStack source, int emitterCount, int receiverCount, boolean batched, boolean sampled) {
+        return profileThreaded(source, emitterCount, receiverCount, batched, sampled, false);
+    }
+
+    private static int profileThreaded(CommandSourceStack source, int emitterCount, int receiverCount, boolean batched, boolean sampled, boolean stageProfiling) {
         if (activeThreadedProfile != null) {
             source.sendFailure(Component.literal("A threaded reception profile is already running"));
             return 0;
@@ -487,9 +504,13 @@ public final class SpectraProfileCommand {
             engine.enableReceptionPathSampling();
         }
 
-        ThreadedProfile profile = new ThreadedProfile(level, engine, emitterCount, receiverCount);
+        ThreadedProfile profile = new ThreadedProfile(level, engine, emitterCount, receiverCount, stageProfiling);
 
         try {
+            if (stageProfiling) {
+                FrequencySableReceptionSnapshot.beginStageProfiling();
+            }
+
             Vec3 origin = source.getPosition();
             FrequencySignal signal = new FrequencySignal(FREQUENCY, 1.0, 0.0, 343.0);
 
@@ -543,7 +564,7 @@ public final class SpectraProfileCommand {
             profile.immediateCallbacks = profile.callbacks;
             profile.queued = engine.pendingReceptionBatchCount();
 
-            LOGGER.info("[SPECTRA-PROFILE] THREADED_MODE batched={} sampled={}", batched, sampled);
+            LOGGER.info("[SPECTRA-PROFILE] THREADED_MODE batched={} sampled={} stageProfiling={}", batched, sampled, stageProfiling);
             LOGGER.info("[SPECTRA-PROFILE] THREADED_DECISION reason={} materials={} reflection={} workers={}", engine.lastReceptionDecision(), FrequencyMaterialAttenuation.enabled(), FrequencyMaterialConfig.reflectionEnabled(), FrequencyMaterialConfig.workerThreads());
 
             if (profile.queued == 0) {
@@ -560,6 +581,9 @@ public final class SpectraProfileCommand {
                 activeThreadedProfile = null;
             }
 
+            if (stageProfiling) {
+                FrequencySableReceptionSnapshot.endStageProfiling();
+            }
             engine.shutdown();
             throw exception;
         }
@@ -587,6 +611,9 @@ public final class SpectraProfileCommand {
         } catch (RuntimeException exception) {
             LOGGER.error("Threaded reception profiling failed", exception);
             activeThreadedProfile = null;
+            if (profile.stageProfiling) {
+                FrequencySableReceptionSnapshot.endStageProfiling();
+            }
             profile.engine.shutdown();
         }
     }
@@ -636,6 +663,9 @@ public final class SpectraProfileCommand {
             LOGGER.info("[SPECTRA-PROFILE] SNAPSHOT_PATH_SAMPLES {}", profile.engine.receptionPathSamplesSummary());
             LOGGER.info("[SPECTRA-PROFILE] WORKER_SAMPLES {}", profile.engine.receptionWorkerSamplesSummary());
             LOGGER.info("[SPECTRA-PROFILE] WORKER_PIPELINE {}", profile.engine.receptionWorkerPipelineSummary());
+            if (profile.stageProfiling) {
+                LOGGER.info("[SPECTRA-PROFILE] WORKER_PATH_STAGES {}", FrequencySableReceptionSnapshot.endStageProfiling());
+            }
 
             var scheduler = profile.engine.receptionSchedulerDiagnostics();
             LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] RECEPTION_SCHEDULER headBlockedTicks=%d readyBehindHeadTicks=%d peakReadyBehindHead=%d overBudgetTicks=%d worstTickPrepareMs=%.3f worstTickSnapshotMs=%.3f worstTickValidationMs=%.3f worstTickDeliveryMs=%.3f worstTickSyncMs=%.3f worstTickOtherMs=%.3f maxSingleValidationMs=%.3f maxSingleDeliveryMs=%.3f maxSingleSyncMs=%.3f", scheduler.headBlockedTicks(), scheduler.readyBehindHeadTicks(), scheduler.peakReadyBehindHead(), scheduler.overBudgetTicks(), scheduler.worstTickPrepareMs(), scheduler.worstTickSnapshotMs(), scheduler.worstTickValidationMs(), scheduler.worstTickDeliveryMs(), scheduler.worstTickSyncMs(), scheduler.worstTickOtherMs(), scheduler.maxSingleValidationMs(), scheduler.maxSingleDeliveryMs(), scheduler.maxSingleSyncMs()));
@@ -644,6 +674,9 @@ public final class SpectraProfileCommand {
                 LOGGER.warn("[SPECTRA-PROFILE] Threaded reception did not match the expected callback count or thread requirements");
             }
         } finally {
+            if (profile.stageProfiling) {
+                FrequencySableReceptionSnapshot.endStageProfiling();
+            }
             profile.engine.shutdown();
         }
     }
@@ -654,6 +687,9 @@ public final class SpectraProfileCommand {
 
         if (profile != null && event.getLevel() == profile.level) {
             activeThreadedProfile = null;
+            if (profile.stageProfiling) {
+                FrequencySableReceptionSnapshot.endStageProfiling();
+            }
             profile.engine.shutdown();
         }
     }
@@ -664,6 +700,9 @@ public final class SpectraProfileCommand {
 
         if (profile != null && profile.level.getServer() == event.getServer()) {
             activeThreadedProfile = null;
+            if (profile.stageProfiling) {
+                FrequencySableReceptionSnapshot.endStageProfiling();
+            }
             profile.engine.shutdown();
         }
     }
