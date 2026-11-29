@@ -152,6 +152,7 @@ class FrequencySignalRegressionTest extends FrequencyEngineFixture {
 
         when(receiver.tunedFrequencyHz()).thenReturn(hz + 10.0);
         when(receiver.toleranceHz()).thenReturn(10.0);
+        when(receiver.bandwidthHz()).thenReturn(10.0 * 2.0);
         when(receiver.position()).thenReturn(Vec3.ZERO);
 
         Vec3 position = new Vec3(1, 0, 0);
@@ -204,6 +205,7 @@ class FrequencySignalRegressionTest extends FrequencyEngineFixture {
 
         when(receiver.tunedFrequencyHz()).thenReturn(frequency + 0.5);
         when(receiver.toleranceHz()).thenReturn(0.5);
+        when(receiver.bandwidthHz()).thenReturn(0.5 * 2.0);
         when(receiver.position()).thenReturn(Vec3.ZERO);
 
         registerInterferenceEmitter(engine, Vec3.ZERO, new FrequencySignal(frequency, 1.0, 0.0, 4.0));
@@ -287,6 +289,7 @@ class FrequencySignalRegressionTest extends FrequencyEngineFixture {
 
         when(receiver.tunedFrequencyHz()).thenReturn(frequency + 0.0625);
         when(receiver.toleranceHz()).thenReturn(0.0625);
+        when(receiver.bandwidthHz()).thenReturn(0.0625 * 2.0);
         when(receiver.position()).thenReturn(Vec3.ZERO);
 
         registerInterferenceEmitter(engine, Vec3.ZERO, new FrequencySignal(frequency, 1.0, 0.0, 4.0));
@@ -317,6 +320,7 @@ class FrequencySignalRegressionTest extends FrequencyEngineFixture {
 
         when(receiver.tunedFrequencyHz()).thenReturn(hz + 0.5);
         when(receiver.toleranceHz()).thenReturn(0.5);
+        when(receiver.bandwidthHz()).thenReturn(0.5 * 2.0);
         when(receiver.position()).thenReturn(Vec3.ZERO);
 
         registerInterferenceEmitter(engine, Vec3.ZERO, new FrequencySignal(hz, 1.0, 0.0, 4.0));

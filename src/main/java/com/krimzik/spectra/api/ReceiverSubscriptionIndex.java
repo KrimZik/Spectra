@@ -74,6 +74,23 @@ final class ReceiverSubscriptionIndex {
         find(root, frequencyHz, consumer);
     }
 
+    void forEachOverlapping(double lowHz, double highHz, Consumer<FrequencyReceiver> consumer) {
+        validate(lowHz, highHz);
+        Objects.requireNonNull(consumer);
+        findOverlapping(root, lowHz, highHz, consumer);
+    }
+
+    private static void findOverlapping(Entry current, double lowHz, double highHz, Consumer<FrequencyReceiver> consumer) {
+        if (current == null || current.subtreeMaxUpperHz < lowHz) return;
+        if (current.left != null && current.left.subtreeMaxUpperHz >= lowHz) {
+            findOverlapping(current.left, lowHz, highHz, consumer);
+        }
+        if (current.lowerHz <= highHz) {
+            if (current.upperHz >= lowHz) consumer.accept(current.receiver);
+            findOverlapping(current.right, lowHz, highHz, consumer);
+        }
+    }
+
     void clear() {
         root = null;
     }

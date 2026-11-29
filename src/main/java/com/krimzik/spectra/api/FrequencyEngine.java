@@ -47,6 +47,8 @@ public final class FrequencyEngine {
     private final LinkedHashSet<ReceiverRegistration> pendingReceiverSpatialRefreshes = new LinkedHashSet<>();
     private final NavigableMap<Double, FrequencyBucket> byFrequency = new TreeMap<>();
     private final NavigableMap<Double, FrequencyBucket> liveByFrequency = new TreeMap<>();
+    private final FrequencyBandIndex<FrequencyEmitter> broadbandEmitters = new FrequencyBandIndex<>();
+    private final IdentityHashMap<FrequencyEmitter, Double> emitterBandwidths = new IdentityHashMap<>();
     private final FrequencySpatialIndex<FrequencyEmitter> fixedEmitterSpatialIndex = new FrequencySpatialIndex<>();
     private final IdentityHashMap<FrequencyEmitter, Vec3> fixedEmitterPositions = new IdentityHashMap<>();
     private final double[] fixedEmitterBounds = {
@@ -197,7 +199,7 @@ public final class FrequencyEngine {
     private record ParallelCandidate(FrequencyEmitter emitter, FrequencySignal signal, Vec3 position, double distanceSquared) implements FrequencyReceptionBatch.Candidate {}
     private record ReceptionRequest(FrequencyReceiver receiver, ReceiverRegistration registration, double range, FrequencyReceptionConsumer consumer, FrequencyReceptionBatchConsumer batchConsumer, int retries) {}
     private record DirectBatchCandidate(FrequencyEmitter emitter, FrequencySignal signal, double distanceSquared) implements FrequencyReceptionBatch.Candidate {}
-    private record PreparedReception(ReceptionRequest request, Vec3 position, double frequency, double tolerance, boolean reflection, List<ParallelCandidate> candidates, List<? extends SubLevelAccess> ships, long emitterSetRevision, long capturedTick) {}
+    private record PreparedReception(ReceptionRequest request, Vec3 position, double frequency, double tolerance, double bandwidth, double skirt, boolean reflection, List<ParallelCandidate> candidates, List<? extends SubLevelAccess> ships, long emitterSetRevision, long capturedTick) {}
     private record FixedFrameEmitter(FrequencyEmitter emitter, FrequencySignal signal, Vec3 position) {}
 
     private static final class DenseCandidateList extends AbstractList<ParallelCandidate> implements RandomAccess {
@@ -230,8 +232,6 @@ public final class FrequencyEngine {
         private FixedFrameEmitter[] denseStates;
         private List<Vec3> densePositions;
 
-        private double registeredMinHz;
-        private double registeredMaxHz;
         private double signalMinHz;
         private double signalMaxHz;
 
@@ -264,6 +264,17 @@ public final class FrequencyEngine {
             return states;
         }
 
+        FixedFrameEmitter state(FrequencyEmitter emitter) {
+            Double frequency = emitters.get(emitter);
+            if (frequency == null) return null;
+            FrequencyBucket bucket = byFrequency.get(frequency);
+            if (bucket == null) return null;
+            for (FixedFrameEmitter state : states(bucket)) {
+                if (state != null && state.emitter() == emitter) return state;
+            }
+            return null;
+        }
+
         private void prepareDense() {
             denseChecked = true;
 
@@ -282,8 +293,8 @@ public final class FrequencyEngine {
             double highY = Double.NEGATIVE_INFINITY;
             double highZ = Double.NEGATIVE_INFINITY;
 
-            double lowSignal = Double.POSITIVE_INFINITY;
-            double highSignal = Double.NEGATIVE_INFINITY;
+            double lowSignal = Double.NEGATIVE_INFINITY;
+            double highSignal = Double.POSITIVE_INFINITY;
 
             int index = 0;
 
@@ -307,18 +318,14 @@ public final class FrequencyEngine {
                     highY = Math.max(highY, position.y);
                     highZ = Math.max(highZ, position.z);
 
-                    double frequency = state.signal().frequencyHz();
-                    lowSignal = Math.min(lowSignal, frequency);
-                    highSignal = Math.max(highSignal, frequency);
+                    lowSignal = Math.max(lowSignal, state.signal().lowFrequencyHz());
+                    highSignal = Math.min(highSignal, state.signal().highFrequencyHz());
                 }
             }
 
             if (index != count) {
                 return;
             }
-
-            registeredMinHz = byFrequency.firstKey();
-            registeredMaxHz = byFrequency.lastKey();
 
             signalMinHz = lowSignal;
             signalMaxHz = highSignal;
@@ -335,7 +342,7 @@ public final class FrequencyEngine {
             denseStates = captured;
         }
 
-        List<ParallelCandidate> denseCandidates(Vec3 receiver, double frequency, double tolerance, double range) {
+        List<ParallelCandidate> denseCandidates(Vec3 receiver, double minimumFrequency, double maximumFrequency, double range) {
             if (!denseChecked) {
                 prepareDense();
             }
@@ -344,10 +351,7 @@ public final class FrequencyEngine {
                 return null;
             }
 
-            double minimumFrequency = frequency - tolerance;
-            double maximumFrequency = frequency + tolerance;
-
-            if (minimumFrequency > registeredMinHz || maximumFrequency < registeredMaxHz || Math.abs(signalMinHz - frequency) > tolerance || Math.abs(signalMaxHz - frequency) > tolerance) {
+            if (signalMinHz > maximumFrequency || signalMaxHz < minimumFrequency || (broadbandEmitters.size() != 0 && (signalMinHz == maximumFrequency || signalMaxHz == minimumFrequency))) {
                 return null;
             }
 
@@ -555,6 +559,8 @@ public final class FrequencyEngine {
                 Double frequency = emitters.remove(emitter);
                 if (frequency != null) {
                     removeFromIndex(emitter, frequency);
+                    broadbandEmitters.remove(emitter);
+                    emitterBandwidths.remove(emitter);
                     emitterSetRevision++;
 
                     Vec3 fixedPosition = fixedEmitterPositions.remove(emitter);
@@ -804,13 +810,10 @@ public final class FrequencyEngine {
             throw new IllegalArgumentException("Invalid receiver subscription tuning");
         }
 
-        double maximum = frequency + tolerance;
-        if (!Double.isFinite(maximum)) {
-            throw new IllegalArgumentException("Receiver subscription range overflow");
-        }
-
-        registration.subscribedMinHz = Math.max(0.0, frequency - tolerance);
-        registration.subscribedMaxHz = maximum;
+        double bandwidth = receiverBandwidth(registration.receiver);
+        double skirt = receiverSkirt(registration.receiver);
+        registration.subscribedMinHz = receiverLow(frequency, bandwidth, skirt);
+        registration.subscribedMaxHz = receiverHigh(frequency, bandwidth, skirt);
     }
 
     boolean receiverSubscriptionCovers(FrequencyReceiver receiver, double frequencyHz) {
@@ -1143,7 +1146,32 @@ public final class FrequencyEngine {
         }
 
         Vec3 sourceWorldPosition = FrequencySpace.worldPosition(level, Objects.requireNonNull(emitter.position()));
-        forEachReceiverSubscribedHybridInRange(signal.frequencyHz(), sourceWorldPosition, rangeMeters, consumer);
+        if (Double.compare(emitterBandwidths.getOrDefault(emitter, 0.0), signal.bandwidthHz()) != 0) {
+            throw new IllegalStateException("Emitter bandwidth changed without updateEmitter()");
+        }
+        if (signal.bandwidthHz() == 0.0) {
+            forEachReceiverSubscribedHybridInRange(signal.frequencyHz(), sourceWorldPosition, rangeMeters, consumer);
+            return;
+        }
+
+        double rangeSquared = rangeMeters * rangeMeters;
+        activeQueries++;
+        try {
+            receiverSubscriptionIndex.forEachOverlapping(signal.lowFrequencyHz(), signal.highFrequencyHz(), receiver -> {
+                ReceiverRegistration registration = receivers.get(receiver);
+                if (registration == null || !registration.subscribed) return;
+                if (receivedPowerFraction(signal, receiver.tunedFrequencyHz(), receiverBandwidth(receiver), receiverSkirt(receiver)) <= 0.0) return;
+                Vec3 position = FrequencySpace.worldPosition(level, Objects.requireNonNull(receiver.position()));
+                double dx = position.x - sourceWorldPosition.x;
+                double dy = position.y - sourceWorldPosition.y;
+                double dz = position.z - sourceWorldPosition.z;
+                if (rangeMeters > 1.0e154 ? Math.hypot(Math.hypot(dx, dy), dz) <= rangeMeters
+                        : Math.abs(dx) <= rangeMeters && Math.abs(dy) <= rangeMeters && Math.abs(dz) <= rangeMeters
+                        && Math.fma(dx, dx, Math.fma(dy, dy, dz * dz)) <= rangeSquared) consumer.accept(receiver);
+            });
+        } finally {
+            activeQueries--;
+        }
     }
 
     public FrequencyRegistration registerReceiverChunkBound(BlockPos ownerPos, FrequencyReceiver receiver) {
@@ -1231,6 +1259,8 @@ public final class FrequencyEngine {
         }
 
         emitters.put(emitter, frequency);
+        emitterBandwidths.put(emitter, signal.bandwidthHz());
+        if (signal.bandwidthHz() > 0.0) broadbandEmitters.put(emitter, signal.lowFrequencyHz(), signal.highFrequencyHz());
         addToIndex(emitter, frequency);
         emitterSetRevision++;
 
@@ -1455,16 +1485,23 @@ public final class FrequencyEngine {
         FrequencySignal signal = Objects.requireNonNull(emitter.signal());
         double newFrequency = signal.frequencyHz();
 
-        if (Double.compare(previousFrequency, newFrequency) == 0) return;
+        double previousBandwidth = emitterBandwidths.getOrDefault(emitter, 0.0);
+        double newBandwidth = signal.bandwidthHz();
+        if (Double.compare(previousFrequency, newFrequency) == 0 && Double.compare(previousBandwidth, newBandwidth) == 0) return;
 
-        removeFromIndex(emitter, previousFrequency);
-        addToIndex(emitter, newFrequency);
+        if (Double.compare(previousFrequency, newFrequency) != 0) {
+            removeFromIndex(emitter, previousFrequency);
+            addToIndex(emitter, newFrequency);
 
-        if (!fixedEmitterPositions.containsKey(emitter)) {
-            removeFromLiveIndex(emitter, previousFrequency);
-            addToLiveIndex(emitter, newFrequency);
+            if (!fixedEmitterPositions.containsKey(emitter)) {
+                removeFromLiveIndex(emitter, previousFrequency);
+                addToLiveIndex(emitter, newFrequency);
+            }
         }
 
+        broadbandEmitters.remove(emitter);
+        if (newBandwidth > 0.0) broadbandEmitters.put(emitter, signal.lowFrequencyHz(), signal.highFrequencyHz());
+        emitterBandwidths.put(emitter, newBandwidth);
         emitters.put(emitter, newFrequency);
         emitterSetRevision++;
     }
@@ -1523,35 +1560,67 @@ public final class FrequencyEngine {
         current.teleportEpoch = epoch;
     }
 
+    private static double receiverBandwidth(FrequencyReceiver receiver) {
+        double bandwidth = receiver.bandwidthHz();
+        if (!Double.isFinite(bandwidth) || bandwidth < 0.0) throw new IllegalArgumentException("Invalid receiver bandwidth");
+        return bandwidth;
+    }
+
+    private static double receiverSkirt(FrequencyReceiver receiver) {
+        double skirt = receiver.filterSkirtHz();
+        if (!Double.isFinite(skirt) || skirt < 0.0) throw new IllegalArgumentException("Invalid receiver filter skirt");
+        return skirt;
+    }
+
+    private static double receiverLow(double frequency, double bandwidth, double skirt) {
+        return Math.max(0.0, frequency - bandwidth * 0.5 - skirt);
+    }
+
+    private static double receiverHigh(double frequency, double bandwidth, double skirt) {
+        double maximum = frequency + bandwidth * 0.5 + skirt;
+        if (!Double.isFinite(maximum)) throw new IllegalArgumentException("Receiver spectrum overflow");
+        return maximum;
+    }
+
+    private static boolean overlaps(FrequencySignal signal, double low, double high) {
+        return signal.highFrequencyHz() >= low && signal.lowFrequencyHz() <= high;
+    }
+
+    private static double receivedPowerFraction(FrequencySignal signal, double frequency, double bandwidth, double skirt) {
+        return FrequencySpectrum.receivedPowerFraction(signal.frequencyHz(), signal.bandwidthHz(), frequency, bandwidth, skirt);
+    }
+
+    private boolean broadband(FrequencyEmitter emitter) {
+        return emitterBandwidths.getOrDefault(emitter, 0.0) > 0.0;
+    }
+
     public void forEachMatching(FrequencyReceiver receiver, BiConsumer<FrequencyEmitter, FrequencySignal> consumer) {
         Objects.requireNonNull(receiver);
         Objects.requireNonNull(consumer);
         checkRunning();
 
         double frequency = receiver.tunedFrequencyHz();
-        double tolerance = receiver.toleranceHz();
-
-        if (!Double.isFinite(frequency) || frequency <= 0.0 || !Double.isFinite(tolerance) || tolerance < 0.0)
-            throw new IllegalArgumentException("Invalid receiver tuning");
-
-        double minFrequency = frequency - tolerance;
-        double maxFrequency = frequency + tolerance;
+        double bandwidth = receiverBandwidth(receiver);
+        double skirt = receiverSkirt(receiver);
+        if (!Double.isFinite(frequency) || frequency <= 0.0) throw new IllegalArgumentException("Invalid receiver tuning");
+        double low = receiverLow(frequency, bandwidth, skirt);
+        double high = receiverHigh(frequency, bandwidth, skirt);
 
         activeQueries++;
-
         try {
-            for (FrequencyBucket bucket : byFrequency.subMap(minFrequency, true, maxFrequency, true).values()) {
+            for (FrequencyBucket bucket : byFrequency.subMap(low, true, high, true).values()) {
                 for (int i = 0; i < bucket.size; i++) {
                     FrequencyEmitter emitter = bucket.get(i);
-                    if (!emitter.isEmitting()) continue;
-
+                    if (broadband(emitter) || !emitter.isEmitting()) continue;
                     FrequencySignal signal = Objects.requireNonNull(emitter.signal());
-                    if (Math.abs(signal.frequencyHz() - frequency) > tolerance)
-                        continue;
-
-                    consumer.accept(emitter, signal);
+                    if (receivedPowerFraction(signal, frequency, bandwidth, skirt) > 0.0) consumer.accept(emitter, signal);
                 }
             }
+            broadbandEmitters.forEachOverlapping(low, high, emitter -> {
+                if (!emitter.isEmitting()) return;
+                FrequencySignal signal = Objects.requireNonNull(emitter.signal());
+                if (receivedPowerFraction(signal, frequency, bandwidth, skirt) > 0.0) consumer.accept(emitter, signal);
+            });
         } finally {
             activeQueries--;
         }
@@ -1560,6 +1629,12 @@ public final class FrequencyEngine {
     public void forEachMatchingInRange(FrequencyReceiver receiver, double rangeMeters, FrequencyMatchConsumer consumer) {
         Objects.requireNonNull(consumer);
         forEachInRange(receiver, rangeMeters, consumer, null);
+    }
+
+    private static boolean dopplerSpectrumMatches(FrequencySignal signal, double shiftedFrequency, double receiverFrequency, double bandwidth, double skirt) {
+        double factor = shiftedFrequency / signal.frequencyHz();
+        double shiftedBandwidth = signal.bandwidthHz() * factor;
+        return shiftedFrequency > 0.0 && shiftedBandwidth >= 0.0 && Double.isFinite(shiftedBandwidth) && FrequencySpectrum.receivedPowerFraction(shiftedFrequency, shiftedBandwidth, receiverFrequency, bandwidth, skirt) > 0.0;
     }
 
     public void forEachDopplerMatchingInRange(FrequencyReceiver receiver, double rangeMeters, double minPropagationSpeed, double maxEmitterSpeed, double maxReceiverSpeed, FrequencyDopplerMatchConsumer consumer) {
@@ -1602,7 +1677,9 @@ public final class FrequencyEngine {
         }
 
         double frequency = receiver.tunedFrequencyHz();
-        double tolerance = receiver.toleranceHz();
+        double bandwidth = receiverBandwidth(receiver);
+        double skirt = receiverSkirt(receiver);
+        double tolerance = bandwidth * 0.5 + skirt;
 
         FrequencyDopplerBounds.Range candidates = FrequencyDopplerBounds.candidateRange(frequency, tolerance, minPropagationSpeed, maxEmitterSpeed, maxReceiverSpeed);
 
@@ -1619,38 +1696,10 @@ public final class FrequencyEngine {
             for (FrequencyBucket bucket : byFrequency.subMap(candidates.minHz(), true, candidates.maxHz(), true).values()) {
                 for (int i = 0; i < bucket.size; i++) {
                     FrequencyEmitter emitter = bucket.get(i);
-                    if (!emitter.isEmitting()) continue;
-
-                    FrequencySignal signal = Objects.requireNonNull(emitter.signal());
-                    if (!candidates.contains(signal.frequencyHz())) continue;
-
-                    if (signal.propagationSpeed() < minPropagationSpeed) {
-                        throw new IllegalArgumentException("Signal propagation speed is below the declared minimum");
-                    }
-
-                    FrequencyMotionSnapshot sourceMotion = Objects.requireNonNull(emitterMotion.apply(emitter));
-
-                    double dx = receiverMotion.x() - sourceMotion.x();
-                    double dy = receiverMotion.y() - sourceMotion.y();
-                    double dz = receiverMotion.z() - sourceMotion.z();
-
-                    double distanceSquared = dx * dx + dy * dy + dz * dz;
-                    if (!(distanceSquared <= rangeSquared)) continue;
-
-                    double emitterSpeed = Math.hypot(Math.hypot(sourceMotion.vx(), sourceMotion.vy()), sourceMotion.vz());
-                    if (emitterSpeed > maxEmitterSpeed) {
-                        throw new IllegalArgumentException("Emitter velocity exceeds the declared Doppler bound");
-                    }
-
-                    double receivedFrequency = FrequencyDoppler.receivedFrequencyHz(signal.frequencyHz(), signal.propagationSpeed(), sourceMotion, receiverMotion);
-
-                    if (Math.abs(receivedFrequency - frequency) > tolerance) {
-                        continue;
-                    }
-
-                    consumer.accept(emitter, signal, distanceSquared, receivedFrequency);
+                    if (!broadband(emitter)) acceptDopplerCandidate(emitter, receiverMotion, emitterMotion, frequency, bandwidth, skirt, rangeSquared, minPropagationSpeed, maxEmitterSpeed, candidates, consumer);
                 }
             }
+            broadbandEmitters.forEachOverlapping(candidates.minHz(), candidates.maxHz(), emitter -> acceptDopplerCandidate(emitter, receiverMotion, emitterMotion, frequency, bandwidth, skirt, rangeSquared, minPropagationSpeed, maxEmitterSpeed, candidates, consumer));
         } finally {
             activeQueries--;
         }
@@ -1669,7 +1718,9 @@ public final class FrequencyEngine {
         FrequencyMotionSnapshot receiverMotion = Objects.requireNonNull(receiver.motionSnapshot(level));
 
         double frequency = receiver.tunedFrequencyHz();
-        double tolerance = receiver.toleranceHz();
+        double bandwidth = receiverBandwidth(receiver);
+        double skirt = receiverSkirt(receiver);
+        double tolerance = bandwidth * 0.5 + skirt;
 
         FrequencyDopplerBounds.Range candidates = FrequencyAccelerationDopplerBounds.candidateRange(frequency, tolerance, minPropagationSpeed, rangeMeters, maxEmitterSpeed, maxEmitterAcceleration, maxReceiverSpeed);
 
@@ -1687,66 +1738,102 @@ public final class FrequencyEngine {
             for (FrequencyBucket bucket : byFrequency.subMap(candidates.minHz(), true, candidates.maxHz(), true).values()) {
                 for (int i = 0; i < bucket.size; i++) {
                     FrequencyEmitter emitter = bucket.get(i);
-                    if (!emitter.isEmitting()) continue;
-
-                    FrequencySignal signal = Objects.requireNonNull(emitter.signal());
-
-                    if (!candidates.contains(signal.frequencyHz())) {
-                        continue;
-                    }
-
-                    if (signal.propagationSpeed() < minPropagationSpeed) {
-                        throw new IllegalArgumentException("Signal propagation speed is below the declared minimum");
-                    }
-
-                    EmitterMotionSample sampled = emitterMotionSamples.get(emitter);
-                    boolean currentSample = sampled != null && sampled.tick == tick;
-                    FrequencyMotionSnapshot sourceMotion = currentSample ? sampled.motion : Objects.requireNonNull(emitter.motionSnapshot(level));
-
-                    double dx = receiverMotion.x() - sourceMotion.x();
-                    double dy = receiverMotion.y() - sourceMotion.y();
-                    double dz = receiverMotion.z() - sourceMotion.z();
-
-                    double distanceSquared = dx * dx + dy * dy + dz * dz;
-
-                    if (!(distanceSquared <= rangeSquared)) {
-                        continue;
-                    }
-
-                    double emitterSpeed = Math.hypot(Math.hypot(sourceMotion.vx(), sourceMotion.vy()), sourceMotion.vz());
-                    if (emitterSpeed > maxEmitterSpeed) {
-                        throw new IllegalArgumentException("Emitter velocity exceeds the declared Doppler bound");
-                    }
-
-                    FrequencyAccelerationTracker.Acceleration acceleration = currentSample ? sampled.acceleration : null;
-                    double receivedFrequency;
-
-                    if (acceleration == null || (acceleration.ax() == 0.0 && acceleration.ay() == 0.0 && acceleration.az() == 0.0) || distanceSquared == 0.0) {
-                        receivedFrequency = FrequencyDoppler.receivedFrequencyHz(signal.frequencyHz(), signal.propagationSpeed(), sourceMotion, receiverMotion);
-                    } else {
-                        double ax = acceleration.ax();
-                        double ay = acceleration.ay();
-                        double az = acceleration.az();
-
-                        double magnitude = Math.hypot(Math.hypot(ax, ay), az);
-
-                        if (!Double.isFinite(magnitude) || magnitude > maxEmitterAcceleration) {
-                            throw new IllegalArgumentException("Emitter acceleration exceeds the declared Doppler bound");
-                        }
-
-                        receivedFrequency = FrequencyRetardedDoppler.calculate(signal.frequencyHz(), signal.propagationSpeed(), sourceMotion, receiverMotion, ax, ay, az).receivedFrequencyHz();
-                    }
-
-                    if (Math.abs(receivedFrequency - frequency) > tolerance) {
-                        continue;
-                    }
-
-                    consumer.accept(emitter, signal, distanceSquared, receivedFrequency);
+                    if (!broadband(emitter)) acceptAccelerationDopplerCandidate(emitter, receiverMotion, frequency, bandwidth, skirt, rangeSquared, minPropagationSpeed, maxEmitterSpeed, maxEmitterAcceleration, tick, candidates, consumer);
                 }
             }
+            broadbandEmitters.forEachOverlapping(candidates.minHz(), candidates.maxHz(), emitter -> acceptAccelerationDopplerCandidate(emitter, receiverMotion, frequency, bandwidth, skirt, rangeSquared, minPropagationSpeed, maxEmitterSpeed, maxEmitterAcceleration, tick, candidates, consumer));
         } finally {
             activeQueries--;
         }
+    }
+
+    private void acceptDopplerCandidate(FrequencyEmitter emitter, FrequencyMotionSnapshot receiverMotion, Function<FrequencyEmitter, FrequencyMotionSnapshot> emitterMotion, double frequency, double bandwidth, double skirt, double rangeSquared, double minPropagationSpeed, double maxEmitterSpeed, FrequencyDopplerBounds.Range candidates, FrequencyDopplerMatchConsumer consumer) {
+        if (!emitter.isEmitting()) return;
+
+        FrequencySignal signal = Objects.requireNonNull(emitter.signal());
+        if (!overlaps(signal, candidates.minHz(), candidates.maxHz())) return;
+
+        if (signal.propagationSpeed() < minPropagationSpeed) {
+            throw new IllegalArgumentException("Signal propagation speed is below the declared minimum");
+        }
+
+        FrequencyMotionSnapshot sourceMotion = Objects.requireNonNull(emitterMotion.apply(emitter));
+
+        double dx = receiverMotion.x() - sourceMotion.x();
+        double dy = receiverMotion.y() - sourceMotion.y();
+        double dz = receiverMotion.z() - sourceMotion.z();
+
+        double distanceSquared = dx * dx + dy * dy + dz * dz;
+        if (!(distanceSquared <= rangeSquared)) return;
+
+        double emitterSpeed = Math.hypot(Math.hypot(sourceMotion.vx(), sourceMotion.vy()), sourceMotion.vz());
+        if (emitterSpeed > maxEmitterSpeed) {
+            throw new IllegalArgumentException("Emitter velocity exceeds the declared Doppler bound");
+        }
+
+        double receivedFrequency = FrequencyDoppler.receivedFrequencyHz(signal.frequencyHz(), signal.propagationSpeed(), sourceMotion, receiverMotion);
+
+        if (!dopplerSpectrumMatches(signal, receivedFrequency, frequency, bandwidth, skirt)) {
+            return;
+        }
+
+        consumer.accept(emitter, signal, distanceSquared, receivedFrequency);
+    }
+
+    private void acceptAccelerationDopplerCandidate(FrequencyEmitter emitter, FrequencyMotionSnapshot receiverMotion, double frequency, double bandwidth, double skirt, double rangeSquared, double minPropagationSpeed, double maxEmitterSpeed, double maxEmitterAcceleration, long tick, FrequencyDopplerBounds.Range candidates, FrequencyDopplerMatchConsumer consumer) {
+        if (!emitter.isEmitting()) return;
+
+        FrequencySignal signal = Objects.requireNonNull(emitter.signal());
+
+        if (!overlaps(signal, candidates.minHz(), candidates.maxHz())) return;
+
+        if (signal.propagationSpeed() < minPropagationSpeed) {
+            throw new IllegalArgumentException("Signal propagation speed is below the declared minimum");
+        }
+
+        EmitterMotionSample sampled = emitterMotionSamples.get(emitter);
+        boolean currentSample = sampled != null && sampled.tick == tick;
+        FrequencyMotionSnapshot sourceMotion = currentSample ? sampled.motion : Objects.requireNonNull(emitter.motionSnapshot(level));
+
+        double dx = receiverMotion.x() - sourceMotion.x();
+        double dy = receiverMotion.y() - sourceMotion.y();
+        double dz = receiverMotion.z() - sourceMotion.z();
+
+        double distanceSquared = dx * dx + dy * dy + dz * dz;
+
+        if (!(distanceSquared <= rangeSquared)) {
+            return;
+        }
+
+        double emitterSpeed = Math.hypot(Math.hypot(sourceMotion.vx(), sourceMotion.vy()), sourceMotion.vz());
+        if (emitterSpeed > maxEmitterSpeed) {
+            throw new IllegalArgumentException("Emitter velocity exceeds the declared Doppler bound");
+        }
+
+        FrequencyAccelerationTracker.Acceleration acceleration = currentSample ? sampled.acceleration : null;
+        double receivedFrequency;
+
+        if (acceleration == null || (acceleration.ax() == 0.0 && acceleration.ay() == 0.0 && acceleration.az() == 0.0) || distanceSquared == 0.0) {
+            receivedFrequency = FrequencyDoppler.receivedFrequencyHz(signal.frequencyHz(), signal.propagationSpeed(), sourceMotion, receiverMotion);
+        } else {
+            double ax = acceleration.ax();
+            double ay = acceleration.ay();
+            double az = acceleration.az();
+
+            double magnitude = Math.hypot(Math.hypot(ax, ay), az);
+
+            if (!Double.isFinite(magnitude) || magnitude > maxEmitterAcceleration) {
+                throw new IllegalArgumentException("Emitter acceleration exceeds the declared Doppler bound");
+            }
+
+            receivedFrequency = FrequencyRetardedDoppler.calculate(signal.frequencyHz(), signal.propagationSpeed(), sourceMotion, receiverMotion, ax, ay, az).receivedFrequencyHz();
+        }
+
+        if (!dopplerSpectrumMatches(signal, receivedFrequency, frequency, bandwidth, skirt)) {
+            return;
+        }
+
+        consumer.accept(emitter, signal, distanceSquared, receivedFrequency);
     }
 
     public void scheduleReceptionInRange(FrequencyReceiver receiver, double rangeMeters, FrequencyReceptionConsumer consumer) {
@@ -1862,14 +1949,16 @@ public final class FrequencyEngine {
             throw new IllegalArgumentException("Invalid receiver tuning");
         }
 
-        double minFrequency = frequency - tolerance;
-        double maxFrequency = frequency + tolerance;
+        double bandwidth = receiverBandwidth(receiver);
+        double skirt = receiverSkirt(receiver);
+        double minFrequency = receiverLow(frequency, bandwidth, skirt);
+        double maxFrequency = receiverHigh(frequency, bandwidth, skirt);
         double rangeSquared = rangeMeters * rangeMeters;
 
         Vec3 receiverPos = Objects.requireNonNull(receiver.position());
         NavigableMap<Double, FrequencyBucket> matchingBuckets = byFrequency.subMap(minFrequency, true, maxFrequency, true);
 
-        if (matchingBuckets.isEmpty()) {
+        if (matchingBuckets.isEmpty() && broadbandEmitters.size() == 0) {
             return;
         }
 
@@ -1897,7 +1986,8 @@ public final class FrequencyEngine {
             if (useIndex) {
                 for (FrequencyBucket bucket : liveByFrequency.subMap(minFrequency, true, maxFrequency, true).values()) {
                     for (int i = 0; i < bucket.size; i++) {
-                        acceptRangeCandidate(bucket.get(i), receiverWorldPos, frequency, tolerance, rangeSquared, matchConsumer, receptionConsumer, null, shipCandidates);
+                        FrequencyEmitter emitter = bucket.get(i);
+                        if (!broadband(emitter)) acceptRangeCandidate(emitter, receiverWorldPos, frequency, bandwidth, skirt, rangeSquared, matchConsumer, receptionConsumer, null, shipCandidates);
                     }
                 }
 
@@ -1909,16 +1999,20 @@ public final class FrequencyEngine {
                         emitter -> {
                             Double registeredFrequency = emitters.get(emitter);
                             if (registeredFrequency != null && registeredFrequency >= minFrequency && registeredFrequency <= maxFrequency) {
-                                acceptRangeCandidate(emitter, receiverWorldPos, frequency, tolerance, rangeSquared, matchConsumer, receptionConsumer, fixedEmitterPositions.get(emitter), shipCandidates);
+                                if (!broadband(emitter)) acceptRangeCandidate(emitter, receiverWorldPos, frequency, bandwidth, skirt, rangeSquared, matchConsumer, receptionConsumer, fixedEmitterPositions.get(emitter), shipCandidates);
                             }
                         }
                 );
             } else {
                 for (FrequencyBucket bucket : matchingBuckets.values()) {
                     for (int i = 0; i < bucket.size; i++) {
-                        acceptRangeCandidate(bucket.get(i), receiverWorldPos, frequency, tolerance, rangeSquared, matchConsumer, receptionConsumer, null, shipCandidates);
+                        FrequencyEmitter emitter = bucket.get(i);
+                        if (!broadband(emitter)) acceptRangeCandidate(emitter, receiverWorldPos, frequency, bandwidth, skirt, rangeSquared, matchConsumer, receptionConsumer, null, shipCandidates);
                     }
                 }
+            }
+            if (broadbandEmitters.size() != 0) {
+                broadbandEmitters.forEachOverlapping(minFrequency, maxFrequency, emitter -> acceptRangeCandidate(emitter, receiverWorldPos, frequency, bandwidth, skirt, rangeSquared, matchConsumer, receptionConsumer, fixedEmitterPositions.get(emitter), shipCandidates));
             }
         } finally {
             try {
@@ -1931,15 +2025,14 @@ public final class FrequencyEngine {
         }
     }
 
-    private void acceptRangeCandidate(FrequencyEmitter emitter, Vec3 receiverWorldPos, double frequency, double tolerance, double rangeSquared, FrequencyMatchConsumer matchConsumer, FrequencyReceptionConsumer receptionConsumer, Vec3 fixedWorldPosition, MaterialCandidates shipCandidates) {
+    private void acceptRangeCandidate(FrequencyEmitter emitter, Vec3 receiverWorldPos, double frequency, double bandwidth, double skirt, double rangeSquared, FrequencyMatchConsumer matchConsumer, FrequencyReceptionConsumer receptionConsumer, Vec3 fixedWorldPosition, MaterialCandidates shipCandidates) {
         if (!emitter.isEmitting()) {
             return;
         }
 
         FrequencySignal signal = Objects.requireNonNull(emitter.signal());
-        if (Math.abs(signal.frequencyHz() - frequency) > tolerance) {
-            return;
-        }
+        double powerFraction = receivedPowerFraction(signal, frequency, bandwidth, skirt);
+        if (powerFraction <= 0.0) return;
 
         Vec3 emitterWorldPos = fixedWorldPosition != null ? fixedWorldPosition : FrequencySpace.worldPosition(level, Objects.requireNonNull(emitter.position()));
 
@@ -1955,6 +2048,7 @@ public final class FrequencyEngine {
 
         double distance = Math.sqrt(distanceSquared);
         double amplitude = FrequencyPropagation.amplitudeAtDistance(signal.amplitude(), distance);
+        if (signal.bandwidthHz() != 0.0 || skirt != 0.0) amplitude *= Math.sqrt(powerFraction);
 
         if (amplitude != 0.0) {
             boolean reflection = FrequencyMaterialConfig.reflectionEnabled();
@@ -1965,11 +2059,7 @@ public final class FrequencyEngine {
                     shipCandidates.resolved = true;
                 }
 
-                double factor = reflection
-                        ? pathAttenuation.factorForDirectWaveReception(emitterWorldPos, receiverWorldPos, shipCandidates.ships, signal.frequencyHz(), receptionWave)
-                        : FrequencyMaterialRules.hasFrequencyProfiles()
-                                ? receptionWave.evaluate(emitterWorldPos, receiverWorldPos, shipCandidates.ships, signal.frequencyHz(), false)
-                                : pathAttenuation.factorForReception(emitterWorldPos, receiverWorldPos, shipCandidates.ships);
+                double factor = reflection ? pathAttenuation.factorForDirectWaveReception(emitterWorldPos, receiverWorldPos, shipCandidates.ships, signal.frequencyHz(), receptionWave) : FrequencyMaterialRules.hasFrequencyProfiles() ? receptionWave.evaluate(emitterWorldPos, receiverWorldPos, shipCandidates.ships, signal.frequencyHz(), false) : pathAttenuation.factorForReception(emitterWorldPos, receiverWorldPos, shipCandidates.ships);
                 amplitude *= factor;
             }
         }
@@ -2176,12 +2266,16 @@ public final class FrequencyEngine {
             }
 
             Vec3 position = FrequencySpace.worldPosition(level, Objects.requireNonNull(receiver.position()));
-            List<ParallelCandidate> shared = frame == null ? null : frame.denseCandidates(position, frequency, tolerance, request.range());
+            double bandwidth = receiverBandwidth(receiver);
+            double skirt = receiverSkirt(receiver);
+            double low = receiverLow(frequency, bandwidth, skirt);
+            double high = receiverHigh(frequency, bandwidth, skirt);
+            List<ParallelCandidate> shared = frame == null ? null : frame.denseCandidates(position, low, high, request.range());
             List<ParallelCandidate> candidates = shared != null ? shared : new ArrayList<>();
             boolean usedFrame = shared != null;
 
             if (!usedFrame && frame != null) {
-                NavigableMap<Double, FrequencyBucket> matching = byFrequency.subMap(frequency - tolerance, true, frequency + tolerance, true);
+                NavigableMap<Double, FrequencyBucket> matching = byFrequency.subMap(low, true, high, true);
 
                 int fixedCandidates = 0;
                 for (FrequencyBucket bucket : matching.values()) {
@@ -2195,10 +2289,9 @@ public final class FrequencyEngine {
                     activeQueries++;
 
                     try {
-                        search:
                         for (FrequencyBucket bucket : matching.values()) {
                             for (FixedFrameEmitter state : frame.states(bucket)) {
-                                if (state == null || Math.abs(state.signal().frequencyHz() - frequency) > tolerance) {
+                                if (state == null || broadband(state.emitter()) || receivedPowerFraction(state.signal(), frequency, bandwidth, skirt) <= 0.0) {
                                     continue;
                                 }
 
@@ -2209,6 +2302,14 @@ public final class FrequencyEngine {
 
                                 candidates.add(new ParallelCandidate(state.emitter(), state.signal(), state.position(), distanceSquared));
                             }
+                        }
+                        if (broadbandEmitters.size() != 0) {
+                            broadbandEmitters.forEachOverlapping(low, high, emitter -> {
+                                FixedFrameEmitter state = frame.state(emitter);
+                                if (state == null || receivedPowerFraction(state.signal(), frequency, bandwidth, skirt) <= 0.0) return;
+                                double distanceSquared = state.position().distanceToSqr(position);
+                                if (distanceSquared <= rangeSquared) candidates.add(new ParallelCandidate(state.emitter(), state.signal(), state.position(), distanceSquared));
+                            });
                         }
                     } finally {
                         activeQueries--;
@@ -2235,7 +2336,7 @@ public final class FrequencyEngine {
                 receptionSharedFramePaths += shared.size();
             }
 
-            return new PreparedReception(request, position, frequency, tolerance, reflection, shared != null ? shared : List.copyOf(candidates), List.copyOf(ships), emitterSetRevision, level.getGameTime());
+            return new PreparedReception(request, position, frequency, tolerance, bandwidth, skirt, reflection, shared != null ? shared : List.copyOf(candidates), List.copyOf(ships), emitterSetRevision, level.getGameTime());
         } finally {
             receptionPrepareNanos += System.nanoTime() - started;
         }
@@ -2417,7 +2518,11 @@ public final class FrequencyEngine {
                                 continue;
                             }
 
-                            batch.amplitudes[slot] = FrequencyPropagation.amplitudeAtDistance(signal.amplitude(), distance) * factor;
+                            double amplitude = FrequencyPropagation.amplitudeAtDistance(signal.amplitude(), distance) * factor;
+                            if (signal.bandwidthHz() != 0.0 || prepared.skirt() != 0.0) {
+                                amplitude *= Math.sqrt(receivedPowerFraction(signal, prepared.frequency(), prepared.bandwidth(), prepared.skirt()));
+                            }
+                            batch.amplitudes[slot] = amplitude;
                             batch.travelTimes[slot] = FrequencyPropagation.travelTimeSeconds(distance, signal.propagationSpeed());
                         }
                     }
@@ -2694,7 +2799,7 @@ public final class FrequencyEngine {
         ReceptionRequest request = prepared.request();
         FrequencyReceiver receiver = request.receiver();
 
-        if (receivers.get(receiver) != request.registration() || prepared.reflection() != FrequencyMaterialConfig.reflectionEnabled() || Double.compare(prepared.frequency(), receiver.tunedFrequencyHz()) != 0 || Double.compare(prepared.tolerance(), receiver.toleranceHz()) != 0 || !prepared.position().equals(FrequencySpace.worldPosition(level, Objects.requireNonNull(receiver.position())))) {
+        if (receivers.get(receiver) != request.registration() || prepared.reflection() != FrequencyMaterialConfig.reflectionEnabled() || Double.compare(prepared.frequency(), receiver.tunedFrequencyHz()) != 0 || Double.compare(prepared.tolerance(), receiver.toleranceHz()) != 0 || Double.compare(prepared.bandwidth(), receiver.bandwidthHz()) != 0 || Double.compare(prepared.skirt(), receiver.filterSkirtHz()) != 0 || !prepared.position().equals(FrequencySpace.worldPosition(level, Objects.requireNonNull(receiver.position())))) {
             return false;
         }
 
@@ -3244,6 +3349,8 @@ public final class FrequencyEngine {
         pendingReceiverSpatialRefreshes.clear();
         byFrequency.clear();
         liveByFrequency.clear();
+        broadbandEmitters.clear();
+        emitterBandwidths.clear();
         fixedEmitterSpatialIndex.clear();
         fixedEmitterPositions.clear();
         emitterMotionSamples.clear();

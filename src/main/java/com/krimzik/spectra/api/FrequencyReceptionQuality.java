@@ -89,9 +89,9 @@ public final class FrequencyReceptionQuality {
     }
 
     private boolean isTuned(int index) {
-        double frequency = batch.signal(index).frequencyHz();
-        double half = batch.receiver().bandwidthHz() * 0.5;
-        return Math.abs(frequency - batch.receiver().tunedFrequencyHz()) <= half;
+        FrequencySignal signal = batch.signal(index);
+        double receiverHalf = batch.receiver().bandwidthHz() * 0.5;
+        return Math.abs(signal.frequencyHz() - batch.receiver().tunedFrequencyHz()) <= receiverHalf;
     }
 
     public boolean enabled() {
