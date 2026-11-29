@@ -2,6 +2,7 @@ package com.krimzik.spectra.api;
 
 import com.krimzik.spectra.api.TRx.FrequencyEmitter;
 import com.krimzik.spectra.api.TRx.FrequencyReceiver;
+import com.krimzik.spectra.api.material.FrequencyMaterialConfig;
 
 import java.util.List;
 import java.util.Objects;
@@ -19,6 +20,7 @@ public final class FrequencyReceptionBatch {
     private final double[] amplitudes;
     private final double[] travelTimes;
     private final int offset;
+    private final FrequencyReceptionQuality quality;
 
     FrequencyReceptionBatch(FrequencyReceiver receiver, long capturedTick, List<? extends Candidate> candidates, double[] amplitudes, double[] travelTimes, int offset) {
         this.receiver = Objects.requireNonNull(receiver);
@@ -31,6 +33,8 @@ public final class FrequencyReceptionBatch {
         if (offset < 0 || offset > amplitudes.length || candidates.size() > amplitudes.length - offset || offset > travelTimes.length || candidates.size() > travelTimes.length - offset) {
             throw new IllegalArgumentException("Invalid reception batch bounds");
         }
+
+        quality = new FrequencyReceptionQuality(this, FrequencyMaterialConfig.receiverQualityEnabled(), FrequencyMaterialConfig.receiverNoisePower(), FrequencyMaterialConfig.receiverMinimumSinrDb());
     }
 
     public FrequencyReceiver receiver() {
@@ -63,5 +67,21 @@ public final class FrequencyReceptionBatch {
 
     public double travelTimeSeconds(int index) {
         return travelTimes[offset + Objects.checkIndex(index, size())];
+    }
+
+    public FrequencyReceptionQuality quality() {
+        return quality;
+    }
+
+    public FrequencyReceptionQuality.Status receptionStatus(int index) {
+        return quality.status(index);
+    }
+
+    public FrequencyReceptionQuality.Result receptionQuality(int index) {
+        return quality.result(index);
+    }
+
+    public FrequencyReceptionQuality.Result strongestReception() {
+        return quality.strongest();
     }
 }
