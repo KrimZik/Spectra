@@ -149,13 +149,7 @@ public final class FrequencySableReceptionSnapshot {
             Pose3dc now = source.logicalPose();
             BoundingBox3dc box = source.boundingBox();
 
-            return now != null && box != null
-                    && pose.position().equals(now.position())
-                    && pose.orientation().equals(now.orientation())
-                    && pose.rotationPoint().equals(now.rotationPoint())
-                    && pose.scale().equals(now.scale())
-                    && bounds.minX() == box.minX() && bounds.minY() == box.minY() && bounds.minZ() == box.minZ()
-                    && bounds.maxX() == box.maxX() && bounds.maxY() == box.maxY() && bounds.maxZ() == box.maxZ();
+            return now != null && box != null && pose.position().equals(now.position()) && pose.orientation().equals(now.orientation()) && pose.rotationPoint().equals(now.rotationPoint()) && pose.scale().equals(now.scale()) && bounds.minX() == box.minX() && bounds.minY() == box.minY() && bounds.minZ() == box.minZ() && bounds.maxX() == box.maxX() && bounds.maxY() == box.maxY() && bounds.maxZ() == box.maxZ();
         }
     }
 
@@ -259,11 +253,7 @@ public final class FrequencySableReceptionSnapshot {
             double percent = total == 0L ? 0.0 : 100.0 / total;
             double average = count == 0L ? 0.0 : 0.001 / count;
 
-            return String.format(Locale.ROOT,
-                    "stride=256 samples=%d shipHits=%d noShip=%d avgTotalUs=%.3f avgGeometryUs=%.3f avgWorldUs=%.3f avgShipUs=%.3f avgWaveUs=%.3f avgResidualUs=%.3f geometryPct=%.2f worldPct=%.2f shipPct=%.2f wavePct=%.2f residualPct=%.2f",
-                    count, shipHits.sum(), count - shipHits.sum(), total * average, geometry * average,
-                    world * average, ship * average, wave * average, residual * average,
-                    geometry * percent, world * percent, ship * percent, wave * percent, residual * percent);
+            return String.format(Locale.ROOT, "stride=256 samples=%d shipHits=%d noShip=%d avgTotalUs=%.3f avgGeometryUs=%.3f avgWorldUs=%.3f avgShipUs=%.3f avgWaveUs=%.3f avgResidualUs=%.3f geometryPct=%.2f worldPct=%.2f shipPct=%.2f wavePct=%.2f residualPct=%.2f", count, shipHits.sum(), count - shipHits.sum(), total * average, geometry * average, world * average, ship * average, wave * average, residual * average, geometry * percent, world * percent, ship * percent, wave * percent, residual * percent);
         }
     }
 
