@@ -148,10 +148,12 @@ public final class SpectraSignalClient {
             receiver = null;
             return;
         }
-        if (receiver == null || !mc.level.hasChunkAt(receiver) || !FrequencyDevReceiver.isDevReceiver(mc.level.getBlockEntity(receiver))) {
+
+        if (receiver == null || !mc.level.getChunkSource().hasChunk(receiver.getX() >> 4, receiver.getZ() >> 4) || !FrequencyDevReceiver.isDevReceiver(mc.level.getBlockEntity(receiver))) {
             stop();
             return;
         }
+
         if (!FrequencySignalVisualization.withinViewerRange(mc.level, mc.player.position(), receiver)) {
             stop();
             return;
