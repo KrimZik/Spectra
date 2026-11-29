@@ -91,6 +91,19 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
     }
 
     @Test
+    void unregisteredReceiverUsesSynchronousReceptionAutomatically() {
+        registerEmitters(3);
+
+        TestReceiver receiver = new TestReceiver(440.0, 0.0);
+        AtomicInteger callbacks = new AtomicInteger();
+
+        engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+
+        assertEquals(3, callbacks.get());
+        assertEquals(0, engine.pendingReceptionBatchCount());
+    }
+
+    @Test
     void parallelReceptionDeliversOnServerThread() throws Exception {
         requireWorkers();
         registerEmitters(1024);
@@ -101,7 +114,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         Thread serverThread = Thread.currentThread();
         AtomicInteger callbacks = new AtomicInteger();
 
-        engine.scheduleReceptionInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> {
+        engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> {
             assertSame(serverThread, Thread.currentThread());
             callbacks.incrementAndGet();
         });
@@ -124,7 +137,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
 
         AtomicInteger callbacks = new AtomicInteger();
 
-        engine.scheduleReceptionInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+        engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
 
         assertEquals(1, engine.pendingReceptionBatchCount());
 
@@ -149,7 +162,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
             TestReceiver receiver = new TestReceiver(440.0, 0.0);
             engine.registerReceiver(receiver);
 
-            engine.scheduleReceptionInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+            engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
         }
 
         submitFirstWorkerBatch();
@@ -178,7 +191,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
             TestReceiver receiver = new TestReceiver(440.0, 0.0);
             engine.registerReceiver(receiver);
 
-            engine.scheduleReceptionInRange(
+            engine.receiveInRange(
                     receiver,
                     1.0,
                     (emitter, signal, distance, amplitude, travelTime) -> {
@@ -221,7 +234,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
 
         AtomicInteger callbacks = new AtomicInteger();
 
-        engine.scheduleReceptionInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+        engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
 
         assertEquals(1, engine.pendingReceptionBatchCount());
 
@@ -242,7 +255,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
 
         AtomicInteger callbacks = new AtomicInteger();
 
-        engine.scheduleReceptionInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+        engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
 
         assertEquals(1, engine.pendingReceptionBatchCount());
 
@@ -268,9 +281,9 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
 
         AtomicInteger callbacks = new AtomicInteger();
 
-        engine.scheduleReceptionInRange(first, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
-        engine.scheduleReceptionInRange(second, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
-        engine.scheduleReceptionInRange(third, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+        engine.receiveInRange(first, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+        engine.receiveInRange(second, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+        engine.receiveInRange(third, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
 
         assertEquals(3, engine.pendingReceptionBatchCount());
         assertEquals(0, callbacks.get());
@@ -293,7 +306,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
 
         AtomicInteger callbacks = new AtomicInteger();
 
-        engine.scheduleReceptionInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+        engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
 
         assertEquals(1, engine.pendingReceptionBatchCount());
 
@@ -313,7 +326,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         for (int i = 0; i < 32; i++) {
             TestReceiver receiver = new TestReceiver(440.0, 0.0);
             engine.registerReceiver(receiver);
-            engine.scheduleReceptionInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+            engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
         }
 
         assertEquals(32, engine.pendingReceptionBatchCount());
@@ -375,7 +388,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
             TestReceiver receiver = new TestReceiver(440.0, 0.0);
             engine.registerReceiver(receiver);
 
-            engine.scheduleReceptionInRange(
+            engine.receiveInRange(
                     receiver,
                     256.0,
                     (emitter, signal, distance, amplitude, travelTime) ->
@@ -434,7 +447,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         for (int i = 0; i < 25; i++) {
             TestReceiver receiver = new TestReceiver(440.0, 0.0);
             engine.registerReceiver(receiver);
-            engine.scheduleReceptionInRange(receiver, 1.0, (emitter, current, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+            engine.receiveInRange(receiver, 1.0, (emitter, current, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
         }
 
         submitFirstWorkerBatch();
@@ -454,7 +467,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         engine.registerReceiver(receiver);
 
         AtomicInteger callbacks = new AtomicInteger();
-        engine.scheduleReceptionInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+        engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
         drain();
 
         assertEquals(emitterCount, callbacks.get());
@@ -505,7 +518,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         for (int i = 0; i < 25; i++) {
             TestReceiver receiver = new TestReceiver(440.0, 0.0);
             engine.registerReceiver(receiver);
-            engine.scheduleReceptionInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+            engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
         }
 
         submitFirstWorkerBatch();
@@ -562,7 +575,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
             TestReceiver receiver = new TestReceiver(440.0, 0.0);
             engine.registerReceiver(receiver);
 
-            engine.scheduleReceptionInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> {
+            engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime) -> {
                 callbacks.incrementAndGet();
 
                 if (emitter == changed) {
@@ -606,7 +619,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         AtomicInteger callbacks = new AtomicInteger();
 
         for (int i = 0; i < 25; i++) {
-            engine.scheduleReceptionInRange(receiver, 32.0, (emitter, current, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+            engine.receiveInRange(receiver, 32.0, (emitter, current, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
         }
 
         drain();
@@ -618,7 +631,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         engine.registerChunkBound(BlockPos.containing(secondPosition), new FixedEmitter(secondPosition, signal));
 
         for (int i = 0; i < 25; i++) {
-            engine.scheduleReceptionInRange(receiver, 32.0, (emitter, current, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+            engine.receiveInRange(receiver, 32.0, (emitter, current, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
         }
 
         drain();
@@ -646,7 +659,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         AtomicInteger callbacks = new AtomicInteger();
         AtomicInteger staleResults = new AtomicInteger();
 
-        engine.scheduleReceptionInRange(receiver, 1.0,
+        engine.receiveInRange(receiver, 1.0,
                 (emitter, signal, distanceSquared, amplitude, travelTime) -> {
                     if (Thread.currentThread() != serverThread || Math.abs(distanceSquared - 0.0625) > 1.0e-12) {
                         staleResults.incrementAndGet();
@@ -681,7 +694,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         for (int i = 0; i < 2; i++) {
             int requestIndex = i;
 
-            engine.scheduleReceptionInRange(receiver, 1.0,
+            engine.receiveInRange(receiver, 1.0,
                     (emitter, signal, distance, amplitude, travelTime) -> {
                         if (Thread.currentThread() != serverThread || callbacks.get() / 1023 != requestIndex || emitter == changed) {
                             orderViolations.incrementAndGet();
@@ -726,7 +739,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         AtomicInteger secondCallbacks = new AtomicInteger();
         AtomicInteger orderViolations = new AtomicInteger();
 
-        engine.scheduleReceptionInRange(receiver, 1.0,
+        engine.receiveInRange(receiver, 1.0,
                 (emitter, signal, distance, amplitude, travelTime) -> {
                     if (Thread.currentThread() != serverThread || secondCallbacks.get() != 0) {
                         orderViolations.incrementAndGet();
@@ -735,7 +748,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
                     firstCallbacks.incrementAndGet();
                 });
 
-        engine.scheduleReceptionInRange(receiver, 1.0,
+        engine.receiveInRange(receiver, 1.0,
                 (emitter, signal, distance, amplitude, travelTime) -> {
                     if (Thread.currentThread() != serverThread || firstCallbacks.get() != 1024) {
                         orderViolations.incrementAndGet();
@@ -771,7 +784,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         AtomicInteger calls = new AtomicInteger();
         AtomicInteger signals = new AtomicInteger();
 
-        engine.scheduleReceptionBatchInRange(receiver, 1.0, batch -> {
+        engine.receiveInRange(receiver, 1.0, batch -> {
             assertSame(serverThread, Thread.currentThread());
             assertSame(receiver, batch.receiver());
             assertEquals(1024, batch.size());
@@ -821,7 +834,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
 
             engine.registerReceiver(receiver);
 
-            engine.scheduleReceptionBatchInRange(receiver, 128.0, batch -> {
+            engine.receiveInRange(receiver, 128.0, batch -> {
                 assertEquals(1024, batch.size());
 
                 for (int j = 0; j < batch.size(); j++) {

@@ -540,7 +540,7 @@ public final class SpectraProfileCommand {
 
             for (Receiver receiver : receivers) {
                 if (batched) {
-                    engine.scheduleReceptionBatchInRange(receiver, RANGE, batch -> {
+                    engine.receiveInRange(receiver, RANGE, batch -> {
                         if (Thread.currentThread() != profile.serverThread) {
                             profile.offThread = true;
                         }
@@ -549,7 +549,7 @@ public final class SpectraProfileCommand {
                         profile.lastCallbackNanos = System.nanoTime();
                     });
                 } else {
-                    engine.scheduleReceptionInRange(receiver, RANGE, (emitter, current, distance, amplitude, travelTime) -> {
+                    engine.receiveInRange(receiver, RANGE, (emitter, current, distance, amplitude, travelTime) -> {
                         if (Thread.currentThread() != profile.serverThread) {
                             profile.offThread = true;
                         }

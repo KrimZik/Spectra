@@ -1,5 +1,6 @@
 package com.krimzik.spectra.dev;
 
+import com.krimzik.spectra.api.FrequencyEngineDiagnostics;
 import com.krimzik.spectra.api.FrequencyApi;
 import com.krimzik.spectra.api.FrequencyEngine;
 import com.krimzik.spectra.api.FrequencySignal;
@@ -306,7 +307,7 @@ public final class FrequencyBlockStressDiagnostic {
             for (int q = 0; q < QUERIES_PER_DIRECTION; q++) {
                 int i = (int) (((long) (warmupTicks + measuredTicks) * 397L + q * 131L) % COUNT);
                 emitterCounter.reset(tx[i]);
-                engine.forEachReceivedInRange(rx[i], RANGE_METERS, emitterCounter);
+                FrequencyEngineDiagnostics.forEachReceivedInRange(engine, rx[i], RANGE_METERS, emitterCounter);
                 if (emitterCounter.matches != 1) errors++;
             }
             long rxElapsed = System.nanoTime() - rxStart;

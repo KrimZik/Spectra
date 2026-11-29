@@ -20,13 +20,9 @@ public final class FrequencyMaterialConfig {
     private static volatile boolean refractionEnabled;
     private static volatile boolean diffractionEnabled;
 
-    private static final ModConfigSpec.BooleanValue RECEIVER_QUALITY;
     private static final ModConfigSpec.DoubleValue RECEIVER_NOISE_POWER;
-    private static final ModConfigSpec.DoubleValue RECEIVER_MINIMUM_SINR;
 
-    private static volatile boolean receiverQualityEnabled = true;
     private static volatile double receiverNoisePower;
-    private static volatile double receiverMinimumSinrDb = 10.0;
 
     private static final int LOGICAL_PROCESSORS = Math.max(1, Runtime.getRuntime().availableProcessors());
     private static final int DEFAULT_THREADS = Math.min(8, LOGICAL_PROCESSORS / 2);
@@ -66,15 +62,9 @@ public final class FrequencyMaterialConfig {
         builder.pop();
 
         builder.push("reception");
-        RECEIVER_QUALITY = builder
-                .comment("Enable signal interference.")
-                .define("receiverQualityEnabled", true);
         RECEIVER_NOISE_POWER = builder
                 .comment("Background noise. Zero means no background noise. (signal amplitude squared)")
                 .defineInRange("receiverNoisePower", 0.0, 0.0, 1.0e18);
-        RECEIVER_MINIMUM_SINR = builder
-                .comment("Minimum signal strength needed to overcome interference, in dB.")
-                .defineInRange("receiverMinimumSinrDb", 10.0, -120.0, 120.0);
         builder.pop();
 
         builder.push("performance");
@@ -104,16 +94,8 @@ public final class FrequencyMaterialConfig {
         return workerThreads;
     }
 
-    public static boolean receiverQualityEnabled() {
-        return receiverQualityEnabled;
-    }
-
     public static double receiverNoisePower() {
         return receiverNoisePower;
-    }
-
-    public static double receiverMinimumSinrDb() {
-        return receiverMinimumSinrDb;
     }
 
     public static void register(IEventBus bus, ModContainer container) {
@@ -138,9 +120,7 @@ public final class FrequencyMaterialConfig {
             reflectionEnabled = true;
             refractionEnabled = true;
             diffractionEnabled = true;
-            receiverQualityEnabled = true;
             receiverNoisePower = 0.0;
-            receiverMinimumSinrDb = 10.0;
             workerThreads = DEFAULT_THREADS;
         }
     }
@@ -153,9 +133,7 @@ public final class FrequencyMaterialConfig {
             reflectionEnabled = REFLECTION.get();
             refractionEnabled = REFRACTION.get();
             diffractionEnabled = DIFFRACTION.get();
-            receiverQualityEnabled = RECEIVER_QUALITY.get();
             receiverNoisePower = RECEIVER_NOISE_POWER.get();
-            receiverMinimumSinrDb = RECEIVER_MINIMUM_SINR.get();
             workerThreads = THREADS.get();
         }
     }

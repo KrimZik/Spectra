@@ -1,6 +1,5 @@
 package com.krimzik.spectra.client;
 
-import com.krimzik.spectra.api.FrequencyReceptionQuality;
 import dev.ryanhcode.sable.companion.ClientSubLevelAccess;
 import dev.ryanhcode.sable.companion.SableCompanion;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
@@ -39,7 +38,7 @@ public final class SpectraSignalClient {
     private static Reply snapshot;
     private static int refreshTicks;
     private static int responseAge;
-    private static int lastStatusHash = Integer.MIN_VALUE;
+    private static int lastTraceHash = Integer.MIN_VALUE;
     private static final int MAX_PATH_LINES = 128;
 
     private SpectraSignalClient() {}
@@ -59,9 +58,7 @@ public final class SpectraSignalClient {
 
     private static int start() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.level == null || mc.player == null || !(mc.hitResult instanceof BlockHitResult hit)
-                || mc.hitResult.getType() != HitResult.Type.BLOCK
-                || !FrequencyDevReceiver.isDevReceiver(mc.level.getBlockEntity(hit.getBlockPos()))) {
+        if (mc.level == null || mc.player == null || !(mc.hitResult instanceof BlockHitResult hit) || mc.hitResult.getType() != HitResult.Type.BLOCK || !FrequencyDevReceiver.isDevReceiver(mc.level.getBlockEntity(hit.getBlockPos()))) {
             message("Look at a Spectra receiver block and use /spectra_signals on.");
             return 0;
         }
@@ -72,7 +69,7 @@ public final class SpectraSignalClient {
         snapshot = null;
         refreshTicks = 0;
         responseAge = 0;
-        lastStatusHash = Integer.MIN_VALUE;
+        lastTraceHash = Integer.MIN_VALUE;
         message("Signal view enabled for receiver at " + receiver.toShortString() + ". Maximum 20 signals.");
         return 1;
     }
@@ -92,15 +89,9 @@ public final class SpectraSignalClient {
             return 0;
         }
 
-        message("Receiver " + snapshot.receiverPos().toShortString() + ", matching signals " + snapshot.matchingSignals()
-                + ", visible transmitters " + snapshot.traces().size() + ".");
+        message("Receiver " + snapshot.receiverPos().toShortString() + ", matching signals " + snapshot.matchingSignals() + ", visible transmitters " + snapshot.traces().size() + ".");
         for (Trace trace : snapshot.traces()) {
-            message(String.format(Locale.ROOT,
-                    "TX %s: %s | %.1f m | %.3f MHz / %.0f Hz band | in-band %.1f%% | received %.5g | SINR %.2f dB | material loss %.2f dB | transmission %.4f%s",
-                    trace.transmitter().toShortString(), trace.status(), trace.distanceMeters(),
-                    trace.centerFrequencyHz() * 1.0e-6, trace.bandwidthHz(), trace.inBandPowerFraction() * 100.0,
-                    trace.amplitude(), trace.sinrDb(), trace.attenuationDb(), trace.transmissionFactor(),
-                    trace.complete() ? "" : trace.limited() ? " | detail limit reached" : " | detail unavailable"));
+            message(String.format(Locale.ROOT, "TX %s: %.1f m | %.3f MHz / %.0f Hz band | in-band %.1f%% | received %.5g | interference %.5g | SINR %.2f dB | material loss %.2f dB | transmission %.4f%s", trace.transmitter().toShortString(), trace.distanceMeters(), trace.centerFrequencyHz() * 1.0e-6, trace.bandwidthHz(), trace.inBandPowerFraction() * 100.0, trace.amplitude(), trace.interferencePower(), trace.sinrDb(), trace.attenuationDb(), trace.transmissionFactor(), trace.complete() ? "" : trace.limited() ? " | detail limit reached" : " | detail unavailable"));
         }
         if (snapshot.traces().size() == 1) {
             detail();
@@ -127,10 +118,7 @@ public final class SpectraSignalClient {
             double toDistance = trace.distanceMeters() * span.end();
             double fromAmplitude = sample(trace, span, span.start());
             double toAmplitude = sample(trace, span, span.end());
-            message(String.format(Locale.ROOT,
-                    "%.2f–%.2f m: %s | %.3f dB/m | strength %.4g -> %.4g",
-                    fromDistance, toDistance, span.material().toString(), span.lossDbPerMeter(),
-                    fromAmplitude, toAmplitude));
+            message(String.format(Locale.ROOT, "%.2f–%.2f m: %s | %.3f dB/m | strength %.4g -> %.4g", fromDistance, toDistance, span.material().toString(), span.lossDbPerMeter(), fromAmplitude, toAmplitude));
         }
         if (spans.size() > 16) {
             message("Additional segments: " + (spans.size() - 16) + ".");
@@ -208,15 +196,12 @@ public final class SpectraSignalClient {
         snapshot = reply;
         int hash = reply.traces().size();
         for (Trace trace : reply.traces()) {
-            hash = 31 * hash + trace.status().ordinal();
+            hash = 31 * hash + Double.hashCode(trace.centerFrequencyHz());
             hash = 31 * hash + trace.transmitter().hashCode();
         }
-        if (hash != lastStatusHash) {
-            lastStatusHash = hash;
-            long clear = reply.traces().stream().filter(t -> t.status() == FrequencyReceptionQuality.Status.RECEIVABLE).count();
-            long interfered = reply.traces().stream().filter(t -> t.status() == FrequencyReceptionQuality.Status.INTERFERED).count();
-            message("Signals: " + reply.traces().size() + " | clear: " + clear + " | interfered: " + interfered
-                    + ". Use /spectra_signals info for readings.");
+        if (hash != lastTraceHash) {
+            lastTraceHash = hash;
+            message("Signals: " + reply.traces().size() + ". Use /spectra_signals info for power and SINR readings.");
         }
     }
 
@@ -255,7 +240,7 @@ public final class SpectraSignalClient {
                 continue;
             }
             Vec3 start = transmitterEndpoint.world();
-            float[] color = color(trace.status());
+            float[] color = color(trace.inBandPowerFraction());
             renderMarker(pose, consumer, transmitterEndpoint, color);
 
             if (!trace.complete() || trace.spans().isEmpty()) {
@@ -281,10 +266,7 @@ public final class SpectraSignalClient {
                 if (previous != null && !previous.material().equals(span.material()) && boundaryMarkers++ < 24) {
                     Vec3 point = start.lerp(end, span.start());
                     double side = 0.075;
-                    LevelRenderer.renderLineBox(pose, consumer,
-                            new AABB(point.x - side, point.y - side, point.z - side,
-                                    point.x + side, point.y + side, point.z + side),
-                            0.4f, 0.9f, 1.0f, 1.0f);
+                    LevelRenderer.renderLineBox(pose, consumer, new AABB(point.x - side, point.y - side, point.z - side, point.x + side, point.y + side, point.z + side), 0.4f, 0.9f, 1.0f, 1.0f);
                 }
                 previous = span;
             }
@@ -301,10 +283,7 @@ public final class SpectraSignalClient {
                 }
                 Vec3 center = start.lerp(end, fraction);
                 double size = 0.06 + fade * 0.065;
-                LevelRenderer.renderLineBox(pose, consumer,
-                        new AABB(center.x - size, center.y - size, center.z - size,
-                                center.x + size, center.y + size, center.z + size),
-                        color[0] * fade, color[1] * fade, color[2] * fade, 1.0f);
+                LevelRenderer.renderLineBox(pose, consumer, new AABB(center.x - size, center.y - size, center.z - size, center.x + size, center.y + size, center.z + size), color[0] * fade, color[1] * fade, color[2] * fade, 1.0f);
             }
         }
 
@@ -370,15 +349,12 @@ public final class SpectraSignalClient {
         return (float) Math.pow(Math.min(1.0, amplitude / sourceAmplitude), 0.45);
     }
 
-    private static float[] color(FrequencyReceptionQuality.Status status) {
-        return switch (status) {
-            case RECEIVABLE -> new float[]{0.2f, 1.0f, 0.3f};
-            case INTERFERED -> new float[]{1.0f, 0.6f, 0.1f};
-            case INTERFERENCE_ONLY -> new float[]{1.0f, 0.3f, 0.12f};
-            case NO_SIGNAL -> new float[]{0.55f, 0.55f, 0.55f};
-            case UNKNOWN -> new float[]{1.0f, 0.15f, 0.2f};
-            case DISABLED -> new float[]{0.6f, 0.4f, 1.0f};
-        };
+    private static float[] color(double inBandPowerFraction) {
+        if (!Double.isFinite(inBandPowerFraction)) {
+            return new float[]{0.55f, 0.55f, 0.55f};
+        }
+        float fraction = (float) Math.max(0.0, Math.min(1.0, inBandPowerFraction));
+        return new float[]{1.0f - fraction * 0.8f, 0.3f + fraction * 0.7f, 0.12f + fraction * 0.18f};
     }
 
     private static void line(PoseStack pose, VertexConsumer consumer, Vec3 from, Vec3 to,

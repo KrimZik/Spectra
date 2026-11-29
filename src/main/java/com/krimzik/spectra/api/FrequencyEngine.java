@@ -351,7 +351,8 @@ public final class FrequencyEngine {
                 return null;
             }
 
-            if (signalMinHz > maximumFrequency || signalMaxHz < minimumFrequency || (broadbandEmitters.size() != 0 && (signalMinHz == maximumFrequency || signalMaxHz == minimumFrequency))) {
+            if (signalMinHz > maximumFrequency || signalMaxHz < minimumFrequency
+                    || (broadbandEmitters.size() != 0 && (signalMinHz == maximumFrequency || signalMaxHz == minimumFrequency))) {
                 return null;
             }
 
@@ -1634,7 +1635,9 @@ public final class FrequencyEngine {
     private static boolean dopplerSpectrumMatches(FrequencySignal signal, double shiftedFrequency, double receiverFrequency, double bandwidth, double skirt) {
         double factor = shiftedFrequency / signal.frequencyHz();
         double shiftedBandwidth = signal.bandwidthHz() * factor;
-        return shiftedFrequency > 0.0 && shiftedBandwidth >= 0.0 && Double.isFinite(shiftedBandwidth) && FrequencySpectrum.receivedPowerFraction(shiftedFrequency, shiftedBandwidth, receiverFrequency, bandwidth, skirt) > 0.0;
+        return shiftedFrequency > 0.0 && shiftedBandwidth >= 0.0
+                && Double.isFinite(shiftedBandwidth)
+                && FrequencySpectrum.receivedPowerFraction(shiftedFrequency, shiftedBandwidth, receiverFrequency, bandwidth, skirt) > 0.0;
     }
 
     public void forEachDopplerMatchingInRange(FrequencyReceiver receiver, double rangeMeters, double minPropagationSpeed, double maxEmitterSpeed, double maxReceiverSpeed, FrequencyDopplerMatchConsumer consumer) {
@@ -1699,7 +1702,8 @@ public final class FrequencyEngine {
                     if (!broadband(emitter)) acceptDopplerCandidate(emitter, receiverMotion, emitterMotion, frequency, bandwidth, skirt, rangeSquared, minPropagationSpeed, maxEmitterSpeed, candidates, consumer);
                 }
             }
-            broadbandEmitters.forEachOverlapping(candidates.minHz(), candidates.maxHz(), emitter -> acceptDopplerCandidate(emitter, receiverMotion, emitterMotion, frequency, bandwidth, skirt, rangeSquared, minPropagationSpeed, maxEmitterSpeed, candidates, consumer));
+            broadbandEmitters.forEachOverlapping(candidates.minHz(), candidates.maxHz(), emitter ->
+                    acceptDopplerCandidate(emitter, receiverMotion, emitterMotion, frequency, bandwidth, skirt, rangeSquared, minPropagationSpeed, maxEmitterSpeed, candidates, consumer));
         } finally {
             activeQueries--;
         }
@@ -1741,7 +1745,8 @@ public final class FrequencyEngine {
                     if (!broadband(emitter)) acceptAccelerationDopplerCandidate(emitter, receiverMotion, frequency, bandwidth, skirt, rangeSquared, minPropagationSpeed, maxEmitterSpeed, maxEmitterAcceleration, tick, candidates, consumer);
                 }
             }
-            broadbandEmitters.forEachOverlapping(candidates.minHz(), candidates.maxHz(), emitter -> acceptAccelerationDopplerCandidate(emitter, receiverMotion, frequency, bandwidth, skirt, rangeSquared, minPropagationSpeed, maxEmitterSpeed, maxEmitterAcceleration, tick, candidates, consumer));
+            broadbandEmitters.forEachOverlapping(candidates.minHz(), candidates.maxHz(), emitter ->
+                    acceptAccelerationDopplerCandidate(emitter, receiverMotion, frequency, bandwidth, skirt, rangeSquared, minPropagationSpeed, maxEmitterSpeed, maxEmitterAcceleration, tick, candidates, consumer));
         } finally {
             activeQueries--;
         }
@@ -1836,7 +1841,7 @@ public final class FrequencyEngine {
         consumer.accept(emitter, signal, distanceSquared, receivedFrequency);
     }
 
-    public void scheduleReceptionInRange(FrequencyReceiver receiver, double rangeMeters, FrequencyReceptionConsumer consumer) {
+    public void receiveInRange(FrequencyReceiver receiver, double rangeMeters, FrequencyReceptionConsumer consumer) {
         Objects.requireNonNull(receiver);
         Objects.requireNonNull(consumer);
         checkRunning();
@@ -1886,7 +1891,7 @@ public final class FrequencyEngine {
         lastReceptionDecision = "queued_request";
     }
 
-    public void scheduleReceptionBatchInRange(FrequencyReceiver receiver, double rangeMeters, FrequencyReceptionBatchConsumer consumer) {
+    public void receiveInRange(FrequencyReceiver receiver, double rangeMeters, FrequencyReceptionBatchConsumer consumer) {
         Objects.requireNonNull(receiver);
         Objects.requireNonNull(consumer);
         checkRunning();
@@ -1929,7 +1934,7 @@ public final class FrequencyEngine {
         lastReceptionDecision = "queued_request";
     }
 
-    public void forEachReceivedInRange(FrequencyReceiver receiver, double rangeMeters, FrequencyReceptionConsumer consumer) {
+    void forEachReceivedInRange(FrequencyReceiver receiver, double rangeMeters, FrequencyReceptionConsumer consumer) {
         Objects.requireNonNull(consumer);
         forEachInRange(receiver, rangeMeters, null, consumer);
     }
@@ -2012,7 +2017,8 @@ public final class FrequencyEngine {
                 }
             }
             if (broadbandEmitters.size() != 0) {
-                broadbandEmitters.forEachOverlapping(minFrequency, maxFrequency, emitter -> acceptRangeCandidate(emitter, receiverWorldPos, frequency, bandwidth, skirt, rangeSquared, matchConsumer, receptionConsumer, fixedEmitterPositions.get(emitter), shipCandidates));
+                broadbandEmitters.forEachOverlapping(minFrequency, maxFrequency, emitter ->
+                        acceptRangeCandidate(emitter, receiverWorldPos, frequency, bandwidth, skirt, rangeSquared, matchConsumer, receptionConsumer, fixedEmitterPositions.get(emitter), shipCandidates));
             }
         } finally {
             try {
@@ -2059,7 +2065,11 @@ public final class FrequencyEngine {
                     shipCandidates.resolved = true;
                 }
 
-                double factor = reflection ? pathAttenuation.factorForDirectWaveReception(emitterWorldPos, receiverWorldPos, shipCandidates.ships, signal.frequencyHz(), receptionWave) : FrequencyMaterialRules.hasFrequencyProfiles() ? receptionWave.evaluate(emitterWorldPos, receiverWorldPos, shipCandidates.ships, signal.frequencyHz(), false) : pathAttenuation.factorForReception(emitterWorldPos, receiverWorldPos, shipCandidates.ships);
+                double factor = reflection
+                        ? pathAttenuation.factorForDirectWaveReception(emitterWorldPos, receiverWorldPos, shipCandidates.ships, signal.frequencyHz(), receptionWave)
+                        : FrequencyMaterialRules.hasFrequencyProfiles()
+                                ? receptionWave.evaluate(emitterWorldPos, receiverWorldPos, shipCandidates.ships, signal.frequencyHz(), false)
+                                : pathAttenuation.factorForReception(emitterWorldPos, receiverWorldPos, shipCandidates.ships);
                 amplitude *= factor;
             }
         }

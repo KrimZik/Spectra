@@ -1,6 +1,5 @@
 package com.krimzik.spectra.dev;
 
-import com.krimzik.spectra.api.FrequencyReceptionQuality;
 import com.krimzik.spectra.api.FrequencySpace;
 import com.krimzik.spectra.api.material.FrequencySignalPathDetail;
 import net.minecraft.core.BlockPos;
@@ -21,7 +20,7 @@ import static org.mockito.Mockito.times;
 class FrequencySignalVisualizationTest {
     private static FrequencySignalVisualization.Trace trace(BlockPos pos) {
         var span = new FrequencySignalPathDetail.Span(0.0, 1.0, ResourceLocation.fromNamespaceAndPath("spectra", "air"), 0.0, 0.0, 1.0);
-        return new FrequencySignalVisualization.Trace(pos, 1.0, 915_000_000.0, 20_000.0, 0.5, 0.2, 5.0, 15.0, FrequencyReceptionQuality.Status.RECEIVABLE, 0.0, 1.0, 0.2, 0, true, false, List.of(span));
+        return new FrequencySignalVisualization.Trace(pos, 1.0, 915_000_000.0, 20_000.0, 0.5, 0.2, 5.0, 15.0, 0.04, 0.0, 1.0, 0.2, 0, true, false, List.of(span));
     }
 
     @Test
@@ -55,7 +54,7 @@ class FrequencySignalVisualizationTest {
     void excessiveMaterialSpanCountIsRejected() {
         var pos = new BlockPos(0, 64, 0);
         var span = new FrequencySignalPathDetail.Span(0.0, 1.0, ResourceLocation.fromNamespaceAndPath("spectra", "air"), 0.0, 0.0, 1.0);
-        assertThrows(IllegalArgumentException.class, () -> new FrequencySignalVisualization.Trace(pos, 1.0, 915_000_000.0, 0.0, 1.0, 1.0, 1.0, Double.POSITIVE_INFINITY, FrequencyReceptionQuality.Status.RECEIVABLE, 0.0, 1.0, 1.0, 0, true, false, Collections.nCopies(FrequencySignalPathDetail.MAX_SPANS + 1, span)));
+        assertThrows(IllegalArgumentException.class, () -> new FrequencySignalVisualization.Trace(pos, 1.0, 915_000_000.0, 0.0, 1.0, 1.0, 1.0, Double.POSITIVE_INFINITY, 0.04, 0.0, 1.0, 1.0, 0, true, false, Collections.nCopies(FrequencySignalPathDetail.MAX_SPANS + 1, span)));
     }
     @Test
     void emitterPlotCoordinatesSurviveForClientSideShipProjection() {

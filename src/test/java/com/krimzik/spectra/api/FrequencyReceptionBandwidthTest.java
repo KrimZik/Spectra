@@ -13,18 +13,20 @@ class FrequencyReceptionBandwidthTest {
     private record Candidate(FrequencyEmitter emitter, FrequencySignal signal, double distanceSquared) implements FrequencyReceptionBatch.Candidate {}
 
     @Test
-    void adjacentWideBandJammerAttenuatesWantedSignal() {
+    void adjacentWideBandJammerContributesInterferencePower() {
         FrequencySignal wanted = new FrequencySignal(915_000_000, 1.0, 0.0, 343.0, 20_000);
         FrequencySignal jammer = new FrequencySignal(915_015_000, 1.0, 0.0, 343.0, 20_000);
         var source = new Emitter(Vec3.ZERO, wanted);
         var interferer = new Emitter(Vec3.ZERO, jammer);
         var batch = new FrequencyReceptionBatch(new Receiver(Vec3.ZERO, 915_000_000, 10_000), 1L, List.of(new Candidate(source, wanted, 1), new Candidate(interferer, jammer, 1)), new double[]{1.0, 1.0}, new double[]{0.0, 0.0}, 0);
-        var quality = new FrequencyReceptionQuality(batch, true, 0.0, 10.0);
+        var quality = new FrequencyReceptionQuality(batch, 0.0);
         assertEquals(1.0, quality.result(0).desiredPower(), 1e-12);
         assertEquals(1.0, quality.result(0).interferencePower(), 1e-12);
-        assertEquals(FrequencyReceptionQuality.Status.INTERFERED, quality.status(0));
-        assertEquals(FrequencyReceptionQuality.Status.INTERFERENCE_ONLY, quality.status(1));
-        assertSame(source, quality.strongest().desiredEmitter());
+        assertEquals(1.0, quality.result(1).desiredPower(), 1e-12);
+        assertEquals(1.0, quality.result(1).interferencePower(), 1e-12);
+        assertEquals(0.0, quality.result(0).sinrDb(), 1e-12);
+        assertSame(source, batch.emitter(0));
+        assertSame(interferer, batch.emitter(1));
     }
 
     @Test
@@ -34,6 +36,6 @@ class FrequencyReceptionBandwidthTest {
         var batch = new FrequencyReceptionBatch(new Receiver(Vec3.ZERO, 915_000_000, 0), 1L,
                 List.of(new Candidate(source, carrier, 1)), new double[]{0.5}, new double[]{0}, 0);
         assertEquals(0.25, batch.receptionQuality(0).desiredPower(), 1.0e-12);
-        assertEquals(FrequencyReceptionQuality.Status.RECEIVABLE, batch.receptionStatus(0));
+        assertTrue(batch.receptionQuality(0).meetsSinr(10.0));
     }
 }

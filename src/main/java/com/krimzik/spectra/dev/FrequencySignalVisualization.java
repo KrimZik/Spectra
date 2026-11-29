@@ -125,7 +125,7 @@ public final class FrequencySignalVisualization {
             return;
         }
 
-        engine.scheduleReceptionBatchInRange(receiver, RANGE, batch -> {
+        engine.receiveInRange(receiver, RANGE, batch -> {
             if (player.isRemoved() || player.serverLevel() != level || FrequencyDevReceiver.receiverAt(level, pos) != receiver
                     || !withinViewerRange(level, player.position(), pos)) {
                 return;
@@ -169,7 +169,7 @@ public final class FrequencySignalVisualization {
 
                 traces.add(new Trace(emitterPlotPos(batch.emitter(i).position()), inBandSourceAmplitude,
                         batch.signal(i).frequencyHz(), batch.signal(i).bandwidthHz(), powerFraction, received, distance,
-                        quality.sinrDb(), quality.status(),
+                        quality.sinrDb(), quality.interferencePower(),
                         path == null ? Double.NaN : path.totalLossDb(),
                         path == null ? Double.NaN : path.transmission(),
                         path == null ? Double.NaN : path.predictedAmplitude(),
@@ -196,7 +196,7 @@ public final class FrequencySignalVisualization {
         }
     }
 
-    public record Trace(BlockPos transmitter, double sourceAmplitude, double centerFrequencyHz, double bandwidthHz, double inBandPowerFraction, double amplitude, double distanceMeters, double sinrDb, FrequencyReceptionQuality.Status status, double attenuationDb, double transmissionFactor, double predictedAmplitude, int materialChanges, boolean complete, boolean limited, List<Span> spans) {
+    public record Trace(BlockPos transmitter, double sourceAmplitude, double centerFrequencyHz, double bandwidthHz, double inBandPowerFraction, double amplitude, double distanceMeters, double sinrDb, double interferencePower, double attenuationDb, double transmissionFactor, double predictedAmplitude, int materialChanges, boolean complete, boolean limited, List<Span> spans) {
         public Trace {
             if (spans.size() > FrequencySignalPathDetail.MAX_SPANS) {
                 throw new IllegalArgumentException("Too many material spans");
@@ -222,7 +222,7 @@ public final class FrequencySignalVisualization {
                         buffer.writeDouble(trace.amplitude);
                         buffer.writeDouble(trace.distanceMeters);
                         buffer.writeDouble(trace.sinrDb);
-                        buffer.writeByte(trace.status.ordinal());
+                        buffer.writeDouble(trace.interferencePower);
                         buffer.writeDouble(trace.attenuationDb);
                         buffer.writeDouble(trace.transmissionFactor);
                         buffer.writeDouble(trace.predictedAmplitude);
@@ -258,11 +258,7 @@ public final class FrequencySignalVisualization {
                         double amplitude = buffer.readDouble();
                         double distance = buffer.readDouble();
                         double sinr = buffer.readDouble();
-                        int state = buffer.readUnsignedByte();
-                        var statuses = FrequencyReceptionQuality.Status.values();
-                        if (state >= statuses.length) {
-                            throw new IllegalArgumentException("Invalid reception status: " + state);
-                        }
+                        double interferencePower = buffer.readDouble();
                         double attenuationDb = buffer.readDouble();
                         double transmissionFactor = buffer.readDouble();
                         double predictedAmplitude = buffer.readDouble();
@@ -283,7 +279,7 @@ public final class FrequencySignalVisualization {
                             double transmission = buffer.readDouble();
                             spans.add(new Span(from, to, material, startDb, dbPerMeter, transmission));
                         }
-                        traces.add(new Trace(source, sourceAmplitude, centerFrequencyHz, bandwidthHz, inBandPowerFraction, amplitude, distance, sinr, statuses[state], attenuationDb, transmissionFactor, predictedAmplitude, changes, complete, limited, spans));
+                        traces.add(new Trace(source, sourceAmplitude, centerFrequencyHz, bandwidthHz, inBandPowerFraction, amplitude, distance, sinr, interferencePower, attenuationDb, transmissionFactor, predictedAmplitude, changes, complete, limited, spans));
                     }
                     return new Reply(pos, error, total, traces);
                 }

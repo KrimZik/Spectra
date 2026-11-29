@@ -34,7 +34,7 @@ public final class FrequencyReceptionBatch {
             throw new IllegalArgumentException("Invalid reception batch bounds");
         }
 
-        quality = new FrequencyReceptionQuality(this, FrequencyMaterialConfig.receiverQualityEnabled(), FrequencyMaterialConfig.receiverNoisePower(), FrequencyMaterialConfig.receiverMinimumSinrDb());
+        quality = new FrequencyReceptionQuality(this, FrequencyMaterialConfig.receiverNoisePower());
     }
 
     public FrequencyReceiver receiver() {
@@ -80,10 +80,6 @@ public final class FrequencyReceptionBatch {
 
     public FrequencyReceptionQuality quality() {
         return quality;
-    }
-
-    public FrequencyReceptionQuality.Status receptionStatus(int index) {
-        return quality.status(index);
     }
 
     public FrequencyReceptionQuality.Result receptionQuality(int index) {

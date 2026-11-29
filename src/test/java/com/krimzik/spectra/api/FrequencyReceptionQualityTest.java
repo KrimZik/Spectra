@@ -25,26 +25,27 @@ class FrequencyReceptionQualityTest {
     }
 
     @Test
-    void automaticallyMarksCleanReception() {
+    void cleanReceptionHasUnboundedSinr() {
         var emitter = new Emitter(Vec3.ZERO, SIGNAL);
         var batch = batch(new FrequencyEmitter[]{emitter}, 0.8);
-        assertEquals(FrequencyReceptionQuality.Status.RECEIVABLE, batch.receptionStatus(0));
-        assertTrue(batch.receptionQuality(0).receivable());
-        assertEquals(0.64, batch.receptionQuality(0).desiredPower(), 1.0e-12);
-        assertEquals(Double.POSITIVE_INFINITY, batch.receptionQuality(0).sinrDb());
+        var result = batch.receptionQuality(0);
+        assertEquals(0.64, result.desiredPower(), 1.0e-12);
+        assertEquals(0.0, result.interferencePower());
+        assertEquals(Double.POSITIVE_INFINITY, result.sinrDb());
+        assertTrue(result.meetsSinr(40.0));
         assertSame(emitter, batch.strongestReception().desiredEmitter());
     }
 
     @Test
-    void automaticallyMarksCoChannelInterference() {
+    void coChannelPowerIsMeasuredWithoutSelectingAWinner() {
         var emitter = new Emitter(Vec3.ZERO, SIGNAL);
         var jammer = new Emitter(new Vec3(1, 0, 0), SIGNAL);
         var batch = batch(new FrequencyEmitter[]{emitter, jammer}, 0.2, 1.0);
-        assertEquals(FrequencyReceptionQuality.Status.INTERFERED, batch.receptionStatus(0));
-        assertEquals(FrequencyReceptionQuality.Status.RECEIVABLE, batch.receptionStatus(1));
         assertEquals(0.04, batch.receptionQuality(0).desiredPower(), 1.0e-12);
         assertEquals(1.0, batch.receptionQuality(0).interferencePower(), 1.0e-12);
         assertEquals(1, batch.receptionQuality(0).interferingEmitters());
+        assertFalse(batch.receptionQuality(0).meetsSinr(10.0));
+        assertTrue(batch.receptionQuality(1).meetsSinr(10.0));
         assertSame(jammer, batch.strongestReception().desiredEmitter());
     }
 
@@ -54,65 +55,55 @@ class FrequencyReceptionQualityTest {
         var b = new Emitter(new Vec3(1, 0, 0), SIGNAL);
         var c = new Emitter(new Vec3(2, 0, 0), SIGNAL);
         var batch = batch(new FrequencyEmitter[]{a, b, c}, 2.0, 1.0, 2.0);
-        var quality = new FrequencyReceptionQuality(batch, true, 1.0, -5.0);
-        var result = quality.result(0);
+        var result = new FrequencyReceptionQuality(batch, 1.0).result(0);
         assertEquals(4.0, result.desiredPower(), 1.0e-12);
         assertEquals(5.0, result.interferencePower(), 1.0e-12);
         assertEquals(2, result.interferingEmitters());
         assertEquals(10.0 * Math.log10(4.0 / 6.0), result.sinrDb(), 1.0e-12);
-        assertEquals(FrequencyReceptionQuality.Status.RECEIVABLE, quality.status(0));
+        assertTrue(result.meetsSinr(-5.0));
     }
 
     @Test
-    void reportsNoSignalForZeroAmplitude() {
-        var emitter = new Emitter(Vec3.ZERO, SIGNAL);
-        var batch = batch(new FrequencyEmitter[]{emitter}, 0.0);
-        assertEquals(FrequencyReceptionQuality.Status.NO_SIGNAL, batch.receptionStatus(0));
+    void zeroAmplitudeHasNegativeInfiniteSinr() {
+        var batch = batch(new FrequencyEmitter[]{new Emitter(Vec3.ZERO, SIGNAL)}, 0.0);
+        assertEquals(0.0, batch.receptionQuality(0).desiredPower());
         assertEquals(Double.NEGATIVE_INFINITY, batch.receptionQuality(0).sinrDb());
+        assertFalse(batch.receptionQuality(0).meetsSinr(-100.0));
     }
 
     @Test
-    void missingCandidatesProduceNoSignal() {
+    void emptyBatchHasNoStrongestEmitter() {
         var batch = batch(new FrequencyEmitter[0]);
-        assertEquals(FrequencyReceptionQuality.Status.NO_SIGNAL, batch.strongestReception().status());
+        assertNull(batch.strongestReception().desiredEmitter());
         assertEquals(-1, batch.quality().strongestIndex());
+        assertEquals(0.0, batch.quality().totalPower());
     }
 
     @Test
-    void unknownMaterialPathCannotBeClassifiedAsClean() {
+    void unknownMaterialPathsYieldUnknownSinr() {
         var a = new Emitter(Vec3.ZERO, SIGNAL);
         var b = new Emitter(new Vec3(1, 0, 0), SIGNAL);
         var batch = batch(new FrequencyEmitter[]{a, b}, 1.0, Double.NaN);
-        assertEquals(FrequencyReceptionQuality.Status.UNKNOWN, batch.receptionStatus(0));
-        assertEquals(FrequencyReceptionQuality.Status.UNKNOWN, batch.receptionStatus(1));
         assertEquals(1, batch.quality().unknownPaths());
+        assertTrue(Double.isNaN(batch.receptionQuality(0).sinrDb()));
+        assertTrue(Double.isNaN(batch.quality().totalPower()));
+        assertFalse(batch.receptionQuality(0).meetsSinr(-120.0));
+    }
+
+    @Test
+    void overflowedPowerHasUnknownSinr() {
+        var batch = batch(new FrequencyEmitter[]{new Emitter(Vec3.ZERO, SIGNAL)}, Double.MAX_VALUE);
         assertTrue(Double.isNaN(batch.receptionQuality(0).sinrDb()));
     }
 
     @Test
-    void overflowedPowerIsUnknown() {
-        var a = new Emitter(Vec3.ZERO, SIGNAL);
-        var batch = batch(new FrequencyEmitter[]{a}, Double.MAX_VALUE);
-        assertEquals(FrequencyReceptionQuality.Status.UNKNOWN, batch.receptionStatus(0));
-    }
-
-    @Test
-    void disabledModeDoesNotCalculateQuality() {
-        var a = new Emitter(Vec3.ZERO, SIGNAL);
-        var batch = batch(new FrequencyEmitter[]{a}, 1.0);
-        var quality = new FrequencyReceptionQuality(batch, false, 0.0, 10.0);
-        assertEquals(FrequencyReceptionQuality.Status.DISABLED, quality.status(0));
-        assertEquals(FrequencyReceptionQuality.Status.DISABLED, quality.strongest().status());
-        assertFalse(quality.strongest().receivable());
-    }
-
-    @Test
-    void configurableNoiseCanMakeCleanSignalInterfered() {
-        var a = new Emitter(Vec3.ZERO, SIGNAL);
-        var batch = batch(new FrequencyEmitter[]{a}, 0.1);
-        var quality = new FrequencyReceptionQuality(batch, true, 0.01, 10.0);
-        assertEquals(FrequencyReceptionQuality.Status.INTERFERED, quality.status(0));
-        assertEquals(0.0, quality.result(0).sinrDb(), 1.0e-12);
+    void noiseChangesSinrWithoutChangingTheSignal() {
+        var batch = batch(new FrequencyEmitter[]{new Emitter(Vec3.ZERO, SIGNAL)}, 0.1);
+        var result = new FrequencyReceptionQuality(batch, 0.01).result(0);
+        assertEquals(0.01, result.desiredPower(), 1.0e-12);
+        assertEquals(0.0, result.sinrDb(), 1.0e-12);
+        assertFalse(result.meetsSinr(10.0));
+        assertTrue(result.meetsSinr(-1.0));
     }
 
     @Test
@@ -124,22 +115,24 @@ class FrequencyReceptionQualityTest {
 
     @Test
     void rejectsInvalidNoiseAndThreshold() {
-        var a = new Emitter(Vec3.ZERO, SIGNAL);
-        var batch = batch(new FrequencyEmitter[]{a}, 1.0);
-        assertThrows(IllegalArgumentException.class, () -> new FrequencyReceptionQuality(batch, true, -1.0, 10.0));
-        assertThrows(IllegalArgumentException.class, () -> new FrequencyReceptionQuality(batch, true, 0.0, Double.NaN));
+        var batch = batch(new FrequencyEmitter[]{new Emitter(Vec3.ZERO, SIGNAL)}, 1.0);
+        assertThrows(IllegalArgumentException.class, () -> new FrequencyReceptionQuality(batch, -1.0));
+        assertThrows(IllegalArgumentException.class, () -> new FrequencyReceptionQuality(batch, Double.NaN));
+        assertThrows(IllegalArgumentException.class, () -> batch.receptionQuality(0).meetsSinr(Double.NaN));
     }
 
     @Test
-    void statusIsDeterministicForRepeatedQueries() {
+    void repeatedQueriesReturnDeterministicNumbers() {
         var a = new Emitter(Vec3.ZERO, SIGNAL);
         var b = new Emitter(new Vec3(1, 0, 0), SIGNAL);
         var batch = batch(new FrequencyEmitter[]{a, b}, 4.0, 1.0);
         var quality = batch.quality();
         for (int i = 0; i < 100; i++) {
             assertSame(quality, batch.quality());
-            assertEquals(FrequencyReceptionQuality.Status.RECEIVABLE, batch.receptionStatus(0));
-            assertEquals(FrequencyReceptionQuality.Status.INTERFERED, batch.receptionStatus(1));
+            assertEquals(16.0, batch.receptionQuality(0).desiredPower());
+            assertEquals(1.0, batch.receptionQuality(0).interferencePower());
+            assertEquals(1.0, batch.receptionQuality(1).desiredPower());
+            assertEquals(16.0, batch.receptionQuality(1).interferencePower());
         }
     }
 }

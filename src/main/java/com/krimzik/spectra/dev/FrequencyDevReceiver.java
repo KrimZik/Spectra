@@ -1,6 +1,7 @@
 package com.krimzik.spectra.dev;
 
 import com.krimzik.spectra.spectra;
+import com.krimzik.spectra.api.FrequencyEngineDiagnostics;
 import com.krimzik.spectra.api.FrequencyApi;
 import com.krimzik.spectra.api.FrequencySpace;
 import com.krimzik.spectra.api.TRx.FrequencyReceiver;
@@ -141,7 +142,7 @@ public final class FrequencyDevReceiver {
 
             int[] matches = {0};
 
-            FrequencyApi.get(level).forEachReceivedInRange(
+            FrequencyEngineDiagnostics.forEachReceivedInRange(FrequencyApi.get(level), 
                     receiver,
                     RANGE,
                     (emitter, signal, distanceSquared, amplitude, travelTime) -> {
