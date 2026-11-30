@@ -2,6 +2,7 @@ package com.krimzik.spectra.api.material;
 
 import com.krimzik.spectra.math.WavePathGeometry;
 import com.krimzik.spectra.math.WavePathSolver;
+import com.krimzik.spectra.propagation.WaveMedium;
 import com.mojang.logging.LogUtils;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
@@ -20,6 +21,7 @@ import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 @EventBusSubscriber(modid = "spectra")
 public final class WavePathWorldDiagnostic {
@@ -35,14 +37,15 @@ public final class WavePathWorldDiagnostic {
     public static void register(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("spectra_profile_waves")
                 .requires(source -> source.hasPermission(2))
-                .executes(context -> run(context.getSource().getLevel(), context.getSource().getPosition(), context.getSource())));
+                .executes(context -> run(context.getSource().getLevel(), context.getSource().getPosition(), context.getSource(), false))
+                .then(Commands.literal("geometry").executes(context -> run(context.getSource().getLevel(), context.getSource().getPosition(), context.getSource(), true))));
     }
 
     private static WavePathGeometry.Point point(Vec3 value) {
         return new WavePathGeometry.Point(value.x, value.y, value.z);
     }
 
-    private static int run(ServerLevel level, Vec3 origin, net.minecraft.commands.CommandSourceStack source) {
+    private static int run(ServerLevel level, Vec3 origin, net.minecraft.commands.CommandSourceStack source, boolean geometryMode) {
         if (!level.getServer().isSameThread()) {
             throw new IllegalStateException("Wave profiling must start on the server thread");
         }
@@ -67,24 +70,36 @@ public final class WavePathWorldDiagnostic {
         int z0 = (int) Math.floor(origin.z);
         List<WavePathSolver.Surface> surfaces = new ArrayList<>();
         long surfaceStarted = System.nanoTime();
-        for (int dx = -4; dx <= 4; dx++) {
-            for (int dz = -4; dz <= 4; dz++) {
-                int x = x0 + dx;
-                int z = z0 + dz;
-                LevelChunk chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
-                if (chunk == null) continue;
-                BlockPos pos = new BlockPos(x, y0, z);
-                var state = chunk.getBlockState(pos);
-                if (state.isAir()) continue;
-                var material = FrequencyMaterialClassifier.classify(state);
-                if (material.equals(FrequencyMaterialClassifier.AIR) || material.equals(FrequencyMaterialClassifier.WATER)) continue;
-                double coefficient = material.equals(FrequencyMaterialClassifier.METAL) ? 0.8 : 0.6;
-                surfaces.add(new WavePathSolver.Surface(new WavePathGeometry.Point(x + 0.5, y0 + 1.0, z + 0.5), new WavePathGeometry.Point(0.0, 1.0, 0.0), new WavePathGeometry.Point(1.0, 0.0, 0.0), new WavePathGeometry.Point(0.0, 0.0, 1.0), 0.5, 0.5, coefficient));
+        int interfaceCount = 0;
+        int geometryCells = 0;
+        int missingCells = 0;
+        if (geometryMode) {
+            var geometry = WaveMaterialGeometry.capture(snapshot, x0 - 4, y0 - 2, z0 - 4, x0 + 4, y0 + 6, z0 + 4);
+            var resolver = new MinecraftWaveMediumResolver(new WaveMedium(343.0, 1.0, 0.0), Map.of(FrequencyMaterialClassifier.STONE, new WaveMedium(3000.0, 3.0, 0.0), FrequencyMaterialClassifier.METAL, new WaveMedium(3000.0, 6.0, 0.0)), List.of());
+            surfaces = geometry.reflectionSurfaces(resolver, FREQUENCY);
+            interfaceCount = geometry.interfaces().size();
+            geometryCells = geometry.cells();
+            missingCells = geometry.missingCells();
+        } else {
+            for (int dx = -4; dx <= 4; dx++) {
+                for (int dz = -4; dz <= 4; dz++) {
+                    int x = x0 + dx;
+                    int z = z0 + dz;
+                    LevelChunk chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+                    if (chunk == null) continue;
+                    BlockPos pos = new BlockPos(x, y0, z);
+                    var state = chunk.getBlockState(pos);
+                    if (state.isAir()) continue;
+                    var material = FrequencyMaterialClassifier.classify(state);
+                    if (material.equals(FrequencyMaterialClassifier.AIR) || material.equals(FrequencyMaterialClassifier.WATER)) continue;
+                    double coefficient = material.equals(FrequencyMaterialClassifier.METAL) ? 0.8 : 0.6;
+                    surfaces.add(new WavePathSolver.Surface(new WavePathGeometry.Point(x + 0.5, y0 + 1.0, z + 0.5), new WavePathGeometry.Point(0.0, 1.0, 0.0), new WavePathGeometry.Point(1.0, 0.0, 0.0), new WavePathGeometry.Point(0.0, 0.0, 1.0), 0.5, 0.5, coefficient));
+                }
             }
         }
         double surfaceMs = (System.nanoTime() - surfaceStarted) * 1.0e-6;
 
-        if (surfaces.isEmpty()) {
+        if (surfaces.isEmpty() && !geometryMode) {
             source.sendFailure(Component.literal("No nearby solid surfaces. Stand above loaded terrain and retry."));
             return 0;
         }
@@ -94,7 +109,22 @@ public final class WavePathWorldDiagnostic {
         double planeMs = (System.nanoTime() - planeStarted) * 1.0e-6;
 
         var frequencyLoss = FrequencyMaterialRules.frequencyLossLookup(FREQUENCY);
-        WavePathSolver.PathTransmission transmission = (from, to) -> FrequencyMaterialAttenuation.factorSnapshotFrequency(snapshot, from.x(), from.y(), from.z(), to.x(), to.y(), to.z(), frequencyLoss);
+        WavePathSolver.PathTransmission transmission = new WavePathSolver.PathTransmission() {
+            @Override
+            public double factor(WavePathGeometry.Point from, WavePathGeometry.Point to) {
+                return factor(from, to, Double.NaN);
+            }
+
+            @Override
+            public double factor(WavePathGeometry.Point from, WavePathGeometry.Point to, double distance) {
+                return FrequencyMaterialAttenuation.waveAmplitudeFactor(FrequencyMaterialAttenuation.snapshotWaveLossDb(snapshot, from.x(), from.y(), from.z(), to.x(), to.y(), to.z(), distance, frequencyLoss));
+            }
+
+            @Override
+            public double reflectedFactor(WavePathGeometry.Point from, double bounceX, double bounceY, double bounceZ, WavePathGeometry.Point to, double firstDistance, double secondDistance) {
+                return FrequencyMaterialAttenuation.factorSnapshotWavePath(snapshot, from.x(), from.y(), from.z(), bounceX, bounceY, bounceZ, to.x(), to.y(), to.z(), firstDistance, secondDistance, frequencyLoss);
+            }
+        };
 
         WavePathGeometry.Point[] tx = new WavePathGeometry.Point[SAMPLES];
         WavePathGeometry.Point[] rx = new WavePathGeometry.Point[SAMPLES];
@@ -109,6 +139,7 @@ public final class WavePathWorldDiagnostic {
         int[] valid = new int[2];
         int[] totalPaths = new int[2];
         int[] missing = new int[2];
+        int[] noArrival = new int[2];
         long[] allocatedBytes = new long[2];
         long[] worstNanos = new long[2];
         long[] p95Nanos = new long[2];
@@ -126,6 +157,7 @@ public final class WavePathWorldDiagnostic {
                 WavePathSolver.Result result = WavePathSolver.evaluatePrepared(tx[i], rx[i], FREQUENCY, SPEED, 1.0, 0.0, pathLimit, preparedSurfaces, transmission);
                 sampleNanos[i] = System.nanoTime() - pairStarted;
                 if (Double.isFinite(result.amplitude())) {
+                    if (result.paths() == 0) noArrival[mode]++;
                     valid[mode]++;
                     totalPaths[mode] += result.paths();
                     sum += result.amplitude();
@@ -142,8 +174,28 @@ public final class WavePathWorldDiagnostic {
         }
         checksum = sum;
 
-        LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVES] WORLD_SNAPSHOT captureMs=%.3f surfacesScanMs=%.3f planeBuildMs=%.3f surfaces=%d planes=%d samplePairs=%d loadedOnly=true surfaceCoefficients=diagnostic", snapshotMs, surfaceMs, planeMs, surfaces.size(), preparedSurfaces.planeCount(), SAMPLES));
-        LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVES] COMPARISON maxPaths=%d directMs=%.3f multipathMs=%.3f directUsPerPair=%.3f multipathUsPerPair=%.3f directP95Us=%.3f multipathP95Us=%.3f directWorstUs=%.3f multipathWorstUs=%.3f directAllocatedB=%d multipathAllocatedB=%d directValid=%d multipathValid=%d directPaths=%d multipathPaths=%d directMissing=%d multipathMissing=%d", maxPaths, times[0], times[1], 1000.0 * times[0] / SAMPLES, 1000.0 * times[1] / SAMPLES, p95Nanos[0] * 1.0e-3, p95Nanos[1] * 1.0e-3, worstNanos[0] * 1.0e-3, worstNanos[1] * 1.0e-3, allocatedBytes[0], allocatedBytes[1], valid[0], valid[1], totalPaths[0], totalPaths[1], missing[0], missing[1]));
+        LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVES] WORLD_SNAPSHOT captureMs=%.3f surfacesScanMs=%.3f planeBuildMs=%.3f surfaces=%d planes=%d samplePairs=%d loadedOnly=true surfaceCoefficients=%s geometryCells=%d missingGeometryCells=%d interfaces=%d", snapshotMs, surfaceMs, planeMs, surfaces.size(), preparedSurfaces.planeCount(), SAMPLES, geometryMode ? "material_impedance" : "diagnostic", geometryCells, missingCells, interfaceCount));
+        LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVES] COMPARISON maxPaths=%d directMs=%.3f multipathMs=%.3f directUsPerPair=%.3f multipathUsPerPair=%.3f directP95Us=%.3f multipathP95Us=%.3f directWorstUs=%.3f multipathWorstUs=%.3f directAllocatedB=%d multipathAllocatedB=%d directValid=%d multipathValid=%d directPaths=%d multipathPaths=%d directMissing=%d multipathMissing=%d directNoArrival=%d multipathNoArrival=%d", maxPaths, times[0], times[1], 1000.0 * times[0] / SAMPLES, 1000.0 * times[1] / SAMPLES, p95Nanos[0] * 1.0e-3, p95Nanos[1] * 1.0e-3, worstNanos[0] * 1.0e-3, worstNanos[1] * 1.0e-3, allocatedBytes[0], allocatedBytes[1], valid[0], valid[1], totalPaths[0], totalPaths[1], missing[0], missing[1], noArrival[0], noArrival[1]));
+        for (int mode = 0; mode < 2; mode++) {
+            int pathLimit = mode == 0 ? 1 : maxPaths;
+            var stats = FrequencyMaterialAttenuation.beginTraversalStats();
+            double replaySum = 0.0;
+            try {
+                for (int i = 0; i < SAMPLES; i++) {
+                    var result = WavePathSolver.evaluatePrepared(tx[i], rx[i], FREQUENCY, SPEED, 1.0, 0.0, pathLimit, preparedSurfaces, transmission);
+                    if (Double.isFinite(result.amplitude())) replaySum += result.amplitude();
+                }
+            } finally {
+                FrequencyMaterialAttenuation.endTraversalStats();
+            }
+            checksum += replaySum;
+            LOGGER.info(String.format(Locale.ROOT,
+                    "[SPECTRA-WAVES] TRAVERSAL mode=%s maxPaths=%d samplePairs=%d replay=true %s scannerUs=%.3f chunkSectionUs=%.3f gridPreparationUs=%.3f gridLookupUs=%.3f boundaryUs=%.3f attenuationUs=%.3f",
+                    mode == 0 ? "direct" : "configured", pathLimit, SAMPLES, stats,
+                    stats.scannerNanos * 1.0e-3, stats.chunkSectionNanos * 1.0e-3,
+                    stats.gridPreparationNanos * 1.0e-3, stats.gridLookupNanos * 1.0e-3,
+                    stats.boundaryNanos * 1.0e-3, stats.attenuationNanos * 1.0e-3));
+        }
         source.sendSuccess(() -> Component.literal("Wave path profile complete. Results in latest.log."), false);
         return 1;
     }

@@ -213,4 +213,115 @@ class WavePathSolverTest {
             assertEquals(2, WavePathSolver.evaluatePrepared(from, to, 100, 300, 6, 0, 4, prepared, (a, b) -> 1.0).paths());
         }
     }
+    @Test
+    void combinedTransmissionMatchesSegmentFactorsAndReusesDirectDistance() {
+        var from = p(-3, 3, 0);
+        var to = p(3, 3, 0);
+        var surfaces = WavePathSolver.prepareSurfaces(List.of(floor(0.8)));
+        WavePathSolver.PathTransmission legacy = (a, b) -> a.y() == b.y() ? 0.7 : a.y() > b.y() ? 0.4 : 0.6;
+        AtomicInteger combinedCalls = new AtomicInteger();
+        AtomicInteger directCalls = new AtomicInteger();
+        WavePathSolver.PathTransmission combined = new WavePathSolver.PathTransmission() {
+            @Override
+            public double factor(WavePathGeometry.Point a, WavePathGeometry.Point b) {
+                throw new AssertionError("Unexpected individual segment evaluation");
+            }
+
+            @Override
+            public double factor(WavePathGeometry.Point a, WavePathGeometry.Point b, double distance) {
+                directCalls.incrementAndGet();
+                assertEquals(a.distanceTo(b), distance, 0.0);
+                return legacy.factor(a, b);
+            }
+
+            @Override
+            public double reflectedFactor(WavePathGeometry.Point a, WavePathGeometry.Point bounce, WavePathGeometry.Point b) {
+                combinedCalls.incrementAndGet();
+                return legacy.factor(a, bounce) * legacy.factor(bounce, b);
+            }
+        };
+        var expected = WavePathSolver.evaluatePrepared(from, to, 100.0, 300.0, 6.0, 0.0, 4, surfaces, legacy);
+        var actual = WavePathSolver.evaluatePrepared(from, to, 100.0, 300.0, 6.0, 0.0, 4, surfaces, combined);
+        assertEquals(expected.paths(), actual.paths());
+        assertEquals(expected.amplitude(), actual.amplitude(), 1e-12);
+        assertEquals(expected.phaseRadians(), actual.phaseRadians(), 1e-12);
+        assertEquals(expected.power(), actual.power(), 1e-12);
+        assertEquals(1, directCalls.get());
+        assertEquals(1, combinedCalls.get());
+    }
+
+    @Test
+    void combinedTransmissionRejectsInvalidLegEvenWhenProductWouldBeValid() {
+        var result = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 4, List.of(floor(0.8)), (a, b) -> a.y() == b.y() ? 1.0 : a.y() > b.y() ? 2.0 : 0.25);
+        assertEquals(1, result.paths());
+    }
+    @Test
+    void primitiveReflectionCallbackReceivesTheSameBounceWithoutPointDispatch() {
+        var from = p(-3, 3, 0);
+        var to = p(3, 3, 0);
+        var surfaces = WavePathSolver.prepareSurfaces(List.of(floor(0.8)));
+        AtomicInteger calls = new AtomicInteger();
+        WavePathSolver.PathTransmission primitive = new WavePathSolver.PathTransmission() {
+            @Override
+            public double factor(WavePathGeometry.Point a, WavePathGeometry.Point b) {
+                return 1.0;
+            }
+
+            @Override
+            public double reflectedFactor(WavePathGeometry.Point a, WavePathGeometry.Point bounce, WavePathGeometry.Point b) {
+                throw new AssertionError("Point callback was invoked");
+            }
+
+            @Override
+            public double reflectedFactor(WavePathGeometry.Point a, double x, double y, double z, WavePathGeometry.Point b) {
+                assertEquals(0.0, x, 1e-12);
+                assertEquals(0.0, y, 1e-12);
+                assertEquals(0.0, z, 1e-12);
+                calls.incrementAndGet();
+                return 0.5;
+            }
+        };
+        var expected = WavePathSolver.evaluatePrepared(from, to, 100, 300, 1, 0, 4, surfaces, (a, b) -> a.y() == b.y() ? 1.0 : Math.sqrt(0.5));
+        var actual = WavePathSolver.evaluatePrepared(from, to, 100, 300, 1, 0, 4, surfaces, primitive);
+        assertEquals(expected.amplitude(), actual.amplitude(), 1e-12);
+        assertEquals(expected.phaseRadians(), actual.phaseRadians(), 1e-12);
+        assertEquals(expected.paths(), actual.paths());
+        assertEquals(1, calls.get());
+    }
+    @Test
+    void materialInterfaceReversesReflectionPhaseFromOppositeSide() {
+        var surface = new WavePathSolver.Surface(p(0, 0, 0), p(0, 1, 0), p(1, 0, 0), p(0, 0, 1), 20, 20, 0.5, true);
+        var prepared = WavePathSolver.prepareSurfaces(List.of(surface));
+        var above = WavePathSolver.evaluatePrepared(p(-1, 1, 0), p(1, 1, 0), 1.0, 100.0, 1.0, 0.0, 2, prepared, (a, b) -> 1.0);
+        var below = WavePathSolver.evaluatePrepared(p(-1, -1, 0), p(1, -1, 0), 1.0, 100.0, 1.0, 0.0, 2, prepared, (a, b) -> 1.0);
+        assertEquals(2, above.paths());
+        assertEquals(2, below.paths());
+        assertTrue(below.amplitude() > above.amplitude());
+    }
+    @Test
+    void cardinalReflectionReusesBothLegDistances() {
+        var from = p(-3, 2, 0);
+        var to = p(5, 6, 0);
+        AtomicInteger calls = new AtomicInteger();
+        var result = WavePathSolver.evaluate(from, to, 100, 300, 1, 0, 2, List.of(floor(0.8)),
+                new WavePathSolver.PathTransmission() {
+                    @Override
+                    public double factor(WavePathGeometry.Point a, WavePathGeometry.Point b) {
+                        return 1.0;
+                    }
+
+                    @Override
+                    public double reflectedFactor(WavePathGeometry.Point a, double x, double y, double z,
+                                                  WavePathGeometry.Point b, double firstDistance, double secondDistance) {
+                        var bounce = p(x, y, z);
+                        assertEquals(a.distanceTo(bounce), firstDistance, 1e-12);
+                        assertEquals(bounce.distanceTo(b), secondDistance, 1e-12);
+                        assertEquals(Math.sqrt(128.0), firstDistance + secondDistance, 1e-12);
+                        calls.incrementAndGet();
+                        return 1.0;
+                    }
+                });
+        assertEquals(2, result.paths());
+        assertEquals(1, calls.get());
+    }
 }

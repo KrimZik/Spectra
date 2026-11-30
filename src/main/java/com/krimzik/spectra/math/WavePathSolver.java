@@ -11,7 +11,11 @@ import java.util.Locale;
 import java.util.concurrent.atomic.LongAdder;
 
 public final class WavePathSolver {
-    public record Surface(WavePathGeometry.Point center, WavePathGeometry.Point normal, WavePathGeometry.Point axisU, WavePathGeometry.Point axisV, double halfWidth, double halfHeight, double reflectionCoefficient) {
+    public record Surface(WavePathGeometry.Point center, WavePathGeometry.Point normal, WavePathGeometry.Point axisU, WavePathGeometry.Point axisV, double halfWidth, double halfHeight, double reflectionCoefficient, boolean materialInterface) {
+        public Surface(WavePathGeometry.Point center, WavePathGeometry.Point normal, WavePathGeometry.Point axisU, WavePathGeometry.Point axisV, double halfWidth, double halfHeight, double reflectionCoefficient) {
+            this(center, normal, axisU, axisV, halfWidth, halfHeight, reflectionCoefficient, false);
+        }
+
         public Surface {
             Objects.requireNonNull(center);
             Objects.requireNonNull(normal);
@@ -35,6 +39,25 @@ public final class WavePathSolver {
     @FunctionalInterface
     public interface PathTransmission {
         double factor(WavePathGeometry.Point from, WavePathGeometry.Point to);
+
+        default double factor(WavePathGeometry.Point from, WavePathGeometry.Point to, double distance) {
+            return factor(from, to);
+        }
+
+        default double reflectedFactor(WavePathGeometry.Point from, double bounceX, double bounceY, double bounceZ, WavePathGeometry.Point to) {
+            return reflectedFactor(from, new WavePathGeometry.Point(bounceX, bounceY, bounceZ), to);
+        }
+
+        default double reflectedFactor(WavePathGeometry.Point from, double bounceX, double bounceY, double bounceZ, WavePathGeometry.Point to, double firstDistance, double secondDistance) {
+            return reflectedFactor(from, bounceX, bounceY, bounceZ, to);
+        }
+
+        default double reflectedFactor(WavePathGeometry.Point from, WavePathGeometry.Point bounce, WavePathGeometry.Point to) {
+            double first = factor(from, bounce);
+            double second = factor(bounce, to);
+            if (!validTransmission(first) || !validTransmission(second)) return Double.NaN;
+            return first * second;
+        }
     }
 
     public record Result(double amplitude, double phaseRadians, double power, int paths) {}
@@ -193,6 +216,7 @@ public final class WavePathSolver {
         double[] bounceY = new double[16];
         double[] bounceZ = new double[16];
         double[] distances = new double[16];
+        double[] bounceFractions = new double[16];
         double[] coefficients = new double[16];
         double[] scores = new double[16];
         int[] indices = new int[16];
@@ -204,6 +228,7 @@ public final class WavePathSolver {
             bounceY = java.util.Arrays.copyOf(bounceY, capacity);
             bounceZ = java.util.Arrays.copyOf(bounceZ, capacity);
             distances = java.util.Arrays.copyOf(distances, capacity);
+            bounceFractions = java.util.Arrays.copyOf(bounceFractions, capacity);
             coefficients = java.util.Arrays.copyOf(coefficients, capacity);
             scores = java.util.Arrays.copyOf(scores, capacity);
             indices = java.util.Arrays.copyOf(indices, capacity);
@@ -263,6 +288,10 @@ public final class WavePathSolver {
 
     private WavePathSolver() {}
 
+    private static boolean validTransmission(double value) {
+        return Double.isFinite(value) && value >= 0.0 && value <= 1.0;
+    }
+
     public static Result evaluate(WavePathGeometry.Point transmitter, WavePathGeometry.Point receiver, double frequencyHz, double propagationSpeed, double sourceAmplitude, double initialPhaseRadians, int maxPaths, List<Surface> surfaces, PathTransmission transmission) {
         Objects.requireNonNull(surfaces);
         return evaluatePrepared(transmitter, receiver, frequencyHz, propagationSpeed, sourceAmplitude, initialPhaseRadians, maxPaths, maxPaths == 1 || sourceAmplitude == 0.0 ? EMPTY_SURFACES : prepareSurfaces(surfaces), transmission);
@@ -288,9 +317,9 @@ public final class WavePathSolver {
         double directDistance = transmitter.distanceTo(receiver);
         WaveMultipathMath.Accumulator accumulator = new WaveMultipathMath.Accumulator();
         long stageStarted = sample ? System.nanoTime() : 0L;
-        double directTransmission = transmission.factor(transmitter, receiver);
+        double directTransmission = transmission.factor(transmitter, receiver, directDistance);
         if (sample) profile.transmissionNanos.add(System.nanoTime() - stageStarted);
-        if (Double.isFinite(directTransmission) && directTransmission >= 0.0 && directTransmission <= 1.0) {
+        if (validTransmission(directTransmission)) {
             double directAmplitude = sourceAmplitude * directTransmission / Math.max(1.0, directDistance);
             accumulator.add(directAmplitude, frequencyHz, directDistance / propagationSpeed, initialPhaseRadians);
         }
@@ -335,7 +364,14 @@ public final class WavePathSolver {
             double bz = Math.fma(rz - mirrorZ, t, mirrorZ);
             IndexedSurface face = plane.faceAt(bx, by, bz, profile);
             if (face == null) continue;
-            double coefficient = face.surface().reflectionCoefficient();
+            Surface hit = face.surface();
+            double coefficient = hit.reflectionCoefficient();
+            if (hit.materialInterface()) {
+                var n = hit.normal();
+                var c = hit.center();
+                double side = Math.fma(tx - c.x(), n.x(), Math.fma(ty - c.y(), n.y(), (tz - c.z()) * n.z()));
+                if (side > 0.0) coefficient = -coefficient;
+            }
             double distance = Math.sqrt(Math.fma(rx - mirrorX, rx - mirrorX, Math.fma(ry - mirrorY, ry - mirrorY, (rz - mirrorZ) * (rz - mirrorZ))));
             if (!(distance > 0.0) || !Double.isFinite(distance)) {
                 continue;
@@ -345,6 +381,7 @@ public final class WavePathSolver {
             candidates.bounceY[candidateCount] = by;
             candidates.bounceZ[candidateCount] = bz;
             candidates.distances[candidateCount] = distance;
+            candidates.bounceFractions[candidateCount] = plane.axis >= 0 ? t : Double.NaN;
             candidates.coefficients[candidateCount] = coefficient;
             candidates.indices[candidateCount] = face.index();
             candidates.scores[candidateCount++] = score;
@@ -367,31 +404,34 @@ public final class WavePathSolver {
                     bestIndex = i;
                 }
             }
-            WavePathGeometry.Point bounce = new WavePathGeometry.Point(
-                    candidates.bounceX[bestIndex], candidates.bounceY[bestIndex], candidates.bounceZ[bestIndex]);
+            double bounceX = candidates.bounceX[bestIndex];
+            double bounceY = candidates.bounceY[bestIndex];
+            double bounceZ = candidates.bounceZ[bestIndex];
             double distance = candidates.distances[bestIndex];
             double coefficient = candidates.coefficients[bestIndex];
-            int remaining = candidateCount - bestIndex - 1;
-            if (remaining > 0) {
-                System.arraycopy(candidates.bounceX, bestIndex + 1, candidates.bounceX, bestIndex, remaining);
-                System.arraycopy(candidates.bounceY, bestIndex + 1, candidates.bounceY, bestIndex, remaining);
-                System.arraycopy(candidates.bounceZ, bestIndex + 1, candidates.bounceZ, bestIndex, remaining);
-                System.arraycopy(candidates.distances, bestIndex + 1, candidates.distances, bestIndex, remaining);
-                System.arraycopy(candidates.coefficients, bestIndex + 1, candidates.coefficients, bestIndex, remaining);
-                System.arraycopy(candidates.scores, bestIndex + 1, candidates.scores, bestIndex, remaining);
-                System.arraycopy(candidates.indices, bestIndex + 1, candidates.indices, bestIndex, remaining);
+            double fraction = candidates.bounceFractions[bestIndex];
+            int last = --candidateCount;
+            if (bestIndex != last) {
+                candidates.bounceX[bestIndex] = candidates.bounceX[last];
+                candidates.bounceY[bestIndex] = candidates.bounceY[last];
+                candidates.bounceZ[bestIndex] = candidates.bounceZ[last];
+                candidates.distances[bestIndex] = candidates.distances[last];
+                candidates.bounceFractions[bestIndex] = candidates.bounceFractions[last];
+                candidates.coefficients[bestIndex] = candidates.coefficients[last];
+                candidates.scores[bestIndex] = candidates.scores[last];
+                candidates.indices[bestIndex] = candidates.indices[last];
             }
-            candidateCount--;
             if (sample) profile.sortNanos.add(System.nanoTime() - stageStarted);
             stageStarted = sample ? System.nanoTime() : 0L;
-            double first = transmission.factor(transmitter, bounce);
-            double second = transmission.factor(bounce, receiver);
+            double pathTransmission = transmission.reflectedFactor(transmitter, bounceX, bounceY, bounceZ, receiver,
+                    distance * fraction, distance * (1.0 - fraction));
             if (sample) profile.transmissionNanos.add(System.nanoTime() - stageStarted);
-            if (!(Double.isFinite(first) && first >= 0.0 && first <= 1.0 && Double.isFinite(second) && second >= 0.0 && second <= 1.0)) {
+            if (!validTransmission(pathTransmission)) {
                 if (profile != null) profile.rejectedTransmission.increment();
                 continue;
             }
-            double amplitude = sourceAmplitude * first * second * Math.abs(coefficient) / Math.max(1.0, distance);
+            double amplitude = sourceAmplitude * pathTransmission
+                    * Math.abs(coefficient) / Math.max(1.0, distance);
             if (amplitude == 0.0) {
                 continue;
             }

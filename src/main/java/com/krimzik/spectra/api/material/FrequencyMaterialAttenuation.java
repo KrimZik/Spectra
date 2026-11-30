@@ -253,6 +253,33 @@ public final class FrequencyMaterialAttenuation {
                 false, null, Double.NaN, frequencyLoss);
     }
 
+    static double snapshotWaveLossDb(FrequencyMaterialWorldSnapshot snapshot, double startX, double startY, double startZ, double endX, double endY, double endZ, double distance, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss) {
+        try {
+            return scanSnapshot(snapshot, startX, startY, startZ, endX, endY, endZ, false, null, distance, frequencyLoss, true);
+        } catch (IllegalStateException exception) {
+            return Double.NaN;
+        }
+    }
+
+    static double waveAmplitudeFactor(double lossDb) {
+        return Double.isNaN(lossDb) || lossDb < 0.0 ? Double.NaN : lossDb == Double.POSITIVE_INFINITY ? 0.0 : FrequencyMaterialRules.amplitudeFactor(lossDb);
+    }
+
+    static double factorSnapshotWavePath(FrequencyMaterialWorldSnapshot snapshot, double startX, double startY, double startZ, double bendX, double bendY, double bendZ, double endX, double endY, double endZ, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss) {
+        return factorSnapshotWavePath(snapshot, startX, startY, startZ, bendX, bendY, bendZ,
+                endX, endY, endZ, Double.NaN, Double.NaN, frequencyLoss);
+    }
+
+    static double factorSnapshotWavePath(FrequencyMaterialWorldSnapshot snapshot, double startX, double startY, double startZ, double bendX, double bendY, double bendZ, double endX, double endY, double endZ, double firstDistance, double secondDistance, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss) {
+        if (!snapshot.enabled()) return 1.0;
+        if (frequencyLoss == null) frequencyLoss = FrequencyMaterialRules.activeFrequencyLookup();
+        double first = snapshotWaveLossDb(snapshot, startX, startY, startZ, bendX, bendY, bendZ, firstDistance, frequencyLoss);
+        if (Double.isNaN(first) || first < 0.0) return Double.NaN;
+        double second = snapshotWaveLossDb(snapshot, bendX, bendY, bendZ, endX, endY, endZ, secondDistance, frequencyLoss);
+        if (Double.isNaN(second) || second < 0.0) return Double.NaN;
+        return waveAmplitudeFactor(first + second);
+    }
+
     static double factorSnapshotRelativeToAirFrequency(FrequencyMaterialWorldSnapshot snapshot, Vec3 start, Vec3 end, double frequencyHz) {
         return scanSnapshot(snapshot, start.x, start.y, start.z, end.x, end.y, end.z, true, null, Double.NaN, FrequencyMaterialRules.frequencyLossLookup(frequencyHz));
     }
@@ -320,6 +347,10 @@ public final class FrequencyMaterialAttenuation {
     }
 
     private static double scanSnapshot(FrequencyMaterialWorldSnapshot world, double startX, double startY, double startZ, double endX, double endY, double endZ, boolean relativeToAir, MaterialSegmentConsumer consumer, double precomputedDistance, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss) {
+        return scanSnapshot(world, startX, startY, startZ, endX, endY, endZ, relativeToAir, consumer, precomputedDistance, frequencyLoss, false);
+    }
+
+    private static double scanSnapshot(FrequencyMaterialWorldSnapshot world, double startX, double startY, double startZ, double endX, double endY, double endZ, boolean relativeToAir, MaterialSegmentConsumer consumer, double precomputedDistance, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss, boolean lossOnly) {
         TraversalStats stats = ACTIVE_STATS.get();
         long scannerStarted = stats == null ? 0L : System.nanoTime();
 
@@ -343,7 +374,7 @@ public final class FrequencyMaterialAttenuation {
             ResourceLocation lastMaterial = null;
 
             if (!active && consumer == null) {
-                return 1.0;
+                return lossOnly ? 0.0 : 1.0;
             }
 
             double dx = endX - startX;
@@ -352,7 +383,7 @@ public final class FrequencyMaterialAttenuation {
 
             double distance = precomputedDistance > 0.0 && Double.isFinite(precomputedDistance) ? precomputedDistance : MaterialAttenuationMath.distanceMeters(dx, dy, dz);
             if (!(distance > 0.0) || !Double.isFinite(distance)) {
-                return 1.0;
+                return lossOnly ? 0.0 : 1.0;
             }
 
             int sx = Double.compare(dx, 0.0);
@@ -391,8 +422,7 @@ public final class FrequencyMaterialAttenuation {
             int maxY = world.maxY();
             int baseSectionY = minY >> 4;
 
-            double effectiveAirLoss = frequencyLoss == null ? world.effectiveAirLoss()
-                    : frequencyLoss.airLoss(world.effectiveAirLoss());
+            double effectiveAirLoss = frequencyLoss == null ? world.effectiveAirLoss() : frequencyLoss.airLoss(world.effectiveAirLoss());
             double scaledAirLoss = frequencyLoss == null ? airLoss : frequencyLoss.airLoss(airLoss);
             double airBaseline = relativeToAir ? effectiveAirLoss : 0.0;
             double t = 0.0;
@@ -413,7 +443,15 @@ public final class FrequencyMaterialAttenuation {
                     cachedChunkX = chunkX;
                     cachedChunkZ = chunkZ;
 
-                    chunk = world.chunk(chunkX, chunkZ);
+                    if (lossOnly) {
+                        try {
+                            chunk = world.chunk(chunkX, chunkZ);
+                        } catch (IllegalStateException exception) {
+                            return Double.NaN;
+                        }
+                    } else {
+                        chunk = world.chunk(chunkX, chunkZ);
+                    }
                     chunkAvailable = chunk.loaded();
 
                     section = null;
@@ -435,7 +473,7 @@ public final class FrequencyMaterialAttenuation {
                         stats.unloadedChunks++;
                     }
 
-                    if (consumer != null) {
+                    if (lossOnly || consumer != null) {
                         return Double.NaN;
                     }
 
@@ -531,13 +569,13 @@ public final class FrequencyMaterialAttenuation {
                             }
 
                             if (!active) {
-                                return 1.0;
+                                return lossOnly ? 0.0 : 1.0;
                             }
 
                             long attenuationStarted = stats == null ? 0L : System.nanoTime();
 
                             double totalLoss = (sectionLoss - airBaseline) * distance;
-                            double factor = relativeToAir ? FrequencyMaterialRules.relativeAmplitudeFactor(totalLoss) : FrequencyMaterialRules.amplitudeFactor(totalLoss);
+                            double factor = lossOnly ? totalLoss : relativeToAir ? FrequencyMaterialRules.relativeAmplitudeFactor(totalLoss) : FrequencyMaterialRules.amplitudeFactor(totalLoss);
 
                             if (stats != null) {
                                 stats.attenuationNanos += System.nanoTime() - attenuationStarted;
@@ -711,6 +749,7 @@ public final class FrequencyMaterialAttenuation {
                 }
 
                 if (next < t || !Double.isFinite(next)) {
+                    if (lossOnly) return Double.NaN;
                     break;
                 }
 
@@ -799,11 +838,11 @@ public final class FrequencyMaterialAttenuation {
             }
 
             if (!active) {
-                return 1.0;
+                return lossOnly ? 0.0 : 1.0;
             }
 
             long attenuationStarted = stats == null ? 0L : System.nanoTime();
-            double factor = relativeToAir ? FrequencyMaterialRules.relativeAmplitudeFactor(loss) : FrequencyMaterialRules.amplitudeFactor(loss);
+            double factor = lossOnly ? loss : relativeToAir ? FrequencyMaterialRules.relativeAmplitudeFactor(loss) : FrequencyMaterialRules.amplitudeFactor(loss);
 
             if (stats != null) {
                 stats.attenuationNanos += System.nanoTime() - attenuationStarted;
