@@ -17,7 +17,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
@@ -78,12 +77,7 @@ public final class FrequencyBlockStressDiagnostic {
             return 0;
         }
         ServerLevel level = player.serverLevel();
-        BlockEntity owner = level.getBlockEntity(pos);
-        if (owner == null || owner.isRemoved()) {
-            player.sendSystemMessage(Component.literal("[FreqStress] Position must contain a loaded block entity."));
-            return 0;
-        }
-        active = new Session(level, pos.immutable(), owner, player.getUUID());
+        active = new Session(level, pos.immutable(), player.getUUID());
         player.sendSystemMessage(Component.literal("[FreqStress] Started: 50K TX + 50K RX on one block entity. " + "Registration is batched. Keep the chunk loaded; use /freqstress status."));
         return 1;
     }
@@ -94,12 +88,7 @@ public final class FrequencyBlockStressDiagnostic {
             return 0;
         }
         ServerLevel level = player.serverLevel();
-        BlockEntity owner = level.getBlockEntity(pos);
-        if (owner == null || owner.isRemoved()) {
-            player.sendSystemMessage(Component.literal("[FreqStress] Position must contain a loaded block entity."));
-            return 0;
-        }
-        active = new Session(level, pos.immutable(), owner, player.getUUID(), true);
+        active = new Session(level, pos.immutable(), player.getUUID(), true);
         player.sendSystemMessage(Component.literal("[FreqStress] Threaded mode: 1200 TX/RX, 32 continuous receivers, 600 measured ticks. /freqstress status"));
         return 1;
     }
@@ -131,8 +120,8 @@ public final class FrequencyBlockStressDiagnostic {
         Session session = active;
         if (session == null || session.level.getServer() != event.getServer()) return;
 
-        if (session.state != State.STOPPING && !session.ownerStillLoaded()) {
-            LOGGER.warn("[FreqStress] Host block entity unloaded; cleaning up.");
+        if (session.state != State.STOPPING && !session.anchorChunkLoaded()) {
+            LOGGER.warn("[FreqStress] Anchor chunk unloaded; cleaning up.");
             session.requestStop();
         }
 
@@ -216,7 +205,6 @@ public final class FrequencyBlockStressDiagnostic {
     private static final class Session {
         final ServerLevel level;
         final BlockPos blockPos;
-        final BlockEntity owner;
         final UUID requester;
         final FrequencyEngine engine;
         final boolean threaded;
@@ -259,23 +247,22 @@ public final class FrequencyBlockStressDiagnostic {
         long totalTxQueries;
         long totalRxQueries;
 
-        Session(ServerLevel level, BlockPos blockPos, BlockEntity owner, UUID requester) {
-            this(level, blockPos, owner, requester, false);
+        Session(ServerLevel level, BlockPos blockPos, UUID requester) {
+            this(level, blockPos, requester, false);
         }
 
-        Session(ServerLevel level, BlockPos blockPos, BlockEntity owner, UUID requester, boolean threaded) {
+        Session(ServerLevel level, BlockPos blockPos, UUID requester, boolean threaded) {
             this.threaded = threaded;
             this.targetCount = threaded ? THREADED_COUNT : COUNT;
             this.level = level;
             this.blockPos = blockPos;
-            this.owner = owner;
             this.requester = requester;
             this.engine = FrequencyApi.get(level);
             this.initialReception = threaded ? FrequencyEngineDiagnostics.receptionState(engine) : null;
         }
 
-        boolean ownerStillLoaded() {
-            return !owner.isRemoved() && level.getChunkSource().hasChunk(blockPos.getX() >> 4, blockPos.getZ() >> 4) && level.getBlockEntity(blockPos) == owner;
+        boolean anchorChunkLoaded() {
+            return level.getChunkSource().hasChunk(blockPos.getX() >> 4, blockPos.getZ() >> 4);
         }
 
         void tick() {
@@ -309,7 +296,7 @@ public final class FrequencyBlockStressDiagnostic {
                     }
                 }
                 case DRAINING -> {
-                    if (++drainTicks == 100) finish();
+                    if (engine.pendingReceptionBatchCount() == 0 || ++drainTicks == 100) finish();
                 }
                 case STOPPING -> closeBatch();
                 case COMPLETE, DONE -> { }
@@ -467,7 +454,7 @@ public final class FrequencyBlockStressDiagnostic {
             double averageAge = threadedCallbacks == 0 ? 0.0 : (double) threadedTotalAgeTicks / threadedCallbacks;
             double averageSubmitMs = measuredTicks == 0 ? 0.0 : threadedSubmitNanos * 1e-6 / measuredTicks;
             FrequencyEngineDiagnostics.ReceptionState now = FrequencyEngineDiagnostics.receptionState(engine);
-            return String.format(Locale.ROOT, "[FreqStress] THREADED_CONTINUOUS submitted=%d callbacks=%d results=%d empty=%d avgAgeTicks=%.3f maxAgeTicks=%d over2Tick=%d avgSubmitMainMs=%.3f maxSubmitMainMs=%.3f pending=%d superseded=%d staleRetries=%d drainTicks=%d", threadedSubmitted, threadedCallbacks, threadedResults, threadedEmpty, averageAge, threadedMaxAgeTicks, threadedLateCallbacks, averageSubmitMs, threadedMaxSubmitNanos * 1e-6, now.pending(), now.superseded() - initialReception.superseded(), now.staleRetries() - initialReception.staleRetries(), drainTicks);
+            return String.format(Locale.ROOT, "[FreqStress] THREADED_CONTINUOUS submitted=%d callbacks=%d results=%d empty=%d avgAgeTicks=%.3f maxAgeTicks=%d over2Tick=%d avgSubmitMainMs=%.3f maxSubmitMainMs=%.3f pending=%d superseded=%d staleRetries=%d obsoleteRetriesAvoided=%d drainTicks=%d", threadedSubmitted, threadedCallbacks, threadedResults, threadedEmpty, averageAge, threadedMaxAgeTicks, threadedLateCallbacks, averageSubmitMs, threadedMaxSubmitNanos * 1e-6, now.pending(), now.superseded() - initialReception.superseded(), now.staleRetries() - initialReception.staleRetries(), now.obsoleteRetriesAvoided() - initialReception.obsoleteRetriesAvoided(), drainTicks);
         }
 
         void requestStop() {

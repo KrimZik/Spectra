@@ -123,8 +123,10 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         engine.registerReceiver(receiver);
         AtomicInteger first = new AtomicInteger();
         AtomicInteger second = new AtomicInteger();
-        com.krimzik.spectra.api.consumers.FrequencyReceptionConsumer firstCallback = (emitter, signal, distance, amplitude, travelTime) -> first.incrementAndGet();
-        com.krimzik.spectra.api.consumers.FrequencyReceptionConsumer secondCallback = (emitter, signal, distance, amplitude, travelTime) -> second.incrementAndGet();
+        com.krimzik.spectra.api.consumers.FrequencyReceptionConsumer firstCallback =
+                (emitter, signal, distance, amplitude, travelTime) -> first.incrementAndGet();
+        com.krimzik.spectra.api.consumers.FrequencyReceptionConsumer secondCallback =
+                (emitter, signal, distance, amplitude, travelTime) -> second.incrementAndGet();
 
         engine.receiveInRange(receiver, 1.0, firstCallback);
         engine.receiveInRange(receiver, 1.0, secondCallback);
@@ -137,6 +139,55 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
 
         assertEquals(2048, first.get());
         assertEquals(1024, second.get());
+    }
+
+    @Test
+    void obsoleteInvalidatedSampleSkipsRetryWhenLatestSampleIsWaiting() throws Exception {
+        requireWorkers();
+        registerEmitters(1024);
+
+        TestReceiver receiver = new TestReceiver(440.0, 0.0);
+        engine.registerReceiver(receiver);
+        AtomicInteger callbacks = new AtomicInteger();
+        com.krimzik.spectra.api.consumers.FrequencyReceptionConsumer callback =
+                (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet();
+
+        engine.receiveInRange(receiver, 1.0, callback);
+        submitFirstWorkerBatch();
+        engine.receiveInRange(receiver, 1.0, callback);
+        engine.register(new TestEmitter(440.0));
+
+        drain();
+
+        assertEquals(1025, callbacks.get());
+        assertEquals(1, engine.receptionFreshnessDiagnostics().obsoleteRetriesAvoided());
+        assertEquals(1, engine.receptionFreshnessDiagnostics().deliveredQueries());
+    }
+
+    @Test
+    void invalidatedIndependentCallbackStillRetries() throws Exception {
+        requireWorkers();
+        registerEmitters(1024);
+
+        TestReceiver receiver = new TestReceiver(440.0, 0.0);
+        engine.registerReceiver(receiver);
+        AtomicInteger first = new AtomicInteger();
+        AtomicInteger second = new AtomicInteger();
+        com.krimzik.spectra.api.consumers.FrequencyReceptionConsumer firstCallback =
+                (emitter, signal, distance, amplitude, travelTime) -> first.incrementAndGet();
+        com.krimzik.spectra.api.consumers.FrequencyReceptionConsumer secondCallback =
+                (emitter, signal, distance, amplitude, travelTime) -> second.incrementAndGet();
+
+        engine.receiveInRange(receiver, 1.0, firstCallback);
+        submitFirstWorkerBatch();
+        engine.receiveInRange(receiver, 1.0, secondCallback);
+        engine.register(new TestEmitter(440.0));
+
+        drain();
+
+        assertEquals(1025, first.get());
+        assertEquals(1025, second.get());
+        assertEquals(0, engine.receptionFreshnessDiagnostics().obsoleteRetriesAvoided());
     }
 
     @Test

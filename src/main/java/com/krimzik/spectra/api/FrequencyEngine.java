@@ -124,6 +124,7 @@ public final class FrequencyEngine {
     private int receptionWaitingRequests;
     private long receptionSupersededRequests;
     private long receptionStaleRetries;
+    private long receptionObsoleteRetriesAvoided;
     private long receptionDeliveredQueries;
     private long receptionCaptureToDeliveryNanos;
     private long receptionMaxCaptureToDeliveryNanos;
@@ -2208,7 +2209,7 @@ public final class FrequencyEngine {
         return subscribedReceiverCount;
     }
 
-    int pendingReceptionBatchCount() {
+    public int pendingReceptionBatchCount() {
         checkRunning();
 
         int count = receptionWaitingRequests + receptionQueue.size() + stagedReception.size() + assemblingReception.size() + syncReception.size();
@@ -2918,11 +2919,29 @@ public final class FrequencyEngine {
     }
 
     private void retryReception(ReceptionRequest request) {
+        retryReception(request, false);
+    }
+
+    private void retryReception(ReceptionRequest request, boolean stale) {
         ReceiverRegistration registration = request.registration();
 
-        if (receivers.get(request.receiver()) != registration) {
+        if (receivers.get(request.receiver()) != registration || registration.activeReceptionRequest != request) {
             return;
         }
+
+        ArrayDeque<ReceptionRequest> waiting = registration.waitingReceptionRequests;
+        if (waiting != null && !waiting.isEmpty()) {
+            ReceptionRequest newer = waiting.peekFirst();
+            if (Double.compare(newer.range(), request.range()) == 0
+                    && newer.consumer() == request.consumer()
+                    && newer.batchConsumer() == request.batchConsumer()) {
+                receptionObsoleteRetriesAvoided++;
+                completeReceptionRequest(request);
+                return;
+            }
+        }
+
+        if (stale) receptionStaleRetries++;
 
         if (request.retries() >= MAX_RECEPTION_RETRIES) {
             syncReception.addLast(request);
@@ -3067,8 +3086,7 @@ public final class FrequencyEngine {
 
                 if (batch.nextDeliverySlot < 0 && batch.worldEpoch != receptionWorldEpoch) {
                     batch.nextReceiver++;
-                    receptionStaleRetries++;
-                    retryReception(request);
+                    retryReception(request, true);
                     continue;
                 }
 
@@ -3094,8 +3112,7 @@ public final class FrequencyEngine {
 
                     if (!current || batch.invalidReceivers.get(index) != 0) {
                         batch.nextReceiver++;
-                        receptionStaleRetries++;
-                        retryReception(request);
+                        retryReception(request, true);
                         continue;
                     }
 
@@ -3272,12 +3289,17 @@ public final class FrequencyEngine {
     }
 
     record ReceptionFreshnessDiagnostics(long deliveredQueries, double averageCaptureToDeliveryMs, double maxCaptureToDeliveryMs,
-                                         double averageAgeTicks, long maxAgeTicks, long supersededRequests, long staleRetries) {}
+                                         double averageAgeTicks, long maxAgeTicks, long supersededRequests, long staleRetries,
+                                         long obsoleteRetriesAvoided) {}
 
     ReceptionFreshnessDiagnostics receptionFreshnessDiagnostics() {
         checkRunning();
         long count = receptionDeliveredQueries;
-        return new ReceptionFreshnessDiagnostics(count, count == 0L ? 0.0 : receptionCaptureToDeliveryNanos * 1.0e-6 / count, receptionMaxCaptureToDeliveryNanos * 1.0e-6, count == 0L ? 0.0 : (double) receptionTotalResultAgeTicks / count, receptionMaxResultAgeTicks, receptionSupersededRequests, receptionStaleRetries);
+        return new ReceptionFreshnessDiagnostics(count,
+                count == 0L ? 0.0 : receptionCaptureToDeliveryNanos * 1.0e-6 / count,
+                receptionMaxCaptureToDeliveryNanos * 1.0e-6,
+                count == 0L ? 0.0 : (double) receptionTotalResultAgeTicks / count,
+                receptionMaxResultAgeTicks, receptionSupersededRequests, receptionStaleRetries, receptionObsoleteRetriesAvoided);
     }
 
     record ReceptionSchedulerDiagnostics(int headBlockedTicks, int readyBehindHeadTicks, int peakReadyBehindHead, int overBudgetTicks, double worstTickPrepareMs, double worstTickSnapshotMs, double worstTickValidationMs, double worstTickDeliveryMs, double worstTickSyncMs, double worstTickOtherMs, double maxSingleValidationMs, double maxSingleDeliveryMs, double maxSingleSyncMs) {}
