@@ -18,7 +18,8 @@ class WavePathSolverTest {
     @Test
     void directOnlyDoesNotEvaluateAlternativePaths() {
         AtomicInteger calls = new AtomicInteger();
-        var result = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 1, List.of(floor(1.0)), (a, b) -> { calls.incrementAndGet(); return 1.0; });
+        var result = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 1,
+                List.of(floor(1.0)), (a, b) -> { calls.incrementAndGet(); return 1.0; });
         assertEquals(1, calls.get());
         assertEquals(1, result.paths());
         assertEquals(1.0, result.amplitude(), 1e-12);
@@ -26,38 +27,60 @@ class WavePathSolverTest {
 
     @Test
     void oneReflectionCombinesCoherently() {
-        var result = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2, List.of(floor(1.0)), (a, b) -> 1.0);
+        var result = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2,
+                List.of(floor(1.0)), (a, b) -> 1.0);
         assertEquals(2, result.paths());
         double bounceDistance = Math.sqrt(72.0);
         double reflectedAmplitude = 6.0 / bounceDistance;
         double difference = 2.0 * Math.PI * 100.0 * (bounceDistance - 6.0) / 300.0;
-        assertEquals(Math.sqrt(1.0 + reflectedAmplitude * reflectedAmplitude + 2.0 * reflectedAmplitude * Math.cos(difference)), result.amplitude(), 1e-12);
+        assertEquals(Math.sqrt(1.0 + reflectedAmplitude * reflectedAmplitude
+                + 2.0 * reflectedAmplitude * Math.cos(difference)), result.amplitude(), 1e-12);
     }
 
     @Test
     void negativeReflectionCoefficientReversesPhase() {
-        var positive = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2, List.of(floor(1.0)), (a, b) -> 1.0);
-        var negative = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2, List.of(floor(-1.0)), (a, b) -> 1.0);
+        var positive = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2,
+                List.of(floor(1.0)), (a, b) -> 1.0);
+        var negative = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2,
+                List.of(floor(-1.0)), (a, b) -> 1.0);
         assertTrue(Math.abs(positive.power() - negative.power()) > 0.1);
     }
 
     @Test
     void patchClippingRejectsReflectionOutsideSurface() {
         var small = new WavePathSolver.Surface(p(0, 0, 0), p(0, 1, 0), p(1, 0, 0), p(0, 0, 1), 0.5, 0.5, 1.0);
-        var result = WavePathSolver.evaluate(p(-3, 3, 4), p(3, 3, 4), 100.0, 300.0, 6.0, 0.0, 2, List.of(small), (a, b) -> 1.0);
+        var result = WavePathSolver.evaluate(p(-3, 3, 4), p(3, 3, 4), 100.0, 300.0, 6.0, 0.0, 2,
+                List.of(small), (a, b) -> 1.0);
         assertEquals(1, result.paths());
     }
 
     @Test
     void neverExceedsConfiguredPathCap() {
         var surfaces = List.of(floor(1.0), floor(0.9), floor(0.8));
-        var result = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2, surfaces, (a, b) -> 1.0);
+        var result = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2,
+                surfaces, (a, b) -> 1.0);
         assertEquals(2, result.paths());
     }
 
     @Test
     void missingMaterialDataDoesNotInventAReflectedPath() {
-        var result = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2, List.of(floor(1.0)), (a, b) -> a.y() != b.y() ? Double.NaN : 1.0);
+        var result = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2,
+                List.of(floor(1.0)), (a, b) -> a.y() != b.y() ? Double.NaN : 1.0);
         assertEquals(1, result.paths());
     }
+    @Test
+    void sampledTelemetryDoesNotChangeWaveResult() {
+        var before = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2,
+                List.of(floor(1.0)), (a, b) -> 1.0);
+        WavePathSolver.beginProfiling();
+        var after = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2,
+                List.of(floor(1.0)), (a, b) -> 1.0);
+        String summary = WavePathSolver.endProfiling();
+        assertEquals(before.amplitude(), after.amplitude(), 1.0e-12);
+        assertEquals(before.phaseRadians(), after.phaseRadians(), 1.0e-12);
+        assertEquals(before.paths(), after.paths());
+        assertTrue(summary.contains("calls=1"));
+        assertTrue(summary.contains("reflectedPaths=1"));
+    }
+
 }
