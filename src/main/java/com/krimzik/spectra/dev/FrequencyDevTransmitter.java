@@ -67,7 +67,11 @@ public final class FrequencyDevTransmitter {
         return emitter instanceof ProbeEmitter;
     }
 
-    static boolean isDevTransmitter(BlockEntity candidate) {
+    static FrequencySignal signalAt(ServerLevel level, BlockPos pos) {
+        return level.getBlockEntity(pos) instanceof TestBlockEntity owner ? owner.emitter.signal() : null;
+    }
+
+    public static boolean isDevTransmitter(BlockEntity candidate) {
         return candidate instanceof TestBlockEntity;
     }
 

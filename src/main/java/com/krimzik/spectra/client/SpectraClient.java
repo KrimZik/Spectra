@@ -14,6 +14,7 @@ public final class SpectraClient {
     public SpectraClient(ModContainer container) {
         container.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
         FrequencySignalVisualization.setClientReceiver(SpectraSignalClient::receive);
+        FrequencySignalVisualization.setRangeReceiver(SpectraSignalClient::receiveRange);
         NeoForge.EVENT_BUS.addListener(SpectraSignalClient::registerCommands);
         NeoForge.EVENT_BUS.addListener(SpectraSignalClient::onTick);
         NeoForge.EVENT_BUS.addListener(SpectraSignalClient::render);
