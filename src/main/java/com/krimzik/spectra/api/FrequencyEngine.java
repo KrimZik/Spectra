@@ -122,6 +122,13 @@ public final class FrequencyEngine {
     private FrequencyReceptionFrameQueue receptionFrameQueue;
     private long receptionWorldEpoch;
     private int receptionWaitingRequests;
+    private long receptionSupersededRequests;
+    private long receptionStaleRetries;
+    private long receptionDeliveredQueries;
+    private long receptionCaptureToDeliveryNanos;
+    private long receptionMaxCaptureToDeliveryNanos;
+    private long receptionTotalResultAgeTicks;
+    private long receptionMaxResultAgeTicks;
     private int submittedReceptionBatches;
     private int peakInFlightReceptionBatches;
     private int adaptiveSyncRequests;
@@ -199,7 +206,7 @@ public final class FrequencyEngine {
     private record ParallelCandidate(FrequencyEmitter emitter, FrequencySignal signal, Vec3 position, double distanceSquared) implements FrequencyReceptionBatch.Candidate {}
     private record ReceptionRequest(FrequencyReceiver receiver, ReceiverRegistration registration, double range, FrequencyReceptionConsumer consumer, FrequencyReceptionBatchConsumer batchConsumer, int retries) {}
     private record DirectBatchCandidate(FrequencyEmitter emitter, FrequencySignal signal, double distanceSquared) implements FrequencyReceptionBatch.Candidate {}
-    private record PreparedReception(ReceptionRequest request, Vec3 position, double frequency, double tolerance, double bandwidth, double skirt, boolean reflection, List<ParallelCandidate> candidates, List<? extends SubLevelAccess> ships, long emitterSetRevision, long capturedTick) {}
+    private record PreparedReception(ReceptionRequest request, Vec3 position, double frequency, double tolerance, double bandwidth, double skirt, boolean reflection, List<ParallelCandidate> candidates, List<? extends SubLevelAccess> ships, long emitterSetRevision, long capturedTick, long capturedNanos) {}
     private record FixedFrameEmitter(FrequencyEmitter emitter, FrequencySignal signal, Vec3 position) {}
 
     private static final class DenseCandidateList extends AbstractList<ParallelCandidate> implements RandomAccess {
@@ -1869,26 +1876,7 @@ public final class FrequencyEngine {
             return;
         }
 
-        if (pendingReceptionBatchCount() >= MAX_QUEUED_RECEPTION) {
-            throw new IllegalStateException("Spectra reception queue capacity exceeded");
-        }
-
-        ReceptionRequest request = new ReceptionRequest(receiver, registration, rangeMeters, consumer, null, 0);
-
-        if (registration.activeReceptionRequest == null) {
-            registration.activeReceptionRequest = request;
-            receptionQueue.addLast(request);
-        } else {
-            if (registration.waitingReceptionRequests == null) {
-                registration.waitingReceptionRequests = new ArrayDeque<>();
-            }
-
-            registration.waitingReceptionRequests.addLast(request);
-            registration.repeatedReception = true;
-            receptionWaitingRequests++;
-        }
-
-        lastReceptionDecision = "queued_request";
+        queueReceptionRequest(new ReceptionRequest(receiver, registration, rangeMeters, consumer, null, 0));
     }
 
     public void receiveInRange(FrequencyReceiver receiver, double rangeMeters, FrequencyReceptionBatchConsumer consumer) {
@@ -1913,20 +1901,39 @@ public final class FrequencyEngine {
             throw new IllegalStateException("Batch receiver must be registered");
         }
 
+        queueReceptionRequest(new ReceptionRequest(receiver, registration, rangeMeters, null, consumer, 0));
+    }
+
+    private void queueReceptionRequest(ReceptionRequest request) {
+        ReceiverRegistration registration = request.registration();
+        ArrayDeque<ReceptionRequest> waiting = registration.waitingReceptionRequests;
+
+        if (registration.activeReceptionRequest != null && waiting != null && !waiting.isEmpty()) {
+            ReceptionRequest previous = waiting.peekLast();
+            if (Double.compare(previous.range(), request.range()) == 0
+                    && previous.consumer() == request.consumer()
+                    && previous.batchConsumer() == request.batchConsumer()) {
+                waiting.removeLast();
+                waiting.addLast(request);
+                receptionSupersededRequests++;
+                lastReceptionDecision = "coalesced_request";
+                return;
+            }
+        }
+
         if (pendingReceptionBatchCount() >= MAX_QUEUED_RECEPTION) {
             throw new IllegalStateException("Spectra reception queue capacity exceeded");
         }
 
-        ReceptionRequest request = new ReceptionRequest(receiver, registration, rangeMeters, null, consumer, 0);
         if (registration.activeReceptionRequest == null) {
             registration.activeReceptionRequest = request;
             receptionQueue.addLast(request);
         } else {
-            if (registration.waitingReceptionRequests == null) {
-                registration.waitingReceptionRequests = new ArrayDeque<>();
+            if (waiting == null) {
+                waiting = new ArrayDeque<>();
+                registration.waitingReceptionRequests = waiting;
             }
-
-            registration.waitingReceptionRequests.addLast(request);
+            waiting.addLast(request);
             registration.repeatedReception = true;
             receptionWaitingRequests++;
         }
@@ -2346,7 +2353,7 @@ public final class FrequencyEngine {
                 receptionSharedFramePaths += shared.size();
             }
 
-            return new PreparedReception(request, position, frequency, tolerance, bandwidth, skirt, reflection, shared != null ? shared : List.copyOf(candidates), List.copyOf(ships), emitterSetRevision, level.getGameTime());
+            return new PreparedReception(request, position, frequency, tolerance, bandwidth, skirt, reflection, shared != null ? shared : List.copyOf(candidates), List.copyOf(ships), emitterSetRevision, level.getGameTime(), started);
         } finally {
             receptionPrepareNanos += System.nanoTime() - started;
         }
@@ -2880,6 +2887,16 @@ public final class FrequencyEngine {
         }
     }
 
+    private void recordReceptionDelivery(PreparedReception prepared) {
+        long elapsed = Math.max(0L, System.nanoTime() - prepared.capturedNanos());
+        long ageTicks = Math.max(0L, level.getGameTime() - prepared.capturedTick());
+        receptionDeliveredQueries++;
+        receptionCaptureToDeliveryNanos += elapsed;
+        receptionMaxCaptureToDeliveryNanos = Math.max(receptionMaxCaptureToDeliveryNanos, elapsed);
+        receptionTotalResultAgeTicks += ageTicks;
+        receptionMaxResultAgeTicks = Math.max(receptionMaxResultAgeTicks, ageTicks);
+    }
+
     private void completeReceptionRequest(ReceptionRequest request) {
         ReceiverRegistration registration = request.registration();
         if (registration.activeReceptionRequest != request) {
@@ -3050,6 +3067,7 @@ public final class FrequencyEngine {
 
                 if (batch.nextDeliverySlot < 0 && batch.worldEpoch != receptionWorldEpoch) {
                     batch.nextReceiver++;
+                    receptionStaleRetries++;
                     retryReception(request);
                     continue;
                 }
@@ -3076,6 +3094,7 @@ public final class FrequencyEngine {
 
                     if (!current || batch.invalidReceivers.get(index) != 0) {
                         batch.nextReceiver++;
+                        receptionStaleRetries++;
                         retryReception(request);
                         continue;
                     }
@@ -3104,6 +3123,7 @@ public final class FrequencyEngine {
 
                         batch.nextDeliverySlot = -1;
                         batch.nextReceiver++;
+                        recordReceptionDelivery(prepared);
                         completeReceptionRequest(request);
                     }
 
@@ -3141,6 +3161,7 @@ public final class FrequencyEngine {
 
                 batch.nextDeliverySlot = -1;
                 batch.nextReceiver++;
+                recordReceptionDelivery(prepared);
                 completeReceptionRequest(request);
             }
 
@@ -3250,6 +3271,15 @@ public final class FrequencyEngine {
         return new ReceptionTimings(receptionPrepareNanos * 1.0e-6, receptionSnapshotNanos * 1.0e-6, receptionValidationNanos * 1.0e-6, receptionDeliveryNanos * 1.0e-6, receptionSyncNanos * 1.0e-6, receptionWorkerNanos * 1.0e-6, p95 * 1.0e-6, receptionMaxTickNanos * 1.0e-6, size, adaptiveSyncRequests, receptionMaterialValidationNanos * 1.0e-6, receptionEmitterValidationNanos * 1.0e-6, receptionSnapshotPathsNanos * 1.0e-6, receptionSnapshotWorldNanos * 1.0e-6);
     }
 
+    record ReceptionFreshnessDiagnostics(long deliveredQueries, double averageCaptureToDeliveryMs, double maxCaptureToDeliveryMs,
+                                         double averageAgeTicks, long maxAgeTicks, long supersededRequests, long staleRetries) {}
+
+    ReceptionFreshnessDiagnostics receptionFreshnessDiagnostics() {
+        checkRunning();
+        long count = receptionDeliveredQueries;
+        return new ReceptionFreshnessDiagnostics(count, count == 0L ? 0.0 : receptionCaptureToDeliveryNanos * 1.0e-6 / count, receptionMaxCaptureToDeliveryNanos * 1.0e-6, count == 0L ? 0.0 : (double) receptionTotalResultAgeTicks / count, receptionMaxResultAgeTicks, receptionSupersededRequests, receptionStaleRetries);
+    }
+
     record ReceptionSchedulerDiagnostics(int headBlockedTicks, int readyBehindHeadTicks, int peakReadyBehindHead, int overBudgetTicks, double worstTickPrepareMs, double worstTickSnapshotMs, double worstTickValidationMs, double worstTickDeliveryMs, double worstTickSyncMs, double worstTickOtherMs, double maxSingleValidationMs, double maxSingleDeliveryMs, double maxSingleSyncMs) {}
     ReceptionSchedulerDiagnostics receptionSchedulerDiagnostics() {
         checkRunning();
@@ -3275,6 +3305,16 @@ public final class FrequencyEngine {
         }
 
         receptionCpuBean = bean;
+    }
+
+    void enableReceptionWorkerDiagnostics() {
+        checkRunning();
+        receptionFrames().enableWorkerDiagnostics();
+    }
+
+    String receptionWorkerDiagnostics() {
+        checkRunning();
+        return receptionFrameQueue == null ? "disabled" : receptionFrameQueue.workerDiagnostics();
     }
 
     double receptionWorkerCpuMs() {

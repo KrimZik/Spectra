@@ -155,4 +155,53 @@ class FrequencyReceptionFrameQueueTest {
             executor.shutdownNow();
         }
     }
+    @Test
+    void workerDiagnosticsMeasureRunnableDepthAndWorkerTime() throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch started = new CountDownLatch(2);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch finished = new CountDownLatch(4);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        FrequencyReceptionFrameQueue queue = new FrequencyReceptionFrameQueue(task -> {executor.execute(task);return true;}, failure::set, finished::countDown, 2, 8);
+
+        try {
+            queue.enableWorkerDiagnostics();
+            for (int i = 0; i < 4; i++) {
+                Object key = new Object();
+                assertTrue(queue.offer(new FrequencyReceptionFrameQueue.Frame() {
+                    public Object receiverKey() { return key; }
+                    public boolean latestOnly() { return false; }
+                    public long capturedTick() { return 0L; }
+                    public double[] compute(BooleanSupplier obsolete) {
+                        started.countDown();
+                        try {
+                            if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Timed out");
+                        } catch (InterruptedException exception) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(exception);
+                        }
+                        return new double[]{1.0};
+                    }
+                    public int deliver(double[] values, int offset, long deadlineNanos) { return values.length; }
+                }));
+            }
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            String busy = queue.workerDiagnostics();
+            assertTrue(busy.contains("peakRunnableDepth="));
+            assertTrue(busy.contains("currentRunnableDepth=2"), busy);
+            release.countDown();
+            assertTrue(finished.await(5, TimeUnit.SECONDS));
+            queue.process(System.nanoTime() + TimeUnit.SECONDS.toNanos(2));
+            String summary = queue.workerDiagnostics();
+            assertTrue(summary.contains("measuredWorkerThreads=2"), summary);
+            assertTrue(summary.contains("currentRunnableDepth=0"), summary);
+            assertEquals(0, queue.pendingCount());
+            assertNull(failure.get());
+        } finally {
+            release.countDown();
+            queue.shutdown();
+            executor.shutdownNow();
+        }
+    }
+
 }

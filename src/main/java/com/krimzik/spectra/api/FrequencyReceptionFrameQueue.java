@@ -88,6 +88,54 @@ final class FrequencyReceptionFrameQueue {
     private int runningComputations;
     private int outstanding;
     private boolean preferLatest;
+    private boolean profiling;
+    private long measuredAtNanos;
+    private long idleWithWorkSlotNanos;
+    private int idleWithWorkSlots;
+    private int peakRunnableDepth;
+    private final IdentityHashMap<Thread, Long> workerComputationNanos = new IdentityHashMap<>();
+
+    void enableWorkerDiagnostics() {
+        checkThread();
+        synchronized (pendingLock) {
+            profiling = true;
+            measuredAtNanos = System.nanoTime();
+            idleWithWorkSlots = Math.min(pendingOneShot.size() + pendingLatest.size(), Math.max(0, workers - runningComputations));
+            peakRunnableDepth = pendingOneShot.size() + pendingLatest.size();
+            idleWithWorkSlotNanos = 0L;
+            workerComputationNanos.clear();
+        }
+    }
+
+    String workerDiagnostics() {
+        checkThread();
+        synchronized (pendingLock) {
+            updateWorkerDiagnostics();
+            long min = Long.MAX_VALUE;
+            long max = 0L;
+            long total = 0L;
+            for (long nanos : workerComputationNanos.values()) {
+                min = Math.min(min, nanos);
+                max = Math.max(max, nanos);
+                total += nanos;
+            }
+            return String.format(java.util.Locale.ROOT,
+                    "peakRunnableDepth=%d idleWithWorkSlotMs=%.3f measuredWorkerThreads=%d minWorkerComputeMs=%.3f maxWorkerComputeMs=%.3f totalWorkerComputeMs=%.3f currentRunnableDepth=%d currentComputing=%d",
+                    peakRunnableDepth, idleWithWorkSlotNanos * 1.0e-6, workerComputationNanos.size(),
+                    (min == Long.MAX_VALUE ? 0L : min) * 1.0e-6, max * 1.0e-6,
+                    total * 1.0e-6, pendingOneShot.size() + pendingLatest.size(), runningComputations);
+        }
+    }
+
+    private void updateWorkerDiagnostics() {
+        if (!profiling) return;
+        long now = System.nanoTime();
+        idleWithWorkSlotNanos += (now - measuredAtNanos) * idleWithWorkSlots;
+        measuredAtNanos = now;
+        int depth = pendingOneShot.size() + pendingLatest.size();
+        peakRunnableDepth = Math.max(peakRunnableDepth, depth);
+        idleWithWorkSlots = Math.min(depth, Math.max(0, workers - runningComputations));
+    }
     private volatile boolean stopped;
 
     FrequencyReceptionFrameQueue(Predicate<Runnable> submitter, Consumer<Throwable> failureHandler, Runnable completionSignal, int workers, int capacity) {
@@ -147,6 +195,7 @@ final class FrequencyReceptionFrameQueue {
             if (!replacement) {
                 outstanding++;
             }
+            updateWorkerDiagnostics();
         }
 
         startWorkers();
@@ -203,6 +252,7 @@ final class FrequencyReceptionFrameQueue {
             }
 
             outstanding += frames.length;
+            updateWorkerDiagnostics();
         }
 
         startWorkers();
@@ -234,6 +284,7 @@ final class FrequencyReceptionFrameQueue {
                     outstanding--;
                 }
             }
+            updateWorkerDiagnostics();
         }
 
         for (var iterator = ready.iterator(); iterator.hasNext();) {
@@ -336,6 +387,7 @@ final class FrequencyReceptionFrameQueue {
             pendingOneShot.clear();
             pendingLatest.clear();
             outstanding = 0;
+            updateWorkerDiagnostics();
         }
 
         ready.clear();
@@ -389,8 +441,10 @@ final class FrequencyReceptionFrameQueue {
 
                 preferLatest = !latest;
                 runningComputations++;
+                updateWorkerDiagnostics();
             }
 
+            long computationStarted = profiling ? System.nanoTime() : 0L;
             double[] values = null;
             Throwable failure = null;
 
@@ -410,6 +464,10 @@ final class FrequencyReceptionFrameQueue {
                     }
 
                     runningComputations--;
+                    if (profiling) {
+                        workerComputationNanos.merge(Thread.currentThread(), System.nanoTime() - computationStarted, Long::sum);
+                    }
+                    updateWorkerDiagnostics();
                 }
 
                 if (published) {
@@ -453,6 +511,7 @@ final class FrequencyReceptionFrameQueue {
                     }
                 } else {
                     pendingOneShot.addLast(next);
+                    updateWorkerDiagnostics();
                 }
             }
         }

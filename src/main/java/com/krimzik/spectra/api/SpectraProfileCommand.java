@@ -499,6 +499,7 @@ public final class SpectraProfileCommand {
         ServerLevel level = source.getLevel();
         FrequencyEngine engine = new FrequencyEngine(level);
         engine.enableReceptionCpuProfiling();
+        engine.enableReceptionWorkerDiagnostics();
 
         if (sampled) {
             engine.enableReceptionPathSampling();
@@ -663,12 +664,16 @@ public final class SpectraProfileCommand {
             LOGGER.info("[SPECTRA-PROFILE] SNAPSHOT_PATH_SAMPLES {}", profile.engine.receptionPathSamplesSummary());
             LOGGER.info("[SPECTRA-PROFILE] WORKER_SAMPLES {}", profile.engine.receptionWorkerSamplesSummary());
             LOGGER.info("[SPECTRA-PROFILE] WORKER_PIPELINE {}", profile.engine.receptionWorkerPipelineSummary());
+            LOGGER.info("[SPECTRA-PROFILE] WORKER_QUEUE_DIAGNOSTICS {}", profile.engine.receptionWorkerDiagnostics());
             if (profile.stageProfiling) {
                 LOGGER.info("[SPECTRA-PROFILE] WORKER_PATH_STAGES {}", FrequencySableReceptionSnapshot.endStageProfiling());
             }
 
             var scheduler = profile.engine.receptionSchedulerDiagnostics();
             LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] RECEPTION_SCHEDULER headBlockedTicks=%d readyBehindHeadTicks=%d peakReadyBehindHead=%d overBudgetTicks=%d worstTickPrepareMs=%.3f worstTickSnapshotMs=%.3f worstTickValidationMs=%.3f worstTickDeliveryMs=%.3f worstTickSyncMs=%.3f worstTickOtherMs=%.3f maxSingleValidationMs=%.3f maxSingleDeliveryMs=%.3f maxSingleSyncMs=%.3f", scheduler.headBlockedTicks(), scheduler.readyBehindHeadTicks(), scheduler.peakReadyBehindHead(), scheduler.overBudgetTicks(), scheduler.worstTickPrepareMs(), scheduler.worstTickSnapshotMs(), scheduler.worstTickValidationMs(), scheduler.worstTickDeliveryMs(), scheduler.worstTickSyncMs(), scheduler.worstTickOtherMs(), scheduler.maxSingleValidationMs(), scheduler.maxSingleDeliveryMs(), scheduler.maxSingleSyncMs()));
+
+            var freshness = profile.engine.receptionFreshnessDiagnostics();
+            LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] RECEPTION_FRESHNESS deliveredQueries=%d avgCaptureToDeliveryMs=%.3f maxCaptureToDeliveryMs=%.3f avgAgeTicks=%.3f maxAgeTicks=%d supersededRequests=%d staleRetries=%d", freshness.deliveredQueries(), freshness.averageCaptureToDeliveryMs(), freshness.maxCaptureToDeliveryMs(), freshness.averageAgeTicks(), freshness.maxAgeTicks(), freshness.supersededRequests(), freshness.staleRetries()));
 
             if (timedOut || profile.callbacks != expectedCallbacks[0] || profile.offThread) {
                 LOGGER.warn("[SPECTRA-PROFILE] Threaded reception did not match the expected callback count or thread requirements");

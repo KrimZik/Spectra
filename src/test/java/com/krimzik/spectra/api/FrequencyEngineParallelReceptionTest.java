@@ -91,6 +91,55 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
     }
 
     @Test
+    void repeatedWaitingSampleCoalescesWithoutDroppingActiveWork() throws Exception {
+        requireWorkers();
+        registerEmitters(1024);
+
+        TestReceiver receiver = new TestReceiver(440.0, 0.0);
+        engine.registerReceiver(receiver);
+        AtomicInteger callbacks = new AtomicInteger();
+        com.krimzik.spectra.api.consumers.FrequencyReceptionConsumer callback = (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet();
+
+        engine.receiveInRange(receiver, 1.0, callback);
+        engine.receiveInRange(receiver, 1.0, callback);
+        engine.receiveInRange(receiver, 1.0, callback);
+
+        assertEquals(2, engine.pendingReceptionBatchCount());
+        assertEquals(1, engine.receptionFreshnessDiagnostics().supersededRequests());
+
+        drain();
+
+        assertEquals(2048, callbacks.get());
+        assertEquals(2, engine.receptionFreshnessDiagnostics().deliveredQueries());
+        assertTrue(engine.receptionFreshnessDiagnostics().maxCaptureToDeliveryMs() >= 0.0);
+    }
+
+    @Test
+    void separateWaitingCallbacksArePreserved() throws Exception {
+        requireWorkers();
+        registerEmitters(1024);
+
+        TestReceiver receiver = new TestReceiver(440.0, 0.0);
+        engine.registerReceiver(receiver);
+        AtomicInteger first = new AtomicInteger();
+        AtomicInteger second = new AtomicInteger();
+        com.krimzik.spectra.api.consumers.FrequencyReceptionConsumer firstCallback = (emitter, signal, distance, amplitude, travelTime) -> first.incrementAndGet();
+        com.krimzik.spectra.api.consumers.FrequencyReceptionConsumer secondCallback = (emitter, signal, distance, amplitude, travelTime) -> second.incrementAndGet();
+
+        engine.receiveInRange(receiver, 1.0, firstCallback);
+        engine.receiveInRange(receiver, 1.0, secondCallback);
+        engine.receiveInRange(receiver, 1.0, firstCallback);
+
+        assertEquals(3, engine.pendingReceptionBatchCount());
+        assertEquals(0, engine.receptionFreshnessDiagnostics().supersededRequests());
+
+        drain();
+
+        assertEquals(2048, first.get());
+        assertEquals(1024, second.get());
+    }
+
+    @Test
     void unregisteredReceiverUsesSynchronousReceptionAutomatically() {
         registerEmitters(3);
 
