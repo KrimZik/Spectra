@@ -83,4 +83,35 @@ class WavePathSolverTest {
         assertTrue(summary.contains("reflectedPaths=1"));
     }
 
+    @Test
+    void invalidBestReflectionFallsBackToNextSurface() {
+        var rejected = new WavePathSolver.Surface(p(0, 0, 0), p(0, 1, 0), p(1, 0, 0), p(0, 0, 1), 20, 20, 1.0);
+        var valid = new WavePathSolver.Surface(p(0, -1, 0), p(0, 1, 0), p(1, 0, 0), p(0, 0, 1), 20, 20, 0.8);
+        var extra = new WavePathSolver.Surface(p(0, -2, 0), p(0, 1, 0), p(1, 0, 0), p(0, 0, 1), 20, 20, 0.6);
+        WavePathSolver.PathTransmission filter = (a, b) -> a.y() == 0.0 || b.y() == 0.0 ? Double.NaN : 1.0;
+        var withRejected = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2,
+                List.of(extra, rejected, valid), filter);
+        var withoutRejected = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2,
+                List.of(extra, valid), filter);
+        assertEquals(2, withRejected.paths());
+        assertEquals(withoutRejected.amplitude(), withRejected.amplitude(), 1e-12);
+        assertEquals(withoutRejected.phaseRadians(), withRejected.phaseRadians(), 1e-12);
+    }
+
+    @Test
+    void selectBestReflectionsWithoutEvaluatingAllMaterialPaths() {
+        var surfaces = List.of(
+                new WavePathSolver.Surface(p(0, -2, 0), p(0, 1, 0), p(1, 0, 0), p(0, 0, 1), 20, 20, 0.3),
+                new WavePathSolver.Surface(p(0, 0, 0), p(0, 1, 0), p(1, 0, 0), p(0, 0, 1), 20, 20, 1.0),
+                new WavePathSolver.Surface(p(0, -1, 0), p(0, 1, 0), p(1, 0, 0), p(0, 0, 1), 20, 20, 0.7));
+        AtomicInteger calls = new AtomicInteger();
+        var result = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2,
+                surfaces, (a, b) -> { calls.incrementAndGet(); return 1.0; });
+        assertEquals(2, result.paths());
+        assertEquals(3, calls.get());
+        var expected = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 2,
+                List.of(surfaces.get(1)), (a, b) -> 1.0);
+        assertEquals(expected.amplitude(), result.amplitude(), 1e-12);
+    }
+
 }
