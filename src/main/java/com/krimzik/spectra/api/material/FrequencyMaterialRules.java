@@ -80,6 +80,28 @@ public final class FrequencyMaterialRules {
     private static volatile MaterialProfiles frequencyProfiles = MaterialProfiles.EMPTY;
     private static final ThreadLocal<FrequencyLossLookup> FREQUENCY_LOSS = ThreadLocal.withInitial(FrequencyLossLookup::new);
     private static final ThreadLocal<FrequencyLossLookup> ACTIVE_FREQUENCY = new ThreadLocal<>();
+    private static final ThreadLocal<FrequencyProfileSnapshot> CAPTURED_PROFILES = new ThreadLocal<>();
+
+    public static final class FrequencyProfileSnapshot {
+        private final MaterialProfiles profiles;
+
+        private FrequencyProfileSnapshot(MaterialProfiles profiles) {
+            this.profiles = profiles;
+        }
+    }
+
+    public static FrequencyProfileSnapshot captureFrequencyProfiles() {
+        return new FrequencyProfileSnapshot(frequencyProfiles);
+    }
+
+    public static void useCapturedFrequencyProfiles(FrequencyProfileSnapshot snapshot) {
+        CAPTURED_PROFILES.set(Objects.requireNonNull(snapshot));
+    }
+
+    public static void clearCapturedFrequencyProfiles() {
+        CAPTURED_PROFILES.remove();
+        ACTIVE_FREQUENCY.remove();
+    }
 
     public static long revision() {
         return materialRevision;
@@ -140,7 +162,8 @@ public final class FrequencyMaterialRules {
     }
 
     public static boolean hasFrequencyProfiles() {
-        return frequencyProfiles != MaterialProfiles.EMPTY;
+        FrequencyProfileSnapshot captured = CAPTURED_PROFILES.get();
+        return (captured == null ? frequencyProfiles : captured.profiles) != MaterialProfiles.EMPTY;
     }
 
     static int materialProfileIndex(ResourceLocation material) {
@@ -264,7 +287,8 @@ public final class FrequencyMaterialRules {
     }
 
     static FrequencyLossLookup frequencyLossLookup(double frequencyHz) {
-        MaterialProfiles profiles = frequencyProfiles;
+        FrequencyProfileSnapshot captured = CAPTURED_PROFILES.get();
+        MaterialProfiles profiles = captured == null ? frequencyProfiles : captured.profiles;
         if (profiles == MaterialProfiles.EMPTY) return null;
         if (!Double.isFinite(frequencyHz) || frequencyHz <= 0.0) {
             throw new IllegalArgumentException("Invalid frequency");

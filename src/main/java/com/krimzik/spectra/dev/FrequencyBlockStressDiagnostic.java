@@ -66,7 +66,8 @@ public final class FrequencyBlockStressDiagnostic {
         event.getDispatcher().register(Commands.literal("freqstress")
                 .requires(source -> source.hasPermission(2))
                 .then(Commands.literal("start").then(Commands.argument("pos", BlockPosArgument.blockPos()).executes(ctx -> start(ctx.getSource().getPlayerOrException(), BlockPosArgument.getLoadedBlockPos(ctx, "pos")))))
-                .then(Commands.literal("threaded").then(Commands.argument("pos", BlockPosArgument.blockPos()).executes(ctx -> startThreaded(ctx.getSource().getPlayerOrException(), BlockPosArgument.getLoadedBlockPos(ctx, "pos")))))
+                .then(Commands.literal("threaded").then(Commands.argument("pos", BlockPosArgument.blockPos()).executes(ctx -> startThreaded(ctx.getSource().getPlayerOrException(), BlockPosArgument.getLoadedBlockPos(ctx, "pos"), false))))
+                .then(Commands.literal("fairness").then(Commands.argument("pos", BlockPosArgument.blockPos()).executes(ctx -> startThreaded(ctx.getSource().getPlayerOrException(), BlockPosArgument.getLoadedBlockPos(ctx, "pos"), true))))
                 .then(Commands.literal("status").executes(ctx -> status(ctx.getSource().getPlayerOrException())))
                 .then(Commands.literal("stop").executes(ctx -> stop(ctx.getSource().getPlayerOrException()))));
     }
@@ -82,14 +83,14 @@ public final class FrequencyBlockStressDiagnostic {
         return 1;
     }
 
-    private static int startThreaded(ServerPlayer player, BlockPos pos) {
+    private static int startThreaded(ServerPlayer player, BlockPos pos, boolean fairness) {
         if (active != null) {
             player.sendSystemMessage(Component.literal("[FreqStress] A run already exists; use /freqstress status or stop."));
             return 0;
         }
         ServerLevel level = player.serverLevel();
-        active = new Session(level, pos.immutable(), player.getUUID(), true);
-        player.sendSystemMessage(Component.literal("[FreqStress] Threaded mode: 1200 TX/RX, 32 continuous receivers, 600 measured ticks. /freqstress status"));
+        active = new Session(level, pos.immutable(), player.getUUID(), true, fairness);
+        player.sendSystemMessage(Component.literal(fairness ? "[FreqStress] Fairness mode: 1200 TX/RX, 32 equivalent receivers, rotating submission order, 600 measured ticks. /freqstress status" : "[FreqStress] Threaded mode: 1200 TX/RX, 32 continuous receivers, 600 measured ticks. /freqstress status"));
         return 1;
     }
 
@@ -176,8 +177,9 @@ public final class FrequencyBlockStressDiagnostic {
         final Pair pair;
         double frequency;
         final boolean threaded;
+        Vec3 fixedPosition;
         Rx(Pair pair, double frequency, boolean threaded) { this.pair = pair; this.frequency = frequency; this.threaded = threaded; }
-        @Override public Vec3 position() { return pair.current; }
+        @Override public Vec3 position() { return fixedPosition == null ? pair.current : fixedPosition; }
         @Override public double tunedFrequencyHz() { return frequency; }
         @Override public double toleranceHz() { return threaded ? 6_000.0 : 0.0; }
         @Override public double bandwidthHz() { return threaded ? 12_000.0 : 0.0; }
@@ -208,11 +210,18 @@ public final class FrequencyBlockStressDiagnostic {
         final UUID requester;
         final FrequencyEngine engine;
         final boolean threaded;
+        final boolean fairness;
         final int targetCount;
         final FrequencyEngineDiagnostics.ReceptionState initialReception;
         final Probe[] probes = new Probe[THREADED_PROBES];
+        FrequencyEngineDiagnostics.ProbeTracking probeTracking;
         long threadedSubmitted;
         long threadedCallbacks;
+        final int[] threadedProbeCallbacks = new int[THREADED_PROBES];
+        final long[] threadedProbeLastTick = new long[THREADED_PROBES];
+        final long[] threadedProbeMaxGap = new long[THREADED_PROBES];
+        final long[] threadedProbeGapTotal = new long[THREADED_PROBES];
+        final int[] threadedProbeGapSamples = new int[THREADED_PROBES];
         long threadedResults;
         long threadedEmpty;
         long threadedMaxAgeTicks;
@@ -248,11 +257,12 @@ public final class FrequencyBlockStressDiagnostic {
         long totalRxQueries;
 
         Session(ServerLevel level, BlockPos blockPos, UUID requester) {
-            this(level, blockPos, requester, false);
+            this(level, blockPos, requester, false, false);
         }
 
-        Session(ServerLevel level, BlockPos blockPos, UUID requester, boolean threaded) {
+        Session(ServerLevel level, BlockPos blockPos, UUID requester, boolean threaded, boolean fairness) {
             this.threaded = threaded;
+            this.fairness = fairness;
             this.targetCount = threaded ? THREADED_COUNT : COUNT;
             this.level = level;
             this.blockPos = blockPos;
@@ -283,6 +293,11 @@ public final class FrequencyBlockStressDiagnostic {
                     else runQueries(false);
                     if (++warmupTicks == WARMUP_TICKS) {
                         state = State.MEASURING;
+                        if (fairness) {
+                            FrequencyReceiver[] tracked = new FrequencyReceiver[THREADED_PROBES];
+                            System.arraycopy(rx, 0, tracked, 0, THREADED_PROBES);
+                            probeTracking = FrequencyEngineDiagnostics.startProbeTracking(engine, tracked);
+                        }
                         LOGGER.info("[FreqStress] Warmup complete; measuring 600 ticks.");
                     }
                 }
@@ -315,6 +330,9 @@ public final class FrequencyBlockStressDiagnostic {
                 FrequencySignal signal = threaded ? threadedSignal(i, false) : SIGNALS[i & 127];
                 Tx emitter = new Tx(pair, signal);
                 Rx receiver = new Rx(pair, threaded ? THREADED_FREQUENCY : signal.frequencyHz(), threaded);
+                if (fairness && i < THREADED_PROBES) {
+                    receiver.fixedPosition = new Vec3(blockPos.getX() + 0.5, blockPos.getY() + 0.5, blockPos.getZ() + 0.5);
+                }
                 pairs[i] = pair;
                 tx[i] = emitter;
                 rx[i] = receiver;
@@ -376,7 +394,7 @@ public final class FrequencyBlockStressDiagnostic {
         String statusLine() {
             int pending = state == State.DONE ? 0 : engine.pendingReceiverWorldPositionRefreshCount();
             if (threaded) {
-                return String.format(Locale.ROOT, "[FreqStress] mode=threaded phase=%s TX=%d RX=%d probes=%d pendingIndex=%d measured=%d/%d moved=%d cleanupRemaining=%d", state, registered, registered, THREADED_PROBES, pending, measuredTicks, MEASURE_TICKS, movedPairs, state == State.STOPPING ? closing + 1 : 0);
+                return String.format(Locale.ROOT, "[FreqStress] mode=%s phase=%s TX=%d RX=%d probes=%d pendingIndex=%d measured=%d/%d moved=%d cleanupRemaining=%d", fairness ? "fairness" : "threaded", state, registered, registered, THREADED_PROBES, pending, measuredTicks, MEASURE_TICKS, movedPairs, state == State.STOPPING ? closing + 1 : 0);
             }
             return String.format(Locale.ROOT, "[FreqStress] phase=%s TX=%d RX=%d fixed=%d moving=%d pending=%d measured=%d/%d misses=%d moved=%d cleanupRemaining=%d", state, registered, registered, Math.min(registered, FIXED), Math.max(0, registered - FIXED), pending, measuredTicks, MEASURE_TICKS, misses, movedPairs, state == State.STOPPING ? closing + 1 : 0);
         }
@@ -400,6 +418,16 @@ public final class FrequencyBlockStressDiagnostic {
             @Override public void accept(FrequencyReceptionBatch batch) {
                 if (state != State.MEASURING && state != State.DRAINING) return;
                 threadedCallbacks++;
+                threadedProbeCallbacks[index]++;
+                long now = level.getGameTime();
+                long previous = threadedProbeLastTick[index];
+                if (previous != 0L) {
+                    long gap = Math.max(0L, now - previous);
+                    threadedProbeGapTotal[index] += gap;
+                    threadedProbeMaxGap[index] = Math.max(threadedProbeMaxGap[index], gap);
+                    threadedProbeGapSamples[index]++;
+                }
+                threadedProbeLastTick[index] = now;
                 threadedResults += batch.size();
                 if (batch.size() == 0) threadedEmpty++;
                 long age = Math.max(0L, level.getGameTime() - batch.capturedTick());
@@ -412,7 +440,7 @@ public final class FrequencyBlockStressDiagnostic {
         void runThreaded(boolean measured) {
             long started = System.nanoTime();
             int tick = warmupTicks + measuredTicks;
-            if ((tick % 10) == 0) {
+            if (!fairness && (tick % 10) == 0) {
                 for (int j = 0; j < 4; j++) {
                     int i = (tick * 17 + j * 89) % targetCount;
                     Tx emitter = tx[i];
@@ -426,8 +454,10 @@ public final class FrequencyBlockStressDiagnostic {
                     engine.updateReceiverSubscription(receiver);
                 }
             }
+            int start = fairness ? (tick % THREADED_PROBES) : 0;
             for (int i = 0; i < THREADED_PROBES; i++) {
-                engine.receiveInRange(rx[i], THREADED_RANGE, probes[i]);
+                int index = fairness ? ((start + i) % THREADED_PROBES) : i;
+                engine.receiveInRange(rx[index], THREADED_RANGE, probes[index]);
             }
             long elapsed = System.nanoTime() - started;
             if (measured) {
@@ -441,12 +471,24 @@ public final class FrequencyBlockStressDiagnostic {
             state = State.COMPLETE;
             LOGGER.info("{}", statusLine());
             LOGGER.info("{}", timingLine());
-            if (threaded) LOGGER.info("{}", threadedLine());
+            if (threaded) {
+                LOGGER.info("{}", threadedLine());
+                LOGGER.info("{}", fairnessLine());
+                LOGGER.info("{}", fairnessDetailLine());
+                if (probeTracking != null) {
+                    LOGGER.info("{}", probeLifecycleLine());
+                    LOGGER.info("{}", probeInvalidationReasonsLine());
+                }
+            }
+            if (probeTracking != null) FrequencyEngineDiagnostics.stopProbeTracking(engine, probeTracking);
             var player = level.getServer().getPlayerList().getPlayer(requester);
             if (player != null) {
                 player.sendSystemMessage(Component.literal("[FreqStress] COMPLETE. /freqstress status for results; /freqstress stop to clean up."));
                 player.sendSystemMessage(Component.literal(timingLine()));
-                if (threaded) player.sendSystemMessage(Component.literal(threadedLine()));
+                if (threaded) {
+                    player.sendSystemMessage(Component.literal(threadedLine()));
+                    player.sendSystemMessage(Component.literal(fairnessLine()));
+                }
             }
         }
 
@@ -457,8 +499,80 @@ public final class FrequencyBlockStressDiagnostic {
             return String.format(Locale.ROOT, "[FreqStress] THREADED_CONTINUOUS submitted=%d callbacks=%d results=%d empty=%d avgAgeTicks=%.3f maxAgeTicks=%d over2Tick=%d avgSubmitMainMs=%.3f maxSubmitMainMs=%.3f pending=%d superseded=%d staleRetries=%d obsoleteRetriesAvoided=%d drainTicks=%d", threadedSubmitted, threadedCallbacks, threadedResults, threadedEmpty, averageAge, threadedMaxAgeTicks, threadedLateCallbacks, averageSubmitMs, threadedMaxSubmitNanos * 1e-6, now.pending(), now.superseded() - initialReception.superseded(), now.staleRetries() - initialReception.staleRetries(), now.obsoleteRetriesAvoided() - initialReception.obsoleteRetriesAvoided(), drainTicks);
         }
 
+        String fairnessLine() {
+            int min = Integer.MAX_VALUE;
+            int max = 0;
+            int zero = 0;
+            for (int callbacks : threadedProbeCallbacks) {
+                min = Math.min(min, callbacks);
+                max = Math.max(max, callbacks);
+                if (callbacks == 0) zero++;
+            }
+            long maxGap = 0;
+            long totalGap = 0;
+            int gapSamples = 0;
+            for (int i = 0; i < THREADED_PROBES; i++) {
+                maxGap = Math.max(maxGap, threadedProbeMaxGap[i]);
+                totalGap += threadedProbeGapTotal[i];
+                gapSamples += threadedProbeGapSamples[i];
+            }
+            return String.format(Locale.ROOT, "[FreqStress] THREADED_FAIRNESS mode=%s probes=%d minCallbacks=%d maxCallbacks=%d avgCallbacks=%.2f zeroCallbackProbes=%d avgCallbackGapTicks=%.3f maxCallbackGapTicks=%d", fairness ? "equal" : "mixed", THREADED_PROBES, min, max, (double) threadedCallbacks / THREADED_PROBES, zero, gapSamples == 0 ? 0.0 : (double) totalGap / gapSamples, maxGap);
+        }
+
+        String fairnessDetailLine() {
+            StringBuilder out = new StringBuilder("[FreqStress] FAIRNESS_PER_PROBE callbacks=");
+            for (int i = 0; i < THREADED_PROBES; i++) {
+                if (i != 0) out.append(',');
+                out.append(threadedProbeCallbacks[i]);
+            }
+            out.append(" maxGapTicks=");
+            for (int i = 0; i < THREADED_PROBES; i++) {
+                if (i != 0) out.append(',');
+                out.append(threadedProbeMaxGap[i]);
+            }
+            return out.toString();
+        }
+
+        String probeLifecycleLine() {
+            if (probeTracking == null) return "[FreqStress] PROBE_LIFECYCLE inactive";
+            long[] prepared = probeTracking.preparedCounts();
+            long[] delivered = probeTracking.deliveredCounts();
+            long[] invalidated = probeTracking.invalidatedCounts();
+            long[] avoided = probeTracking.avoidedCounts();
+            long[] retried = probeTracking.retriedCounts();
+            StringBuilder out = new StringBuilder("[FreqStress] PROBE_LIFECYCLE prepared=");
+            appendCounts(out, prepared);
+            out.append(" delivered=");
+            appendCounts(out, delivered);
+            out.append(" invalidated=");
+            appendCounts(out, invalidated);
+            out.append(" avoided=");
+            appendCounts(out, avoided);
+            out.append(" retried=");
+            appendCounts(out, retried);
+            return out.toString();
+        }
+
+        String probeInvalidationReasonsLine() {
+            if (probeTracking == null) return "[FreqStress] PROBE_INVALIDATION_REASONS inactive";
+            StringBuilder out = new StringBuilder("[FreqStress] PROBE_INVALIDATION_REASONS");
+            for (FrequencyEngineDiagnostics.ProbeTracking.InvalidationReason reason : FrequencyEngineDiagnostics.ProbeTracking.InvalidationReason.values()) {
+                out.append(' ').append(reason.name().toLowerCase(Locale.ROOT)).append('=');
+                appendCounts(out, probeTracking.reasonCounts(reason));
+            }
+            return out.toString();
+        }
+
+        private static void appendCounts(StringBuilder out, long[] counts) {
+            for (int i = 0; i < counts.length; i++) {
+                if (i != 0) out.append(',');
+                out.append(counts[i]);
+            }
+        }
+
         void requestStop() {
             if (state == State.STOPPING || state == State.DONE) return;
+            if (probeTracking != null) FrequencyEngineDiagnostics.stopProbeTracking(engine, probeTracking);
             closing = registered - 1;
             state = State.STOPPING;
         }

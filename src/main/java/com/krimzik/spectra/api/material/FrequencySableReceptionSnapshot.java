@@ -771,6 +771,10 @@ public final class FrequencySableReceptionSnapshot {
         return other != null && world == other.world;
     }
 
+    public boolean capturedChunksStillLoaded() {
+        return world.capturedChunksStillLoaded();
+    }
+
     public boolean currentOnServer(List<? extends SubLevelAccess> currentShips) {
         if (!world.currentOnServer() || currentShips.size() != ships.size()) {
             return false;

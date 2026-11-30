@@ -182,6 +182,22 @@ public final class FrequencyMaterialWorldSnapshot {
         return effectiveAirLoss;
     }
 
+    public boolean capturedChunksStillLoaded() {
+        if (!server.isSameThread()) {
+            throw new IllegalStateException("Snapshot validation requires the server thread");
+        }
+
+        var source = level.getChunkSource();
+        for (var entry : chunks.long2ObjectEntrySet()) {
+            long key = entry.getLongKey();
+            Chunk captured = entry.getValue();
+            if (captured.source == null || source.getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key)) != captured.source) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public boolean currentOnServer() {
         if (!server.isSameThread()) {
             throw new IllegalStateException("Snapshot validation requires the server thread");

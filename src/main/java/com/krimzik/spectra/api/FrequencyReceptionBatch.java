@@ -3,6 +3,7 @@ package com.krimzik.spectra.api;
 import com.krimzik.spectra.api.TRx.FrequencyEmitter;
 import com.krimzik.spectra.api.TRx.FrequencyReceiver;
 import com.krimzik.spectra.api.material.FrequencyMaterialConfig;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
 import java.util.Objects;
@@ -16,6 +17,10 @@ public final class FrequencyReceptionBatch {
 
     private final FrequencyReceiver receiver;
     private final long capturedTick;
+    private final Vec3 capturedReceiverPosition;
+    private final double capturedFrequencyHz;
+    private final double capturedBandwidthHz;
+    private final double capturedFilterSkirtHz;
     private final List<? extends Candidate> candidates;
     private final double[] amplitudes;
     private final double[] travelTimes;
@@ -23,8 +28,16 @@ public final class FrequencyReceptionBatch {
     private final FrequencyReceptionQuality quality;
 
     FrequencyReceptionBatch(FrequencyReceiver receiver, long capturedTick, List<? extends Candidate> candidates, double[] amplitudes, double[] travelTimes, int offset) {
+        this(receiver, capturedTick, Objects.requireNonNull(receiver.position()), receiver.tunedFrequencyHz(), receiver.bandwidthHz(), receiver.filterSkirtHz(), candidates, amplitudes, travelTimes, offset);
+    }
+
+    FrequencyReceptionBatch(FrequencyReceiver receiver, long capturedTick, Vec3 receiverPosition, double frequencyHz, double bandwidthHz, double skirtHz, List<? extends Candidate> candidates, double[] amplitudes, double[] travelTimes, int offset) {
         this.receiver = Objects.requireNonNull(receiver);
         this.capturedTick = capturedTick;
+        this.capturedReceiverPosition = Objects.requireNonNull(receiverPosition);
+        this.capturedFrequencyHz = frequencyHz;
+        this.capturedBandwidthHz = bandwidthHz;
+        this.capturedFilterSkirtHz = skirtHz;
         this.candidates = Objects.requireNonNull(candidates);
         this.amplitudes = Objects.requireNonNull(amplitudes);
         this.travelTimes = Objects.requireNonNull(travelTimes);
@@ -43,6 +56,22 @@ public final class FrequencyReceptionBatch {
 
     public long capturedTick() {
         return capturedTick;
+    }
+
+    public Vec3 capturedReceiverPosition() {
+        return capturedReceiverPosition;
+    }
+
+    public double capturedFrequencyHz() {
+        return capturedFrequencyHz;
+    }
+
+    public double capturedBandwidthHz() {
+        return capturedBandwidthHz;
+    }
+
+    public double capturedFilterSkirtHz() {
+        return capturedFilterSkirtHz;
     }
 
     public int size() {
@@ -71,7 +100,7 @@ public final class FrequencyReceptionBatch {
 
     public double powerFraction(int index) {
         FrequencySignal signal = signal(index);
-        return FrequencySpectrum.receivedPowerFraction(signal.frequencyHz(), signal.bandwidthHz(), receiver.tunedFrequencyHz(), receiver.bandwidthHz(), receiver.filterSkirtHz());
+        return FrequencySpectrum.receivedPowerFraction(signal.frequencyHz(), signal.bandwidthHz(), capturedFrequencyHz, capturedBandwidthHz, capturedFilterSkirtHz);
     }
 
     public double receivedInBandAmplitude(int index) {
