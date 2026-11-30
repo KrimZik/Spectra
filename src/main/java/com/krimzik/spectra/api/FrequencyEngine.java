@@ -107,7 +107,7 @@ public final class FrequencyEngine {
     private static final int MIN_PATHS_PER_WORKER = 2048;
     private static final int MAX_GROUP_RECEIVERS = 64;
     private static final int MAX_FRAME_BACKLOG = 128;
-    private static final long RECEPTION_DISPATCH_SLICE_NS = 1_000_000L;
+    private static final long RECEPTION_DISPATCH_SLICE_NS = 2_500_000L;
     private static final int MAX_QUEUED_RECEPTION = 16384;
     private static final int MAX_RECEPTION_RETRIES = 2;
     private static final long RECEPTION_TICK_BUDGET_NS = 4_000_000L;
@@ -206,7 +206,7 @@ public final class FrequencyEngine {
     private record ParallelCandidate(FrequencyEmitter emitter, FrequencySignal signal, Vec3 position, double distanceSquared) implements FrequencyReceptionBatch.Candidate {}
     private record ReceptionRequest(FrequencyReceiver receiver, ReceiverRegistration registration, double range, FrequencyReceptionConsumer consumer, FrequencyReceptionBatchConsumer batchConsumer, int retries) {}
     private record DirectBatchCandidate(FrequencyEmitter emitter, FrequencySignal signal, double distanceSquared) implements FrequencyReceptionBatch.Candidate {}
-    private record PreparedReception(ReceptionRequest request, Vec3 position, double frequency, double tolerance, double bandwidth, double skirt, boolean reflection, List<ParallelCandidate> candidates, List<? extends SubLevelAccess> ships, long emitterSetRevision, long capturedTick, long capturedNanos) {}
+    private record PreparedReception(ReceptionRequest request, Vec3 position, double frequency, double tolerance, double bandwidth, double skirt, boolean reflection, List<ParallelCandidate> candidates, List<? extends SubLevelAccess> ships, long emitterSetRevision, long capturedTick, long capturedNanos, double noisePower) {}
     private record FixedFrameEmitter(FrequencyEmitter emitter, FrequencySignal signal, Vec3 position) {}
 
     private static final class DenseCandidateList extends AbstractList<ParallelCandidate> implements RandomAccess {
@@ -2357,7 +2357,7 @@ public final class FrequencyEngine {
 
             FrequencyEngineDiagnostics.ProbeTracking tracking = receptionProbeTracking;
             if (tracking != null) tracking.prepared(request.receiver());
-            return new PreparedReception(request, position, frequency, tolerance, bandwidth, skirt, reflection, shared != null ? shared : List.copyOf(candidates), List.copyOf(ships), emitterSetRevision, level.getGameTime(), started);
+            return new PreparedReception(request, position, frequency, tolerance, bandwidth, skirt, reflection, shared != null ? shared : List.copyOf(candidates), List.copyOf(ships), emitterSetRevision, level.getGameTime(), started, FrequencyMaterialConfig.receiverNoisePower());
         } finally {
             receptionPrepareNanos += System.nanoTime() - started;
         }
@@ -2602,7 +2602,13 @@ public final class FrequencyEngine {
                 PreparedReception prepared = stagedReception.pollFirst();
                 if (prepared != null && prepared.capturedTick() != level.getGameTime()) {
                     ReceptionRequest request = prepared.request();
-                    prepared = prepareReception(request, emitterFrame);
+                    try {
+                        prepared = prepareReception(request, emitterFrame);
+                    } catch (RuntimeException exception) {
+                        LOGGER.warn("Reception capture failed; scheduling retry", exception);
+                        retryReception(request);
+                        continue;
+                    }
                     if (prepared == null) {
                         completeReceptionRequest(request);
                         continue;
@@ -2611,7 +2617,13 @@ public final class FrequencyEngine {
 
                 if (prepared == null) {
                     ReceptionRequest request = receptionQueue.removeFirst();
-                    prepared = prepareReception(request, emitterFrame);
+                    try {
+                        prepared = prepareReception(request, emitterFrame);
+                    } catch (RuntimeException exception) {
+                        LOGGER.warn("Reception capture failed; scheduling retry", exception);
+                        retryReception(request);
+                        continue;
+                    }
 
                     if (prepared == null) {
                         completeReceptionRequest(request);
@@ -2630,7 +2642,7 @@ public final class FrequencyEngine {
                         activeQueries++;
 
                         try {
-                            request.batchConsumer().accept(new FrequencyReceptionBatch(request.receiver(), prepared.capturedTick(), prepared.position(), prepared.frequency(), prepared.bandwidth(), prepared.skirt(), List.of(), new double[0], new double[0], 0));
+                            request.batchConsumer().accept(new FrequencyReceptionBatch(request.receiver(), prepared.capturedTick(), prepared.position(), prepared.frequency(), prepared.bandwidth(), prepared.skirt(), prepared.noisePower(), List.of(), new double[0], new double[0], 0));
                         } catch (RuntimeException exception) {
                             LOGGER.error("Reception batch callback failed", exception);
                         } finally {
@@ -2667,7 +2679,7 @@ public final class FrequencyEngine {
             }
 
             PreparedReception next = stagedReception.peekFirst();
-            if (total < MAX_GROUP_ITEMS && selected.size() < MAX_GROUP_RECEIVERS && (next == null ? !receptionQueue.isEmpty() : next.reflection() == selected.getFirst().reflection() && (long) total + next.candidates().size() <= MAX_GROUP_ITEMS)) {
+            if (total < MAX_GROUP_ITEMS && selected.size() < MAX_GROUP_RECEIVERS && System.nanoTime() < deadline && (next == null ? !receptionQueue.isEmpty() : next.reflection() == selected.getFirst().reflection() && (long) total + next.candidates().size() <= MAX_GROUP_ITEMS)) {
                 return;
             }
 
@@ -3068,7 +3080,7 @@ public final class FrequencyEngine {
                     activeQueries++;
 
                     try {
-                        request.batchConsumer().accept(new FrequencyReceptionBatch(request.receiver(), prepared.capturedTick(), prepared.position(), prepared.frequency(), prepared.bandwidth(), prepared.skirt(), prepared.candidates(), batch.amplitudes, batch.travelTimes, from));
+                        request.batchConsumer().accept(new FrequencyReceptionBatch(request.receiver(), prepared.capturedTick(), prepared.position(), prepared.frequency(), prepared.bandwidth(), prepared.skirt(), prepared.noisePower(), prepared.candidates(), batch.amplitudes, batch.travelTimes, from));
                     } catch (RuntimeException exception) {
                         LOGGER.error("Reception batch callback failed", exception);
                     } finally {
@@ -3135,6 +3147,12 @@ public final class FrequencyEngine {
                     if (request.batchConsumer() == null) {
                         forEachReceivedInRange(request.receiver(), request.range(), request.consumer());
                     } else {
+                        FrequencyReceiver receiver = request.receiver();
+                        Vec3 position = FrequencySpace.worldPosition(level, Objects.requireNonNull(receiver.position()));
+                        double frequency = receiver.tunedFrequencyHz();
+                        double bandwidth = receiverBandwidth(receiver);
+                        double skirt = receiverSkirt(receiver);
+                        double noise = FrequencyMaterialConfig.receiverNoisePower();
                         List<FrequencyReceptionBatch.Candidate> candidates = new ArrayList<>();
                         DoubleArrayList amplitudes = new DoubleArrayList();
                         DoubleArrayList travelTimes = new DoubleArrayList();
@@ -3145,7 +3163,7 @@ public final class FrequencyEngine {
                             travelTimes.add(travelTime);
                         });
 
-                        request.batchConsumer().accept(new FrequencyReceptionBatch(request.receiver(), level.getGameTime(), List.copyOf(candidates), amplitudes.toDoubleArray(), travelTimes.toDoubleArray(), 0));
+                        request.batchConsumer().accept(new FrequencyReceptionBatch(receiver, level.getGameTime(), position, frequency, bandwidth, skirt, noise, List.copyOf(candidates), amplitudes.toDoubleArray(), travelTimes.toDoubleArray(), 0));
                     }
                 } catch (RuntimeException exception) {
                     LOGGER.error("Deferred synchronous reception failed", exception);

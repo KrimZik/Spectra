@@ -21,7 +21,8 @@ class FrequencyReceptionQualityTest {
         for (int i = 0; i < emitters.length; i++) {
             candidates[i] = new Candidate(emitters[i], SIGNAL, 1.0);
         }
-        return new FrequencyReceptionBatch(new Receiver(Vec3.ZERO, SIGNAL.frequencyHz(), 0.0), 42L, List.of(candidates), amplitudes, new double[amplitudes.length], 0);
+        var receiver = new Receiver(Vec3.ZERO, SIGNAL.frequencyHz(), 0.0);
+        return new FrequencyReceptionBatch(receiver, 42L, receiver.position(), receiver.tunedFrequencyHz(), receiver.bandwidthHz(), receiver.filterSkirtHz(), 0.0, List.of(candidates), amplitudes, new double[amplitudes.length], 0);
     }
 
     @Test
@@ -109,7 +110,8 @@ class FrequencyReceptionQualityTest {
     @Test
     void respectsBatchArrayOffset() {
         var a = new Emitter(Vec3.ZERO, SIGNAL);
-        var batch = new FrequencyReceptionBatch(new Receiver(Vec3.ZERO, SIGNAL.frequencyHz(), 0.0), 1L, List.of(new Candidate(a, SIGNAL, 1.0)), new double[]{1000.0, 0.5}, new double[]{0.0, 1.0}, 1);
+        var receiver = new Receiver(Vec3.ZERO, SIGNAL.frequencyHz(), 0.0);
+        var batch = new FrequencyReceptionBatch(receiver, 1L, receiver.position(), receiver.tunedFrequencyHz(), receiver.bandwidthHz(), receiver.filterSkirtHz(), 0.0, List.of(new Candidate(a, SIGNAL, 1.0)), new double[]{1000.0, 0.5}, new double[]{0.0, 1.0}, 1);
         assertEquals(0.25, batch.receptionQuality(0).desiredPower(), 1.0e-12);
     }
 

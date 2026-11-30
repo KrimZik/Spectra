@@ -18,7 +18,8 @@ class FrequencyReceptionBandwidthTest {
         FrequencySignal jammer = new FrequencySignal(915_015_000, 1.0, 0.0, 343.0, 20_000);
         var source = new Emitter(Vec3.ZERO, wanted);
         var interferer = new Emitter(Vec3.ZERO, jammer);
-        var batch = new FrequencyReceptionBatch(new Receiver(Vec3.ZERO, 915_000_000, 10_000), 1L, List.of(new Candidate(source, wanted, 1), new Candidate(interferer, jammer, 1)), new double[]{1.0, 1.0}, new double[]{0.0, 0.0}, 0);
+        var receiver = new Receiver(Vec3.ZERO, 915_000_000, 10_000);
+        var batch = new FrequencyReceptionBatch(receiver, 1L, receiver.position(), receiver.tunedFrequencyHz(), receiver.bandwidthHz(), receiver.filterSkirtHz(), 0.0, List.of(new Candidate(source, wanted, 1), new Candidate(interferer, jammer, 1)), new double[]{1.0, 1.0}, new double[]{0.0, 0.0}, 0);
         var quality = new FrequencyReceptionQuality(batch, 0.0);
         assertEquals(1.0, quality.result(0).desiredPower(), 1e-12);
         assertEquals(1.0, quality.result(0).interferencePower(), 1e-12);
@@ -33,8 +34,8 @@ class FrequencyReceptionBandwidthTest {
     void pureCarrierStillWorksExactly() {
         FrequencySignal carrier = new FrequencySignal(915_000_000, 1.0, 0.0, 343.0);
         var source = new Emitter(Vec3.ZERO, carrier);
-        var batch = new FrequencyReceptionBatch(new Receiver(Vec3.ZERO, 915_000_000, 0), 1L,
-                List.of(new Candidate(source, carrier, 1)), new double[]{0.5}, new double[]{0}, 0);
+        var receiver = new Receiver(Vec3.ZERO, 915_000_000, 0);
+        var batch = new FrequencyReceptionBatch(receiver, 1L, receiver.position(), receiver.tunedFrequencyHz(), receiver.bandwidthHz(), receiver.filterSkirtHz(), 0.0, List.of(new Candidate(source, carrier, 1)), new double[]{0.5}, new double[]{0}, 0);
         assertEquals(0.25, batch.receptionQuality(0).desiredPower(), 1.0e-12);
         assertTrue(batch.receptionQuality(0).meetsSinr(10.0));
     }

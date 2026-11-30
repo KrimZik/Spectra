@@ -2,7 +2,6 @@ package com.krimzik.spectra.api;
 
 import com.krimzik.spectra.api.TRx.FrequencyEmitter;
 import com.krimzik.spectra.api.TRx.FrequencyReceiver;
-import com.krimzik.spectra.api.material.FrequencyMaterialConfig;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
@@ -21,23 +20,21 @@ public final class FrequencyReceptionBatch {
     private final double capturedFrequencyHz;
     private final double capturedBandwidthHz;
     private final double capturedFilterSkirtHz;
+    private final double capturedNoisePower;
     private final List<? extends Candidate> candidates;
     private final double[] amplitudes;
     private final double[] travelTimes;
     private final int offset;
     private final FrequencyReceptionQuality quality;
 
-    FrequencyReceptionBatch(FrequencyReceiver receiver, long capturedTick, List<? extends Candidate> candidates, double[] amplitudes, double[] travelTimes, int offset) {
-        this(receiver, capturedTick, Objects.requireNonNull(receiver.position()), receiver.tunedFrequencyHz(), receiver.bandwidthHz(), receiver.filterSkirtHz(), candidates, amplitudes, travelTimes, offset);
-    }
-
-    FrequencyReceptionBatch(FrequencyReceiver receiver, long capturedTick, Vec3 receiverPosition, double frequencyHz, double bandwidthHz, double skirtHz, List<? extends Candidate> candidates, double[] amplitudes, double[] travelTimes, int offset) {
+    FrequencyReceptionBatch(FrequencyReceiver receiver, long capturedTick, Vec3 receiverPosition, double frequencyHz, double bandwidthHz, double skirtHz, double noisePower, List<? extends Candidate> candidates, double[] amplitudes, double[] travelTimes, int offset) {
         this.receiver = Objects.requireNonNull(receiver);
         this.capturedTick = capturedTick;
         this.capturedReceiverPosition = Objects.requireNonNull(receiverPosition);
         this.capturedFrequencyHz = frequencyHz;
         this.capturedBandwidthHz = bandwidthHz;
         this.capturedFilterSkirtHz = skirtHz;
+        this.capturedNoisePower = noisePower;
         this.candidates = Objects.requireNonNull(candidates);
         this.amplitudes = Objects.requireNonNull(amplitudes);
         this.travelTimes = Objects.requireNonNull(travelTimes);
@@ -47,7 +44,7 @@ public final class FrequencyReceptionBatch {
             throw new IllegalArgumentException("Invalid reception batch bounds");
         }
 
-        quality = new FrequencyReceptionQuality(this, FrequencyMaterialConfig.receiverNoisePower());
+        quality = new FrequencyReceptionQuality(this, capturedNoisePower);
     }
 
     public FrequencyReceiver receiver() {
@@ -72,6 +69,10 @@ public final class FrequencyReceptionBatch {
 
     public double capturedFilterSkirtHz() {
         return capturedFilterSkirtHz;
+    }
+
+    public double capturedNoisePower() {
+        return capturedNoisePower;
     }
 
     public int size() {
