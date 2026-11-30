@@ -42,10 +42,6 @@ public final class WavePathWorldDiagnostic {
         return new WavePathGeometry.Point(value.x, value.y, value.z);
     }
 
-    private static Vec3 vec(WavePathGeometry.Point value) {
-        return new Vec3(value.x(), value.y(), value.z());
-    }
-
     private static int run(ServerLevel level, Vec3 origin, net.minecraft.commands.CommandSourceStack source) {
         if (!level.getServer().isSameThread()) {
             throw new IllegalStateException("Wave profiling must start on the server thread");
@@ -93,7 +89,12 @@ public final class WavePathWorldDiagnostic {
             return 0;
         }
 
-        WavePathSolver.PathTransmission transmission = (from, to) -> FrequencyMaterialAttenuation.factorSnapshotFrequency(snapshot, vec(from), vec(to), FREQUENCY, from.distanceTo(to));
+        long planeStarted = System.nanoTime();
+        var preparedSurfaces = WavePathSolver.prepareSurfaces(surfaces);
+        double planeMs = (System.nanoTime() - planeStarted) * 1.0e-6;
+
+        var frequencyLoss = FrequencyMaterialRules.frequencyLossLookup(FREQUENCY);
+        WavePathSolver.PathTransmission transmission = (from, to) -> FrequencyMaterialAttenuation.factorSnapshotFrequency(snapshot, from.x(), from.y(), from.z(), to.x(), to.y(), to.z(), frequencyLoss);
 
         WavePathGeometry.Point[] tx = new WavePathGeometry.Point[SAMPLES];
         WavePathGeometry.Point[] rx = new WavePathGeometry.Point[SAMPLES];
@@ -122,7 +123,7 @@ public final class WavePathWorldDiagnostic {
             long started = System.nanoTime();
             for (int i = 0; i < SAMPLES; i++) {
                 long pairStarted = System.nanoTime();
-                WavePathSolver.Result result = WavePathSolver.evaluate(tx[i], rx[i], FREQUENCY, SPEED, 1.0, 0.0, pathLimit, surfaces, transmission);
+                WavePathSolver.Result result = WavePathSolver.evaluatePrepared(tx[i], rx[i], FREQUENCY, SPEED, 1.0, 0.0, pathLimit, preparedSurfaces, transmission);
                 sampleNanos[i] = System.nanoTime() - pairStarted;
                 if (Double.isFinite(result.amplitude())) {
                     valid[mode]++;
@@ -141,7 +142,7 @@ public final class WavePathWorldDiagnostic {
         }
         checksum = sum;
 
-        LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVES] WORLD_SNAPSHOT captureMs=%.3f surfacesScanMs=%.3f surfaces=%d samplePairs=%d loadedOnly=true surfaceCoefficients=diagnostic", snapshotMs, surfaceMs, surfaces.size(), SAMPLES));
+        LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVES] WORLD_SNAPSHOT captureMs=%.3f surfacesScanMs=%.3f planeBuildMs=%.3f surfaces=%d planes=%d samplePairs=%d loadedOnly=true surfaceCoefficients=diagnostic", snapshotMs, surfaceMs, planeMs, surfaces.size(), preparedSurfaces.planeCount(), SAMPLES));
         LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVES] COMPARISON maxPaths=%d directMs=%.3f multipathMs=%.3f directUsPerPair=%.3f multipathUsPerPair=%.3f directP95Us=%.3f multipathP95Us=%.3f directWorstUs=%.3f multipathWorstUs=%.3f directAllocatedB=%d multipathAllocatedB=%d directValid=%d multipathValid=%d directPaths=%d multipathPaths=%d directMissing=%d multipathMissing=%d", maxPaths, times[0], times[1], 1000.0 * times[0] / SAMPLES, 1000.0 * times[1] / SAMPLES, p95Nanos[0] * 1.0e-3, p95Nanos[1] * 1.0e-3, worstNanos[0] * 1.0e-3, worstNanos[1] * 1.0e-3, allocatedBytes[0], allocatedBytes[1], valid[0], valid[1], totalPaths[0], totalPaths[1], missing[0], missing[1]));
         source.sendSuccess(() -> Component.literal("Wave path profile complete. Results in latest.log."), false);
         return 1;

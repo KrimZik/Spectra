@@ -248,9 +248,13 @@ public final class FrequencyMaterialAttenuation {
                 distanceMeters, FrequencyMaterialRules.frequencyLossLookup(frequencyHz));
     }
 
+    static double factorSnapshotFrequency(FrequencyMaterialWorldSnapshot snapshot, double startX, double startY, double startZ, double endX, double endY, double endZ, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss) {
+        return scanSnapshot(snapshot, startX, startY, startZ, endX, endY, endZ,
+                false, null, Double.NaN, frequencyLoss);
+    }
+
     static double factorSnapshotRelativeToAirFrequency(FrequencyMaterialWorldSnapshot snapshot, Vec3 start, Vec3 end, double frequencyHz) {
-        return scanSnapshot(snapshot, start.x, start.y, start.z, end.x, end.y, end.z, true, null,
-                Double.NaN, FrequencyMaterialRules.frequencyLossLookup(frequencyHz));
+        return scanSnapshot(snapshot, start.x, start.y, start.z, end.x, end.y, end.z, true, null, Double.NaN, FrequencyMaterialRules.frequencyLossLookup(frequencyHz));
     }
 
     static double factorSnapshotRelativeToAir(FrequencyMaterialWorldSnapshot snapshot, Vec3 start, Vec3 end) {
@@ -292,8 +296,7 @@ public final class FrequencyMaterialAttenuation {
     }
 
     static double factorSnapshotWithMaterials(FrequencyMaterialWorldSnapshot snapshot, Vec3 start, Vec3 end, MaterialSegmentConsumer consumer, double distanceMeters, double frequencyHz) {
-        return scanSnapshot(snapshot, start.x, start.y, start.z, end.x, end.y, end.z, false, consumer,
-                distanceMeters, FrequencyMaterialRules.frequencyLossLookup(frequencyHz));
+        return scanSnapshot(snapshot, start.x, start.y, start.z, end.x, end.y, end.z, false, consumer, distanceMeters, FrequencyMaterialRules.frequencyLossLookup(frequencyHz));
     }
 
     private static double factor(ServerLevel level, double startX, double startY, double startZ, double endX, double endY, double endZ, boolean relativeToAir) {
@@ -496,9 +499,7 @@ public final class FrequencyMaterialAttenuation {
                         uniformSectionLoss = emptySection ? scaledAirLoss : frequencyLoss.loss(uniformSectionProfileIndex, uniformSectionLoss);
                     }
 
-                    if (section != null && (Double.isNaN(section.sectionLoss())
-                            || (needsMaterial && section.sectionMaterial() == null)
-                            || (frequencyLoss != null && uniformSectionProfileIndex < 0))) {
+                    if (section != null && (Double.isNaN(section.sectionLoss()) || (needsMaterial && section.sectionMaterial() == null) || (frequencyLoss != null && uniformSectionProfileIndex < 0))) {
                         long gridStarted = stats == null ? 0L : System.nanoTime();
 
                         grid = section.grid();
@@ -556,8 +557,7 @@ public final class FrequencyMaterialAttenuation {
                     double regionLoss = uniformSectionLoss;
                     ResourceLocation regionMaterial = needsMaterial ? uniformSectionMaterial : null;
 
-                    if (grid != null && (!(regionLoss >= 0.0) || (needsMaterial && regionMaterial == null)
-                            || (frequencyLoss != null && uniformSectionProfileIndex < 0))) {
+                    if (grid != null && (!(regionLoss >= 0.0) || (needsMaterial && regionMaterial == null) || (frequencyLoss != null && uniformSectionProfileIndex < 0))) {
                         long gridLookupStarted = stats == null ? 0L : System.nanoTime();
 
                         int region = grid.region(x & 15, y & 15, z & 15);
@@ -597,8 +597,7 @@ public final class FrequencyMaterialAttenuation {
 
                         long boundaryStarted = stats == null ? 0L : System.nanoTime();
 
-                        boolean endsInRegion = t == 0.0 && (endVoxelX >> shift) == regionX
-                                && (endVoxelY >> shift) == regionY && (endVoxelZ >> shift) == regionZ;
+                        boolean endsInRegion = t == 0.0 && (endVoxelX >> shift) == regionX && (endVoxelY >> shift) == regionY && (endVoxelZ >> shift) == regionZ;
                         double exitX = Double.POSITIVE_INFINITY;
                         double exitY = Double.POSITIVE_INFINITY;
                         double exitZ = Double.POSITIVE_INFINITY;
