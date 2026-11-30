@@ -58,7 +58,9 @@ public final class SpectraSignalClient {
 
     private static int start() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.level == null || mc.player == null || !(mc.hitResult instanceof BlockHitResult hit) || mc.hitResult.getType() != HitResult.Type.BLOCK || !FrequencyDevReceiver.isDevReceiver(mc.level.getBlockEntity(hit.getBlockPos()))) {
+        if (mc.level == null || mc.player == null || !(mc.hitResult instanceof BlockHitResult hit)
+                || mc.hitResult.getType() != HitResult.Type.BLOCK
+                || !FrequencyDevReceiver.isDevReceiver(mc.level.getBlockEntity(hit.getBlockPos()))) {
             message("Look at a Spectra receiver block and use /spectra_signals on.");
             return 0;
         }
@@ -70,7 +72,7 @@ public final class SpectraSignalClient {
         refreshTicks = 0;
         responseAge = 0;
         lastTraceHash = Integer.MIN_VALUE;
-        message("Signal view enabled for receiver at " + receiver.toShortString() + ". Maximum 20 signals.");
+        message("Signal view enabled for receiver at " + receiver.toShortString() + ".");
         return 1;
     }
 
@@ -89,9 +91,15 @@ public final class SpectraSignalClient {
             return 0;
         }
 
-        message("Receiver " + snapshot.receiverPos().toShortString() + ", matching signals " + snapshot.matchingSignals() + ", visible transmitters " + snapshot.traces().size() + ".");
+        message("Receiver " + snapshot.receiverPos().toShortString() + ", matching signals " + snapshot.matchingSignals()
+                + ", visible transmitters " + snapshot.traces().size() + ".");
         for (Trace trace : snapshot.traces()) {
-            message(String.format(Locale.ROOT, "TX %s: %.1f m | %.3f MHz / %.0f Hz band | in-band %.1f%% | received %.5g | interference %.5g | SINR %.2f dB | material loss %.2f dB | transmission %.4f%s", trace.transmitter().toShortString(), trace.distanceMeters(), trace.centerFrequencyHz() * 1.0e-6, trace.bandwidthHz(), trace.inBandPowerFraction() * 100.0, trace.amplitude(), trace.interferencePower(), trace.sinrDb(), trace.attenuationDb(), trace.transmissionFactor(), trace.complete() ? "" : trace.limited() ? " | detail limit reached" : " | detail unavailable"));
+            message(String.format(Locale.ROOT,
+                    "TX %s: %.1f m | %.3f MHz / %.0f Hz band | in-band %.1f%% | received %.5g | interference %.5g | SINR %.2f dB | material loss %.2f dB | transmission %.4f%s",
+                    trace.transmitter().toShortString(), trace.distanceMeters(),
+                    trace.centerFrequencyHz() * 1.0e-6, trace.bandwidthHz(), trace.inBandPowerFraction() * 100.0,
+                    trace.amplitude(), trace.interferencePower(), trace.sinrDb(), trace.attenuationDb(), trace.transmissionFactor(),
+                    trace.complete() ? "" : trace.limited() ? " | detail limit reached" : " | detail unavailable"));
         }
         if (snapshot.traces().size() == 1) {
             detail();
@@ -118,7 +126,10 @@ public final class SpectraSignalClient {
             double toDistance = trace.distanceMeters() * span.end();
             double fromAmplitude = sample(trace, span, span.start());
             double toAmplitude = sample(trace, span, span.end());
-            message(String.format(Locale.ROOT, "%.2f–%.2f m: %s | %.3f dB/m | strength %.4g -> %.4g", fromDistance, toDistance, span.material().toString(), span.lossDbPerMeter(), fromAmplitude, toAmplitude));
+            message(String.format(Locale.ROOT,
+                    "%.2f–%.2f m: %s | %.3f dB/m | strength %.4g -> %.4g",
+                    fromDistance, toDistance, span.material().toString(), span.lossDbPerMeter(),
+                    fromAmplitude, toAmplitude));
         }
         if (spans.size() > 16) {
             message("Additional segments: " + (spans.size() - 16) + ".");
@@ -178,9 +189,7 @@ public final class SpectraSignalClient {
         responseAge = 0;
         if (reply.error() != FrequencySignalVisualization.OK) {
             snapshot = null;
-            if (reply.error() == FrequencySignalVisualization.LIMIT_EXCEEDED) {
-                message("Too many signals nearby (more than 20). Visualization stopped.");
-            } else if (reply.error() == FrequencySignalVisualization.NOT_ALLOWED) {
+            if (reply.error() == FrequencySignalVisualization.NOT_ALLOWED) {
                 message("Only server operators can use the signal visualizer.");
             } else if (reply.error() == FrequencySignalVisualization.TOO_FAR) {
                 message("Move closer to the receiver.");
@@ -266,7 +275,10 @@ public final class SpectraSignalClient {
                 if (previous != null && !previous.material().equals(span.material()) && boundaryMarkers++ < 24) {
                     Vec3 point = start.lerp(end, span.start());
                     double side = 0.075;
-                    LevelRenderer.renderLineBox(pose, consumer, new AABB(point.x - side, point.y - side, point.z - side, point.x + side, point.y + side, point.z + side), 0.4f, 0.9f, 1.0f, 1.0f);
+                    LevelRenderer.renderLineBox(pose, consumer,
+                            new AABB(point.x - side, point.y - side, point.z - side,
+                                    point.x + side, point.y + side, point.z + side),
+                            0.4f, 0.9f, 1.0f, 1.0f);
                 }
                 previous = span;
             }
@@ -283,7 +295,10 @@ public final class SpectraSignalClient {
                 }
                 Vec3 center = start.lerp(end, fraction);
                 double size = 0.06 + fade * 0.065;
-                LevelRenderer.renderLineBox(pose, consumer, new AABB(center.x - size, center.y - size, center.z - size, center.x + size, center.y + size, center.z + size), color[0] * fade, color[1] * fade, color[2] * fade, 1.0f);
+                LevelRenderer.renderLineBox(pose, consumer,
+                        new AABB(center.x - size, center.y - size, center.z - size,
+                                center.x + size, center.y + size, center.z + size),
+                        color[0] * fade, color[1] * fade, color[2] * fade, 1.0f);
             }
         }
 

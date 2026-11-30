@@ -31,15 +31,13 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 public final class FrequencySignalVisualization {
-    public static final int MAX_SIGNALS = 20;
     public static final int RANGE = 256;
-    public static final int MAX_PLAYER_DISTANCE = 24;
+    public static final int MAX_PLAYER_DISTANCE = 256;
     public static final int FAST_REFRESH_TICKS = 4;
     public static final int CROWDED_REFRESH_TICKS = 10;
 
     public static final byte OK = 0;
     public static final byte INVALID_RECEIVER = 1;
-    public static final byte LIMIT_EXCEEDED = 2;
     public static final byte TOO_FAR = 3;
     public static final byte NOT_ALLOWED = 4;
 
@@ -55,10 +53,6 @@ public final class FrequencySignalVisualization {
 
     public static void setClientReceiver(Consumer<Reply> receiver) {
         clientReceiver = receiver;
-    }
-
-    public static boolean exceedsLimit(int count) {
-        return count > MAX_SIGNALS;
     }
 
     public static int refreshInterval(int signals) {
@@ -113,26 +107,9 @@ public final class FrequencySignalVisualization {
         }
 
         FrequencyEngine engine = FrequencyApi.get(level);
-        int[] matching = {0};
-        engine.forEachMatchingInRange(receiver, RANGE, (emitter, signal, distanceSquared) -> {
-            if (matching[0] <= MAX_SIGNALS) {
-                matching[0]++;
-            }
-        });
-
-        if (exceedsLimit(matching[0])) {
-            sendError(player, pos, LIMIT_EXCEEDED, matching[0]);
-            return;
-        }
-
         engine.receiveInRange(receiver, RANGE, batch -> {
             if (player.isRemoved() || player.serverLevel() != level || FrequencyDevReceiver.receiverAt(level, pos) != receiver
                     || !withinViewerRange(level, player.position(), pos)) {
-                return;
-            }
-
-            if (exceedsLimit(batch.size())) {
-                sendError(player, pos, LIMIT_EXCEEDED, batch.size());
                 return;
             }
 
@@ -245,7 +222,7 @@ public final class FrequencySignalVisualization {
                     byte error = buffer.readByte();
                     int total = buffer.readVarInt();
                     int size = buffer.readVarInt();
-                    if (size < 0 || size > MAX_SIGNALS) {
+                    if (size < 0 || size > buffer.readableBytes() / 100) {
                         throw new IllegalArgumentException("Invalid signal visualization size: " + size);
                     }
                     List<Trace> traces = new ArrayList<>(size);
@@ -286,9 +263,6 @@ public final class FrequencySignalVisualization {
         );
 
         public Reply {
-            if (traces.size() > MAX_SIGNALS) {
-                throw new IllegalArgumentException("Too many visualized signals");
-            }
             traces = List.copyOf(traces);
         }
 

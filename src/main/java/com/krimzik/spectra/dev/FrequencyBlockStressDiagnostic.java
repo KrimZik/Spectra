@@ -1,6 +1,8 @@
 package com.krimzik.spectra.dev;
 
 import com.krimzik.spectra.api.FrequencyEngineDiagnostics;
+import com.krimzik.spectra.api.FrequencyReceptionBatch;
+import com.krimzik.spectra.api.consumers.FrequencyReceptionBatchConsumer;
 import com.krimzik.spectra.api.FrequencyApi;
 import com.krimzik.spectra.api.FrequencyEngine;
 import com.krimzik.spectra.api.FrequencySignal;
@@ -31,6 +33,10 @@ import java.util.function.Consumer;
 public final class FrequencyBlockStressDiagnostic {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final int COUNT = 50_000;
+    private static final int THREADED_COUNT = 1_200;
+    private static final int THREADED_PROBES = 32;
+    private static final double THREADED_FREQUENCY = 915_000_000.0;
+    private static final double THREADED_RANGE = 2.0;
     private static final int FIXED = 25_000;
     private static final int REGISTER_PER_TICK = 256;
     private static final int STOP_PER_TICK = 512;
@@ -61,6 +67,7 @@ public final class FrequencyBlockStressDiagnostic {
         event.getDispatcher().register(Commands.literal("freqstress")
                 .requires(source -> source.hasPermission(2))
                 .then(Commands.literal("start").then(Commands.argument("pos", BlockPosArgument.blockPos()).executes(ctx -> start(ctx.getSource().getPlayerOrException(), BlockPosArgument.getLoadedBlockPos(ctx, "pos")))))
+                .then(Commands.literal("threaded").then(Commands.argument("pos", BlockPosArgument.blockPos()).executes(ctx -> startThreaded(ctx.getSource().getPlayerOrException(), BlockPosArgument.getLoadedBlockPos(ctx, "pos")))))
                 .then(Commands.literal("status").executes(ctx -> status(ctx.getSource().getPlayerOrException())))
                 .then(Commands.literal("stop").executes(ctx -> stop(ctx.getSource().getPlayerOrException()))));
     }
@@ -81,6 +88,22 @@ public final class FrequencyBlockStressDiagnostic {
         return 1;
     }
 
+    private static int startThreaded(ServerPlayer player, BlockPos pos) {
+        if (active != null) {
+            player.sendSystemMessage(Component.literal("[FreqStress] A run already exists; use /freqstress status or stop."));
+            return 0;
+        }
+        ServerLevel level = player.serverLevel();
+        BlockEntity owner = level.getBlockEntity(pos);
+        if (owner == null || owner.isRemoved()) {
+            player.sendSystemMessage(Component.literal("[FreqStress] Position must contain a loaded block entity."));
+            return 0;
+        }
+        active = new Session(level, pos.immutable(), owner, player.getUUID(), true);
+        player.sendSystemMessage(Component.literal("[FreqStress] Threaded mode: 1200 TX/RX, 32 continuous receivers, 600 measured ticks. /freqstress status"));
+        return 1;
+    }
+
     private static int status(ServerPlayer player) {
         Session session = active;
         if (session == null) {
@@ -89,6 +112,7 @@ public final class FrequencyBlockStressDiagnostic {
         }
         player.sendSystemMessage(Component.literal(session.statusLine()));
         player.sendSystemMessage(Component.literal(session.timingLine()));
+        if (session.threaded) player.sendSystemMessage(Component.literal(session.threadedLine()));
         return 1;
     }
 
@@ -138,7 +162,7 @@ public final class FrequencyBlockStressDiagnostic {
         }
     }
 
-    private enum State { REGISTERING, INDEXING, WARMUP, MEASURING, COMPLETE, STOPPING, DONE }
+    private enum State { REGISTERING, INDEXING, WARMUP, MEASURING, DRAINING, COMPLETE, STOPPING, DONE }
 
     private static final class Pair {
         final Vec3 home;
@@ -149,13 +173,26 @@ public final class FrequencyBlockStressDiagnostic {
         }
     }
 
-    private record Tx(Pair pair, FrequencySignal signal) implements FrequencyEmitter {
+    private static final class Tx implements FrequencyEmitter {
+        final Pair pair;
+        FrequencySignal signal;
+        boolean enabled = true;
+        Tx(Pair pair, FrequencySignal signal) { this.pair = pair; this.signal = signal; }
         @Override public Vec3 position() { return pair.current; }
+        @Override public FrequencySignal signal() { return signal; }
+        @Override public boolean isEmitting() { return enabled; }
     }
 
-    private record Rx(Pair pair, double tunedFrequencyHz) implements FrequencyReceiver {
+    private static final class Rx implements FrequencyReceiver {
+        final Pair pair;
+        double frequency;
+        final boolean threaded;
+        Rx(Pair pair, double frequency, boolean threaded) { this.pair = pair; this.frequency = frequency; this.threaded = threaded; }
         @Override public Vec3 position() { return pair.current; }
-        @Override public double toleranceHz() { return 0.0; }
+        @Override public double tunedFrequencyHz() { return frequency; }
+        @Override public double toleranceHz() { return threaded ? 6_000.0 : 0.0; }
+        @Override public double bandwidthHz() { return threaded ? 12_000.0 : 0.0; }
+        @Override public double filterSkirtHz() { return threaded ? 2_000.0 : 0.0; }
     }
 
     private static final class ReceiverCounter implements Consumer<FrequencyReceiver> {
@@ -182,6 +219,20 @@ public final class FrequencyBlockStressDiagnostic {
         final BlockEntity owner;
         final UUID requester;
         final FrequencyEngine engine;
+        final boolean threaded;
+        final int targetCount;
+        final FrequencyEngineDiagnostics.ReceptionState initialReception;
+        final Probe[] probes = new Probe[THREADED_PROBES];
+        long threadedSubmitted;
+        long threadedCallbacks;
+        long threadedResults;
+        long threadedEmpty;
+        long threadedMaxAgeTicks;
+        long threadedTotalAgeTicks;
+        long threadedLateCallbacks;
+        long threadedSubmitNanos;
+        long threadedMaxSubmitNanos;
+        int drainTicks;
 
         final Pair[] pairs = new Pair[COUNT];
         final Tx[] tx = new Tx[COUNT];
@@ -209,11 +260,18 @@ public final class FrequencyBlockStressDiagnostic {
         long totalRxQueries;
 
         Session(ServerLevel level, BlockPos blockPos, BlockEntity owner, UUID requester) {
+            this(level, blockPos, owner, requester, false);
+        }
+
+        Session(ServerLevel level, BlockPos blockPos, BlockEntity owner, UUID requester, boolean threaded) {
+            this.threaded = threaded;
+            this.targetCount = threaded ? THREADED_COUNT : COUNT;
             this.level = level;
             this.blockPos = blockPos;
             this.owner = owner;
             this.requester = requester;
             this.engine = FrequencyApi.get(level);
+            this.initialReception = threaded ? FrequencyEngineDiagnostics.receptionState(engine) : null;
         }
 
         boolean ownerStillLoaded() {
@@ -227,14 +285,15 @@ public final class FrequencyBlockStressDiagnostic {
                     indexTicks++;
                     if (engine.pendingReceiverWorldPositionRefreshCount() == 0) {
                         state = State.WARMUP;
-                        LOGGER.info("[FreqStress] 50K TX/RX indexed; beginning warmup.");
+                        LOGGER.info("[FreqStress] {} TX/RX indexed; beginning warmup.", targetCount);
                     } else if (indexTicks > 1_000) {
                         throw new IllegalStateException("Spatial refresh queue stalled");
                     }
                 }
                 case WARMUP -> {
                     movePairs();
-                    runQueries(false);
+                    if (threaded) runThreaded(false);
+                    else runQueries(false);
                     if (++warmupTicks == WARMUP_TICKS) {
                         state = State.MEASURING;
                         LOGGER.info("[FreqStress] Warmup complete; measuring 600 ticks.");
@@ -242,17 +301,15 @@ public final class FrequencyBlockStressDiagnostic {
                 }
                 case MEASURING -> {
                     movePairs();
-                    runQueries(true);
+                    if (threaded) runThreaded(true);
+                    else runQueries(true);
                     if (++measuredTicks == MEASURE_TICKS) {
-                        state = State.COMPLETE;
-                        LOGGER.info("{}", statusLine());
-                        LOGGER.info("{}", timingLine());
-                        var player = level.getServer().getPlayerList().getPlayer(requester);
-                        if (player != null) {
-                            player.sendSystemMessage(Component.literal("[FreqStress] COMPLETE. /freqstress status for results; /freqstress stop to clean up."));
-                            player.sendSystemMessage(Component.literal(timingLine()));
-                        }
+                        if (threaded) state = State.DRAINING;
+                        else finish();
                     }
+                }
+                case DRAINING -> {
+                    if (++drainTicks == 100) finish();
                 }
                 case STOPPING -> closeBatch();
                 case COMPLETE, DONE -> { }
@@ -261,33 +318,37 @@ public final class FrequencyBlockStressDiagnostic {
 
         void registerBatch() {
             long start = System.nanoTime();
-            int end = Math.min(COUNT, registered + REGISTER_PER_TICK);
+            int end = Math.min(targetCount, registered + REGISTER_PER_TICK);
             while (registered < end) {
                 int i = registered++;
-                Vec3 p = new Vec3(blockPos.getX() + 0.5 + (i & 127) * 2.0, blockPos.getY() + 1.5 + ((i >>> 7) & 15) * 2.0, blockPos.getZ() + 0.5 + (i >>> 11) * 2.0);
+                Vec3 p = threaded
+                        ? new Vec3(blockPos.getX() + 0.5 + (i & 3) * 0.12, blockPos.getY() + 0.5 + ((i >>> 2) & 3) * 0.12, blockPos.getZ() + 0.5 + ((i >>> 4) & 3) * 0.12)
+                        : new Vec3(blockPos.getX() + 0.5 + (i & 127) * 2.0, blockPos.getY() + 1.5 + ((i >>> 7) & 15) * 2.0, blockPos.getZ() + 0.5 + (i >>> 11) * 2.0);
                 Pair pair = new Pair(p);
-                Tx emitter = new Tx(pair, SIGNALS[i & 127]);
-                Rx receiver = new Rx(pair, emitter.signal().frequencyHz());
+                FrequencySignal signal = threaded ? threadedSignal(i, false) : SIGNALS[i & 127];
+                Tx emitter = new Tx(pair, signal);
+                Rx receiver = new Rx(pair, threaded ? THREADED_FREQUENCY : signal.frequencyHz(), threaded);
                 pairs[i] = pair;
                 tx[i] = emitter;
                 rx[i] = receiver;
                 txRegistrations[i] = engine.registerChunkBound(blockPos, emitter);
                 rxRegistrations[i] = engine.registerReceiverChunkBound(blockPos, receiver);
-                subscriptions[i] = i < FIXED ? engine.subscribeFixedWorldReceiver(receiver) : engine.subscribeReceiver(receiver);
+                subscriptions[i] = threaded ? engine.subscribeReceiver(receiver) : i < FIXED ? engine.subscribeFixedWorldReceiver(receiver) : engine.subscribeReceiver(receiver);
+                if (threaded && i < THREADED_PROBES) probes[i] = new Probe(i);
             }
             registrationNanos += System.nanoTime() - start;
-            if (registered == COUNT) {
+            if (registered == targetCount) {
                 state = State.INDEXING;
-                LOGGER.info("[FreqStress] Registered 50K TX + 50K RX; waiting for fixed snapshots.");
+                LOGGER.info("[FreqStress] Registered {} TX/RX; waiting for receiver spatial index.", targetCount);
             }
         }
 
         void movePairs() {
             double offset = ((warmupTicks + measuredTicks) & 1) == 0 ? 0.5 : -0.5;
             for (int j = 0; j < 128; j++) {
-                int i = FIXED + (movementCursor++ % (COUNT - FIXED));
+                int i = threaded ? movementCursor++ % targetCount : FIXED + (movementCursor++ % (COUNT - FIXED));
                 Pair pair = pairs[i];
-                pair.current = pair.home.add(0.0, offset, 0.0);
+                pair.current = pair.home.add(0.0, threaded ? offset * 0.3 : offset, 0.0);
             }
             movedPairs += 128;
         }
@@ -327,13 +388,86 @@ public final class FrequencyBlockStressDiagnostic {
 
         String statusLine() {
             int pending = state == State.DONE ? 0 : engine.pendingReceiverWorldPositionRefreshCount();
+            if (threaded) {
+                return String.format(Locale.ROOT, "[FreqStress] mode=threaded phase=%s TX=%d RX=%d probes=%d pendingIndex=%d measured=%d/%d moved=%d cleanupRemaining=%d", state, registered, registered, THREADED_PROBES, pending, measuredTicks, MEASURE_TICKS, movedPairs, state == State.STOPPING ? closing + 1 : 0);
+            }
             return String.format(Locale.ROOT, "[FreqStress] phase=%s TX=%d RX=%d fixed=%d moving=%d pending=%d measured=%d/%d misses=%d moved=%d cleanupRemaining=%d", state, registered, registered, Math.min(registered, FIXED), Math.max(0, registered - FIXED), pending, measuredTicks, MEASURE_TICKS, misses, movedPairs, state == State.STOPPING ? closing + 1 : 0);
         }
 
         String timingLine() {
             double txUs = totalTxQueries == 0 ? 0.0 : txQueryNanos / (1000.0 * totalTxQueries);
             double rxUs = totalRxQueries == 0 ? 0.0 : rxQueryNanos / (1000.0 * totalRxQueries);
+            if (threaded) return String.format(Locale.ROOT, "[FreqStress] registration=%.2f ms indexingWait=%d ticks continuousReception=600 ticks", registrationNanos / 1_000_000.0, indexTicks);
             return String.format(Locale.ROOT, "[FreqStress] registration=%.2f ms indexingWait=%d ticks TX->RX=%.3f us/query RX->TX=%.3f us/query peakQueryBatch=%.3f ms totalQueries=%d", registrationNanos / 1_000_000.0, indexTicks, txUs, rxUs, maxQueryTickNanos / 1_000_000.0, totalTxQueries + totalRxQueries);
+        }
+
+        private static FrequencySignal threadedSignal(int index, boolean alternate) {
+            double frequency = (index & 7) == 0 ? THREADED_FREQUENCY + 20_000.0 : THREADED_FREQUENCY + (alternate ? 2_000.0 : 0.0);
+            double bandwidth = (index & 7) == 0 ? 50_000.0 : (index & 3) == 0 ? 4_000.0 : 0.0;
+            return new FrequencySignal(frequency, 1.0, 0.0, 299_792_458.0, bandwidth);
+        }
+
+        private final class Probe implements FrequencyReceptionBatchConsumer {
+            final int index;
+            Probe(int index) { this.index = index; }
+            @Override public void accept(FrequencyReceptionBatch batch) {
+                if (state != State.MEASURING && state != State.DRAINING) return;
+                threadedCallbacks++;
+                threadedResults += batch.size();
+                if (batch.size() == 0) threadedEmpty++;
+                long age = Math.max(0L, level.getGameTime() - batch.capturedTick());
+                threadedTotalAgeTicks += age;
+                threadedMaxAgeTicks = Math.max(threadedMaxAgeTicks, age);
+                if (age > 2L) threadedLateCallbacks++;
+            }
+        }
+
+        void runThreaded(boolean measured) {
+            long started = System.nanoTime();
+            int tick = warmupTicks + measuredTicks;
+            if ((tick % 10) == 0) {
+                for (int j = 0; j < 4; j++) {
+                    int i = (tick * 17 + j * 89) % targetCount;
+                    Tx emitter = tx[i];
+                    emitter.signal = threadedSignal(i, ((tick / 10) & 1) != 0);
+                    engine.updateEmitter(emitter);
+                    tx[(i + 19) % targetCount].enabled = ((tick / 10) & 1) == 0;
+                }
+                for (int i = 0; i < THREADED_PROBES; i += 8) {
+                    Rx receiver = rx[i];
+                    receiver.frequency = THREADED_FREQUENCY + ((tick / 10) & 1) * 2_000.0;
+                    engine.updateReceiverSubscription(receiver);
+                }
+            }
+            for (int i = 0; i < THREADED_PROBES; i++) {
+                engine.receiveInRange(rx[i], THREADED_RANGE, probes[i]);
+            }
+            long elapsed = System.nanoTime() - started;
+            if (measured) {
+                threadedSubmitted += THREADED_PROBES;
+                threadedSubmitNanos += elapsed;
+                threadedMaxSubmitNanos = Math.max(threadedMaxSubmitNanos, elapsed);
+            }
+        }
+
+        void finish() {
+            state = State.COMPLETE;
+            LOGGER.info("{}", statusLine());
+            LOGGER.info("{}", timingLine());
+            if (threaded) LOGGER.info("{}", threadedLine());
+            var player = level.getServer().getPlayerList().getPlayer(requester);
+            if (player != null) {
+                player.sendSystemMessage(Component.literal("[FreqStress] COMPLETE. /freqstress status for results; /freqstress stop to clean up."));
+                player.sendSystemMessage(Component.literal(timingLine()));
+                if (threaded) player.sendSystemMessage(Component.literal(threadedLine()));
+            }
+        }
+
+        String threadedLine() {
+            double averageAge = threadedCallbacks == 0 ? 0.0 : (double) threadedTotalAgeTicks / threadedCallbacks;
+            double averageSubmitMs = measuredTicks == 0 ? 0.0 : threadedSubmitNanos * 1e-6 / measuredTicks;
+            FrequencyEngineDiagnostics.ReceptionState now = FrequencyEngineDiagnostics.receptionState(engine);
+            return String.format(Locale.ROOT, "[FreqStress] THREADED_CONTINUOUS submitted=%d callbacks=%d results=%d empty=%d avgAgeTicks=%.3f maxAgeTicks=%d over2Tick=%d avgSubmitMainMs=%.3f maxSubmitMainMs=%.3f pending=%d superseded=%d staleRetries=%d drainTicks=%d", threadedSubmitted, threadedCallbacks, threadedResults, threadedEmpty, averageAge, threadedMaxAgeTicks, threadedLateCallbacks, averageSubmitMs, threadedMaxSubmitNanos * 1e-6, now.pending(), now.superseded() - initialReception.superseded(), now.staleRetries() - initialReception.staleRetries(), drainTicks);
         }
 
         void requestStop() {

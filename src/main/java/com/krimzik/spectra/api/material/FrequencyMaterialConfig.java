@@ -25,7 +25,7 @@ public final class FrequencyMaterialConfig {
     private static volatile double receiverNoisePower;
 
     private static final int LOGICAL_PROCESSORS = Math.max(1, Runtime.getRuntime().availableProcessors());
-    private static final int DEFAULT_THREADS = Math.min(8, LOGICAL_PROCESSORS / 2);
+    private static final int DEFAULT_THREADS = Math.min(6, LOGICAL_PROCESSORS / 2);
 
     private static final ModConfigSpec.IntValue THREADS;
     private static volatile int workerThreads = DEFAULT_THREADS;

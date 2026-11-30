@@ -24,19 +24,9 @@ class FrequencySignalVisualizationTest {
     }
 
     @Test
-    void enforcesHardTwentySignalLimit() {
-        assertEquals(20, FrequencySignalVisualization.MAX_SIGNALS);
-        assertFalse(FrequencySignalVisualization.exceedsLimit(0));
-        assertFalse(FrequencySignalVisualization.exceedsLimit(1));
-        assertFalse(FrequencySignalVisualization.exceedsLimit(20));
-        assertTrue(FrequencySignalVisualization.exceedsLimit(21));
-    }
-
-    @Test
-    void replyLimitsTraceCount() {
+    void allowsMoreThanTwentySignalTraces() {
         var pos = new BlockPos(0, 64, 0);
-        assertEquals(20, new FrequencySignalVisualization.Reply(pos, FrequencySignalVisualization.OK, 20, Collections.nCopies(20, trace(pos))).traces().size());
-        assertThrows(IllegalArgumentException.class, () -> new FrequencySignalVisualization.Reply(pos, FrequencySignalVisualization.OK, 21, Collections.nCopies(21, trace(pos))));
+        assertEquals(100, new FrequencySignalVisualization.Reply(pos, FrequencySignalVisualization.OK, 100, Collections.nCopies(100, trace(pos))).traces().size());
     }
 
     @Test
@@ -63,13 +53,12 @@ class FrequencySignalVisualizationTest {
     }
 
     @Test
-    void movingViewRefreshesFrequentlyWithoutRemovingSignalCap() {
+    void crowdedViewRefreshesLessFrequently() {
         assertEquals(4, FrequencySignalVisualization.refreshInterval(0));
         assertEquals(4, FrequencySignalVisualization.refreshInterval(1));
         assertEquals(4, FrequencySignalVisualization.refreshInterval(4));
         assertEquals(10, FrequencySignalVisualization.refreshInterval(5));
         assertEquals(10, FrequencySignalVisualization.refreshInterval(20));
-        assertTrue(FrequencySignalVisualization.exceedsLimit(21));
     }
 
     @Test
@@ -79,9 +68,9 @@ class FrequencySignalVisualizationTest {
         BlockPos plot = new BlockPos(32_000_000, 70, 32_000_000);
         Vec3 plotCenter = Vec3.atCenterOf(plot);
 
-        assertTrue(viewer.distanceToSqr(plotCenter) > 24.0 * 24.0);
+        assertTrue(viewer.distanceToSqr(plotCenter) > 256.0 * 256.0);
         try (MockedStatic<FrequencySpace> space = mockStatic(FrequencySpace.class)) {
-            space.when(() -> FrequencySpace.distanceSquaredMeters(level, viewer, plotCenter)).thenReturn(4.0, 625.0);
+            space.when(() -> FrequencySpace.distanceSquaredMeters(level, viewer, plotCenter)).thenReturn(4.0, 66_049.0);
             assertTrue(FrequencySignalVisualization.withinViewerRange(level, viewer, plot));
             assertFalse(FrequencySignalVisualization.withinViewerRange(level, viewer, plot));
             space.verify(() -> FrequencySpace.distanceSquaredMeters(level, viewer, plotCenter), times(2));
