@@ -134,7 +134,7 @@ public final class WavePathMaterialBatchDiagnostic {
 
     private static boolean zeroLossBounds(FrequencyMaterialWorldSnapshot snapshot, WavePathGeometry.Point[] tx, WavePathGeometry.Point[] rx) {
         var lookup = FrequencyMaterialRules.frequencyLossLookup(FREQUENCY);
-        if (lookup.airLoss(snapshot.airLoss()) != 0.0 || lookup.airLoss(snapshot.effectiveAirLoss()) != 0.0) return false;
+        if ((lookup == null ? snapshot.airLoss() : lookup.airLoss(snapshot.airLoss())) != 0.0 || (lookup == null ? snapshot.effectiveAirLoss() : lookup.airLoss(snapshot.effectiveAirLoss())) != 0.0) return false;
         double minX = Double.POSITIVE_INFINITY, minY = minX, minZ = minX;
         double maxX = Double.NEGATIVE_INFINITY, maxY = maxX, maxZ = maxX;
         for (var endpoints : new WavePathGeometry.Point[][]{tx, rx}) {
@@ -158,7 +158,7 @@ public final class WavePathMaterialBatchDiagnostic {
                     var section = chunk.section(sectionIndex);
                     if (section == null) return false;
                     var cell = section.cell(x & 15, y & 15, z & 15);
-                    if (cell == null || lookup.loss(cell.profileIndex(), cell.lossDbPerMeter()) != 0.0) return false;
+                    if (cell == null || (lookup == null ? cell.lossDbPerMeter() : lookup.loss(cell.profileIndex(), cell.lossDbPerMeter())) != 0.0) return false;
                 }
             }
         } catch (IllegalStateException exception) {
@@ -200,7 +200,7 @@ public final class WavePathMaterialBatchDiagnostic {
 
     static WaveLosslessRegion reflectionRegion(FrequencyMaterialWorldSnapshot snapshot, WavePathGeometry.Point[] tx, WavePathGeometry.Point[] rx) {
         var lookup = FrequencyMaterialRules.frequencyLossLookup(FREQUENCY);
-        if (lookup.airLoss(snapshot.airLoss()) != 0.0 || lookup.airLoss(snapshot.effectiveAirLoss()) != 0.0) return null;
+        if ((lookup == null ? snapshot.airLoss() : lookup.airLoss(snapshot.airLoss())) != 0.0 || (lookup == null ? snapshot.effectiveAirLoss() : lookup.airLoss(snapshot.effectiveAirLoss())) != 0.0) return null;
         return WaveLosslessRegion.expand(tx, rx, (x, y, z) -> {
             if (y < snapshot.minY() || y >= snapshot.maxY()) return -1;
             try {
@@ -212,7 +212,7 @@ public final class WavePathMaterialBatchDiagnostic {
                 if (section == null) return -1;
                 var cell = section.cell(x & 15, y & 15, z & 15);
                 if (cell == null) return -1;
-                double loss = lookup.loss(cell.profileIndex(), cell.lossDbPerMeter());
+                double loss = lookup == null ? cell.lossDbPerMeter() : lookup.loss(cell.profileIndex(), cell.lossDbPerMeter());
                 return loss == 0.0 ? 0 : Double.isFinite(loss) && loss > 0.0 ? 1 : -1;
             } catch (IllegalStateException exception) {
                 return -1;
