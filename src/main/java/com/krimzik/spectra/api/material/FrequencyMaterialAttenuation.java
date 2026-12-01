@@ -90,6 +90,7 @@ public final class FrequencyMaterialAttenuation {
         long steps;
         long regionChecks;
         long regionFallbacks;
+        long adaptiveRegionBypasses;
         long materialSegments;
         long twoBlockChecks;
         long twoBlockSkips;
@@ -105,7 +106,7 @@ public final class FrequencyMaterialAttenuation {
 
         @Override
         public String toString() {
-            return "paths=" + paths + " unloadedChunks=" + unloadedChunks + " sections=" + sections + " uniformSections=" + uniformSections + " uniformRegions=" + uniformRegions + " blockReads=" + blockReads + " sameSectionPaths=" + sameSectionPaths + " sameRegionPaths=" + sameRegionPaths + " steps=" + steps + " regionChecks=" + regionChecks + " regionFallbacks=" + regionFallbacks + " materialSegments=" + materialSegments + " twoBlockChecks=" + twoBlockChecks + " twoBlockSkips=" + twoBlockSkips + " twoBlockBuilds=" + twoBlockBuilds + " twoBlockBuildReads=" + twoBlockBuildReads + " uniformEightRegions=" + uniformEightRegions;
+            return "paths=" + paths + " unloadedChunks=" + unloadedChunks + " sections=" + sections + " uniformSections=" + uniformSections + " uniformRegions=" + uniformRegions + " blockReads=" + blockReads + " sameSectionPaths=" + sameSectionPaths + " sameRegionPaths=" + sameRegionPaths + " steps=" + steps + " regionChecks=" + regionChecks + " regionFallbacks=" + regionFallbacks + " adaptiveRegionBypasses=" + adaptiveRegionBypasses + " materialSegments=" + materialSegments + " twoBlockChecks=" + twoBlockChecks + " twoBlockSkips=" + twoBlockSkips + " twoBlockBuilds=" + twoBlockBuilds + " twoBlockBuildReads=" + twoBlockBuildReads + " uniformEightRegions=" + uniformEightRegions;
         }
     }
 
@@ -254,8 +255,12 @@ public final class FrequencyMaterialAttenuation {
     }
 
     static double snapshotWaveLossDb(FrequencyMaterialWorldSnapshot snapshot, double startX, double startY, double startZ, double endX, double endY, double endZ, double distance, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss) {
+        return snapshotWaveLossDb(snapshot, startX, startY, startZ, endX, endY, endZ, distance, frequencyLoss, false);
+    }
+
+    static double snapshotWaveLossDb(FrequencyMaterialWorldSnapshot snapshot, double startX, double startY, double startZ, double endX, double endY, double endZ, double distance, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss, boolean adaptiveRegions) {
         try {
-            return scanSnapshot(snapshot, startX, startY, startZ, endX, endY, endZ, false, null, distance, frequencyLoss, true);
+            return scanSnapshot(snapshot, startX, startY, startZ, endX, endY, endZ, false, null, distance, frequencyLoss, true, adaptiveRegions);
         } catch (IllegalStateException exception) {
             return Double.NaN;
         }
@@ -271,11 +276,15 @@ public final class FrequencyMaterialAttenuation {
     }
 
     static double factorSnapshotWavePath(FrequencyMaterialWorldSnapshot snapshot, double startX, double startY, double startZ, double bendX, double bendY, double bendZ, double endX, double endY, double endZ, double firstDistance, double secondDistance, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss) {
+        return factorSnapshotWavePath(snapshot, startX, startY, startZ, bendX, bendY, bendZ, endX, endY, endZ, firstDistance, secondDistance, frequencyLoss, false);
+    }
+
+    static double factorSnapshotWavePath(FrequencyMaterialWorldSnapshot snapshot, double startX, double startY, double startZ, double bendX, double bendY, double bendZ, double endX, double endY, double endZ, double firstDistance, double secondDistance, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss, boolean adaptiveRegions) {
         if (!snapshot.enabled()) return 1.0;
         if (frequencyLoss == null) frequencyLoss = FrequencyMaterialRules.activeFrequencyLookup();
-        double first = snapshotWaveLossDb(snapshot, startX, startY, startZ, bendX, bendY, bendZ, firstDistance, frequencyLoss);
+        double first = snapshotWaveLossDb(snapshot, startX, startY, startZ, bendX, bendY, bendZ, firstDistance, frequencyLoss, adaptiveRegions);
         if (Double.isNaN(first) || first < 0.0) return Double.NaN;
-        double second = snapshotWaveLossDb(snapshot, bendX, bendY, bendZ, endX, endY, endZ, secondDistance, frequencyLoss);
+        double second = snapshotWaveLossDb(snapshot, bendX, bendY, bendZ, endX, endY, endZ, secondDistance, frequencyLoss, adaptiveRegions);
         if (Double.isNaN(second) || second < 0.0) return Double.NaN;
         return waveAmplitudeFactor(first + second);
     }
@@ -351,6 +360,10 @@ public final class FrequencyMaterialAttenuation {
     }
 
     private static double scanSnapshot(FrequencyMaterialWorldSnapshot world, double startX, double startY, double startZ, double endX, double endY, double endZ, boolean relativeToAir, MaterialSegmentConsumer consumer, double precomputedDistance, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss, boolean lossOnly) {
+        return scanSnapshot(world, startX, startY, startZ, endX, endY, endZ, relativeToAir, consumer, precomputedDistance, frequencyLoss, lossOnly, false);
+    }
+
+    private static double scanSnapshot(FrequencyMaterialWorldSnapshot world, double startX, double startY, double startZ, double endX, double endY, double endZ, boolean relativeToAir, MaterialSegmentConsumer consumer, double precomputedDistance, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss, boolean lossOnly, boolean adaptiveRegions) {
         TraversalStats stats = ACTIVE_STATS.get();
         long scannerStarted = stats == null ? 0L : System.nanoTime();
 
@@ -386,6 +399,7 @@ public final class FrequencyMaterialAttenuation {
                 return lossOnly ? 0.0 : 1.0;
             }
 
+            boolean shortVoxelPath = adaptiveRegions && lossOnly && consumer == null && distance <= 8.0;
             int sx = Double.compare(dx, 0.0);
             int sy = Double.compare(dy, 0.0);
             int sz = Double.compare(dz, 0.0);
@@ -598,9 +612,13 @@ public final class FrequencyMaterialAttenuation {
                     if (grid != null && (!(regionLoss >= 0.0) || (needsMaterial && regionMaterial == null) || (frequencyLoss != null && uniformSectionProfileIndex < 0))) {
                         long gridLookupStarted = stats == null ? 0L : System.nanoTime();
 
-                        int region = grid.region(x & 15, y & 15, z & 15);
-                        if (stats != null && (region < 0 || region < 0x1000)) {
-                            stats.twoBlockChecks++;
+                        int region;
+                        if (shortVoxelPath) {
+                            region = -1;
+                            if (stats != null) stats.adaptiveRegionBypasses++;
+                        } else {
+                            region = grid.region(x & 15, y & 15, z & 15);
+                            if (stats != null && region < 0x1000) stats.twoBlockChecks++;
                         }
 
                         if (region >= 0) {

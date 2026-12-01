@@ -38,8 +38,16 @@ public final class WaveMultipathMath {
             return Math.fma(real, real, imaginary * imaginary);
         }
 
+        double phaseRadians() {
+            return Math.atan2(imaginary, real);
+        }
+
+        int pathCount() {
+            return paths;
+        }
+
         public Result result() {
-            return new Result(amplitude(), Math.atan2(imaginary, real), power(), paths);
+            return new Result(amplitude(), phaseRadians(), power(), pathCount());
         }
     }
 }

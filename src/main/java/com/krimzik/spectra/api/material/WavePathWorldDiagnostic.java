@@ -29,6 +29,8 @@ public final class WavePathWorldDiagnostic {
     private static final double FREQUENCY = 915_000_000.0;
     private static final double SPEED = 299_792_458.0;
     private static final int SAMPLES = 64;
+    private static final int WARMUP_ROUNDS = 8;
+    private static final int MEASURE_ROUNDS = 16;
     private static volatile double checksum;
 
     private WavePathWorldDiagnostic() {}
@@ -37,15 +39,18 @@ public final class WavePathWorldDiagnostic {
     public static void register(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("spectra_profile_waves")
                 .requires(source -> source.hasPermission(2))
-                .executes(context -> run(context.getSource().getLevel(), context.getSource().getPosition(), context.getSource(), false))
-                .then(Commands.literal("geometry").executes(context -> run(context.getSource().getLevel(), context.getSource().getPosition(), context.getSource(), true))));
+                .executes(context -> run(context.getSource().getLevel(), context.getSource().getPosition(), context.getSource(), false, 0))
+                .then(Commands.literal("geometry")
+                        .executes(context -> run(context.getSource().getLevel(), context.getSource().getPosition(), context.getSource(), true, 0))
+                        .then(Commands.literal("compare").executes(context -> run(context.getSource().getLevel(), context.getSource().getPosition(), context.getSource(), true, 1)))
+                        .then(Commands.literal("reuse").executes(context -> run(context.getSource().getLevel(), context.getSource().getPosition(), context.getSource(), true, 2)))));
     }
 
     private static WavePathGeometry.Point point(Vec3 value) {
         return new WavePathGeometry.Point(value.x, value.y, value.z);
     }
 
-    private static int run(ServerLevel level, Vec3 origin, net.minecraft.commands.CommandSourceStack source, boolean geometryMode) {
+    private static int run(ServerLevel level, Vec3 origin, net.minecraft.commands.CommandSourceStack source, boolean geometryMode, int comparisonMode) {
         if (!level.getServer().isSameThread()) {
             throw new IllegalStateException("Wave profiling must start on the server thread");
         }
@@ -109,22 +114,7 @@ public final class WavePathWorldDiagnostic {
         double planeMs = (System.nanoTime() - planeStarted) * 1.0e-6;
 
         var frequencyLoss = FrequencyMaterialRules.frequencyLossLookup(FREQUENCY);
-        WavePathSolver.PathTransmission transmission = new WavePathSolver.PathTransmission() {
-            @Override
-            public double factor(WavePathGeometry.Point from, WavePathGeometry.Point to) {
-                return factor(from, to, Double.NaN);
-            }
-
-            @Override
-            public double factor(WavePathGeometry.Point from, WavePathGeometry.Point to, double distance) {
-                return FrequencyMaterialAttenuation.waveAmplitudeFactor(FrequencyMaterialAttenuation.snapshotWaveLossDb(snapshot, from.x(), from.y(), from.z(), to.x(), to.y(), to.z(), distance, frequencyLoss));
-            }
-
-            @Override
-            public double reflectedFactor(WavePathGeometry.Point from, double bounceX, double bounceY, double bounceZ, WavePathGeometry.Point to, double firstDistance, double secondDistance) {
-                return FrequencyMaterialAttenuation.factorSnapshotWavePath(snapshot, from.x(), from.y(), from.z(), bounceX, bounceY, bounceZ, to.x(), to.y(), to.z(), firstDistance, secondDistance, frequencyLoss);
-            }
-        };
+        WavePathSolver.PathTransmission transmission = transmission(snapshot, frequencyLoss, false);
 
         WavePathGeometry.Point[] tx = new WavePathGeometry.Point[SAMPLES];
         WavePathGeometry.Point[] rx = new WavePathGeometry.Point[SAMPLES];
@@ -196,7 +186,161 @@ public final class WavePathWorldDiagnostic {
                     stats.gridPreparationNanos * 1.0e-3, stats.gridLookupNanos * 1.0e-3,
                     stats.boundaryNanos * 1.0e-3, stats.attenuationNanos * 1.0e-3));
         }
+        if (comparisonMode == 1) {
+            compareRegions(tx, rx, preparedSurfaces, maxPaths, transmission, transmission(snapshot, frequencyLoss, true));
+        } else if (comparisonMode == 2) {
+            compareDirectReuse(tx, rx, preparedSurfaces, maxPaths, transmission);
+        }
         source.sendSuccess(() -> Component.literal("Wave path profile complete. Results in latest.log."), false);
         return 1;
+    }
+
+    private static WavePathSolver.PathTransmission transmission(FrequencyMaterialWorldSnapshot snapshot, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss, boolean adaptiveRegions) {
+        return new WavePathSolver.PathTransmission() {
+            @Override
+            public double factor(WavePathGeometry.Point from, WavePathGeometry.Point to) {
+                return factor(from, to, Double.NaN);
+            }
+
+            @Override
+            public double factor(WavePathGeometry.Point from, WavePathGeometry.Point to, double distance) {
+                return FrequencyMaterialAttenuation.waveAmplitudeFactor(FrequencyMaterialAttenuation.snapshotWaveLossDb(snapshot,
+                        from.x(), from.y(), from.z(), to.x(), to.y(), to.z(), distance, frequencyLoss, adaptiveRegions));
+            }
+
+            @Override
+            public double reflectedFactor(WavePathGeometry.Point from, double bounceX, double bounceY, double bounceZ, WavePathGeometry.Point to, double firstDistance, double secondDistance) {
+                return FrequencyMaterialAttenuation.factorSnapshotWavePath(snapshot, from.x(), from.y(), from.z(), bounceX, bounceY, bounceZ, to.x(), to.y(), to.z(), firstDistance, secondDistance, frequencyLoss, adaptiveRegions);
+            }
+        };
+    }
+
+    private static void compareRegions(WavePathGeometry.Point[] tx, WavePathGeometry.Point[] rx, WavePathSolver.PreparedSurfaces surfaces, int maxPaths, WavePathSolver.PathTransmission baseline, WavePathSolver.PathTransmission adaptive) {
+        int mismatches = 0;
+        double maxAmplitudeError = 0.0;
+        for (int i = 0; i < tx.length; i++) {
+            var a = WavePathSolver.evaluatePrepared(tx[i], rx[i], FREQUENCY, SPEED, 1.0, 0.0, maxPaths, surfaces, baseline);
+            var b = WavePathSolver.evaluatePrepared(tx[i], rx[i], FREQUENCY, SPEED, 1.0, 0.0, maxPaths, surfaces, adaptive);
+            if (!equivalent(a, b)) mismatches++;
+            if (Double.isFinite(a.amplitude()) && Double.isFinite(b.amplitude())) {
+                maxAmplitudeError = Math.max(maxAmplitudeError, Math.abs(a.amplitude() - b.amplitude()));
+            }
+        }
+        for (int round = 0; round < WARMUP_ROUNDS; round++) {
+            if ((round & 1) == 0) {
+                measureRegions(tx, rx, surfaces, maxPaths, baseline);
+                measureRegions(tx, rx, surfaces, maxPaths, adaptive);
+            } else {
+                measureRegions(tx, rx, surfaces, maxPaths, adaptive);
+                measureRegions(tx, rx, surfaces, maxPaths, baseline);
+            }
+        }
+        long[] baselineNanos = new long[MEASURE_ROUNDS];
+        long[] adaptiveNanos = new long[MEASURE_ROUNDS];
+        for (int round = 0; round < MEASURE_ROUNDS; round++) {
+            if ((round & 1) == 0) {
+                baselineNanos[round] = measureRegions(tx, rx, surfaces, maxPaths, baseline);
+                adaptiveNanos[round] = measureRegions(tx, rx, surfaces, maxPaths, adaptive);
+            } else {
+                adaptiveNanos[round] = measureRegions(tx, rx, surfaces, maxPaths, adaptive);
+                baselineNanos[round] = measureRegions(tx, rx, surfaces, maxPaths, baseline);
+            }
+        }
+        Arrays.sort(baselineNanos);
+        Arrays.sort(adaptiveNanos);
+        double baselineUs = median(baselineNanos) * 1.0e-3 / tx.length;
+        double adaptiveUs = median(adaptiveNanos) * 1.0e-3 / tx.length;
+        LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVES] REGION_COMPARISON maxPaths=%d shortSegmentMeters=8 warmupPairsPerMode=%d measuredPairsPerMode=%d baselineMedianUsPerPair=%.3f adaptiveMedianUsPerPair=%.3f baselineP95BatchUsPerPair=%.3f adaptiveP95BatchUsPerPair=%.3f mismatches=%d maxAmplitudeError=%.12g stageProfiling=false", maxPaths, WARMUP_ROUNDS * tx.length, MEASURE_ROUNDS * tx.length, baselineUs, adaptiveUs, baselineNanos[(MEASURE_ROUNDS * 95 + 99) / 100 - 1] * 1.0e-3 / tx.length, adaptiveNanos[(MEASURE_ROUNDS * 95 + 99) / 100 - 1] * 1.0e-3 / tx.length, mismatches, maxAmplitudeError));
+        for (int mode = 0; mode < 2; mode++) {
+            var stats = FrequencyMaterialAttenuation.beginTraversalStats();
+            try {
+                measureRegions(tx, rx, surfaces, maxPaths, mode == 0 ? baseline : adaptive);
+            } finally {
+                FrequencyMaterialAttenuation.endTraversalStats();
+            }
+            LOGGER.info("[SPECTRA-WAVES] REGION_TRAVERSAL mode={} samplePairs={} {}", mode == 0 ? "baseline" : "adaptive", tx.length, stats);
+        }
+    }
+
+    private static long measureRegions(WavePathGeometry.Point[] tx, WavePathGeometry.Point[] rx, WavePathSolver.PreparedSurfaces surfaces, int maxPaths, WavePathSolver.PathTransmission transmission) {
+        double sum = 0.0;
+        long started = System.nanoTime();
+        for (int i = 0; i < tx.length; i++) {
+            var result = WavePathSolver.evaluatePrepared(tx[i], rx[i], FREQUENCY, SPEED, 1.0, 0.0, maxPaths, surfaces, transmission);
+            if (Double.isFinite(result.amplitude())) sum += result.amplitude();
+        }
+        long elapsed = System.nanoTime() - started;
+        checksum += sum;
+        return elapsed;
+    }
+
+    private static void compareDirectReuse(WavePathGeometry.Point[] tx, WavePathGeometry.Point[] rx, WavePathSolver.PreparedSurfaces surfaces, int maxPaths, WavePathSolver.PathTransmission transmission) {
+        double[] amplitudes = new double[tx.length];
+        double[] delays = new double[tx.length];
+        long started = System.nanoTime();
+        for (int i = 0; i < tx.length; i++) {
+            double distance = tx[i].distanceTo(rx[i]);
+            double factor = transmission.factor(tx[i], rx[i], distance);
+            amplitudes[i] = Double.isFinite(factor) && factor >= 0.0 && factor <= 1.0 ? factor / Math.max(1.0, distance) : Double.NaN;
+            delays[i] = distance / SPEED;
+        }
+        double preparationUs = (System.nanoTime() - started) * 1.0e-3;
+        int mismatches = 0;
+        for (int i = 0; i < tx.length; i++) {
+            var baseline = WavePathSolver.evaluatePrepared(tx[i], rx[i], FREQUENCY, SPEED, 1.0, 0.0, maxPaths, surfaces, transmission);
+            var reused = WavePathSolver.evaluatePreparedWithDirectArrival(tx[i], rx[i], FREQUENCY, SPEED, 1.0, 0.0,
+                    maxPaths, surfaces, transmission, amplitudes[i], delays[i]);
+            if (!equivalent(baseline, reused)) mismatches++;
+        }
+        long[][] nanos = new long[2][MEASURE_ROUNDS];
+        for (int round = 0; round < WARMUP_ROUNDS + MEASURE_ROUNDS; round++) {
+            for (int order = 0; order < 2; order++) {
+                int mode = (round + order) & 1;
+                long elapsed = mode == 0 ? measureRegions(tx, rx, surfaces, maxPaths, transmission) : measureDirectReuse(tx, rx, surfaces, maxPaths, transmission, amplitudes, delays);
+                if (round >= WARMUP_ROUNDS) nanos[mode][round - WARMUP_ROUNDS] = elapsed;
+            }
+        }
+        Arrays.sort(nanos[0]);
+        Arrays.sort(nanos[1]);
+        LOGGER.info(String.format(Locale.ROOT,
+                "[SPECTRA-WAVES] DIRECT_REUSE_COMPARISON maxPaths=%d warmupPairsPerMode=%d measuredPairsPerMode=%d directPreparationUs=%.3f baselineMedianUsPerPair=%.3f reuseMedianUsPerPair=%.3f baselineP95BatchUsPerPair=%.3f reuseP95BatchUsPerPair=%.3f mismatches=%d stageProfiling=false reuseExcludesDirectPreparation=true",
+                maxPaths, WARMUP_ROUNDS * tx.length, MEASURE_ROUNDS * tx.length, preparationUs,
+                median(nanos[0]) * 1.0e-3 / tx.length, median(nanos[1]) * 1.0e-3 / tx.length,
+                nanos[0][(MEASURE_ROUNDS * 95 + 99) / 100 - 1] * 1.0e-3 / tx.length,
+                nanos[1][(MEASURE_ROUNDS * 95 + 99) / 100 - 1] * 1.0e-3 / tx.length, mismatches));
+        var stats = FrequencyMaterialAttenuation.beginTraversalStats();
+        try {
+            measureDirectReuse(tx, rx, surfaces, maxPaths, transmission, amplitudes, delays);
+        } finally {
+            FrequencyMaterialAttenuation.endTraversalStats();
+        }
+        LOGGER.info("[SPECTRA-WAVES] DIRECT_REUSE_TRAVERSAL samplePairs={} {}", tx.length, stats);
+    }
+
+    private static long measureDirectReuse(WavePathGeometry.Point[] tx, WavePathGeometry.Point[] rx, WavePathSolver.PreparedSurfaces surfaces, int maxPaths, WavePathSolver.PathTransmission transmission, double[] amplitudes, double[] delays) {
+        double sum = 0.0;
+        long started = System.nanoTime();
+        for (int i = 0; i < tx.length; i++) {
+            var result = WavePathSolver.evaluatePreparedWithDirectArrival(tx[i], rx[i], FREQUENCY, SPEED, 1.0, 0.0, maxPaths, surfaces, transmission, amplitudes[i], delays[i]);
+            if (Double.isFinite(result.amplitude())) sum += result.amplitude();
+        }
+        long elapsed = System.nanoTime() - started;
+        checksum += sum;
+        return elapsed;
+    }
+
+    private static double median(long[] values) {
+        return (values[values.length / 2 - 1] + values[values.length / 2]) * 0.5;
+    }
+
+    private static boolean equivalent(WavePathSolver.Result a, WavePathSolver.Result b) {
+        if (a.paths() != b.paths()) return false;
+        if (!Double.isFinite(a.amplitude()) || !Double.isFinite(b.amplitude())) {
+            return Double.compare(a.amplitude(), b.amplitude()) == 0 && Double.compare(a.power(), b.power()) == 0 && Double.compare(a.phaseRadians(), b.phaseRadians()) == 0;
+        }
+        double scale = Math.max(1.0e-12, Math.max(a.amplitude(), b.amplitude()));
+        double real = a.amplitude() * Math.cos(a.phaseRadians()) - b.amplitude() * Math.cos(b.phaseRadians());
+        double imaginary = a.amplitude() * Math.sin(a.phaseRadians()) - b.amplitude() * Math.sin(b.phaseRadians());
+        return Math.hypot(real, imaginary) <= 1.0e-9 * scale && Math.abs(a.power() - b.power()) <= 1.0e-9 * Math.max(1.0e-24, Math.max(a.power(), b.power()));
     }
 }

@@ -311,8 +311,7 @@ class WavePathSolverTest {
                     }
 
                     @Override
-                    public double reflectedFactor(WavePathGeometry.Point a, double x, double y, double z,
-                                                  WavePathGeometry.Point b, double firstDistance, double secondDistance) {
+                    public double reflectedFactor(WavePathGeometry.Point a, double x, double y, double z, WavePathGeometry.Point b, double firstDistance, double secondDistance) {
                         var bounce = p(x, y, z);
                         assertEquals(a.distanceTo(bounce), firstDistance, 1e-12);
                         assertEquals(bounce.distanceTo(b), secondDistance, 1e-12);
@@ -323,5 +322,42 @@ class WavePathSolverTest {
                 });
         assertEquals(2, result.paths());
         assertEquals(1, calls.get());
+    }
+
+    @Test
+    void precomputedDirectArrivalMatchesOrdinarySolverWithoutRepeatingTraversal() {
+        var tx = p(-3, 3, 0);
+        var rx = p(3, 3, 0);
+        var surfaces = WavePathSolver.prepareSurfaces(List.of(floor(-0.8)));
+        AtomicInteger calls = new AtomicInteger();
+        WavePathSolver.PathTransmission transmission = (a, b) -> {
+            calls.incrementAndGet();
+            return 0.75;
+        };
+        var baseline = WavePathSolver.evaluatePrepared(tx, rx, 100.0, 300.0, 6.0, 0.7, 4, surfaces, transmission);
+        assertEquals(3, calls.get());
+        calls.set(0);
+        var reused = WavePathSolver.evaluatePreparedWithDirectArrival(tx, rx, 100.0, 300.0, 6.0, 0.7, 4, surfaces, transmission, 0.75, 6.0 / 300.0);
+        assertEquals(2, calls.get());
+        assertTrue(baseline.equals(reused));
+    }
+
+    @Test
+    void precomputedDirectArrivalDoesNotQueryMaterialsInDirectOnlyMode() {
+        var result = WavePathSolver.evaluatePreparedWithDirectArrival(p(0, 0, 0), p(3, 0, 0), 100.0, 300.0, 1.0, 0.7, 1, WavePathSolver.prepareSurfaces(List.of()), (a, b) -> { throw new AssertionError("Unexpected material traversal"); }, 0.2, 0.01);
+        assertEquals(1, result.paths());
+        assertEquals(0.2, result.amplitude(), 1e-12);
+        assertEquals(0.7, result.phaseRadians(), 1e-12);
+    }
+
+    @Test
+    void missingDirectArrivalCanStillReceiveReflection() {
+        var tx = p(-3, 3, 0);
+        var rx = p(3, 3, 0);
+        var surfaces = WavePathSolver.prepareSurfaces(List.of(floor(0.8)));
+        var baseline = WavePathSolver.evaluatePrepared(tx, rx, 100.0, 300.0, 6.0, 0.7, 4, surfaces, (a, b) -> a.equals(tx) && b.equals(rx) ? Double.NaN : 0.75);
+        var reused = WavePathSolver.evaluatePreparedWithDirectArrival(tx, rx, 100.0, 300.0, 6.0, 0.7, 4, surfaces, (a, b) -> 0.75, Double.NaN, 0.02);
+        assertEquals(1, reused.paths());
+        assertTrue(baseline.equals(reused));
     }
 }

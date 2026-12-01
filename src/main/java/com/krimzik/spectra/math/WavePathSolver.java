@@ -294,10 +294,23 @@ public final class WavePathSolver {
 
     public static Result evaluate(WavePathGeometry.Point transmitter, WavePathGeometry.Point receiver, double frequencyHz, double propagationSpeed, double sourceAmplitude, double initialPhaseRadians, int maxPaths, List<Surface> surfaces, PathTransmission transmission) {
         Objects.requireNonNull(surfaces);
-        return evaluatePrepared(transmitter, receiver, frequencyHz, propagationSpeed, sourceAmplitude, initialPhaseRadians, maxPaths, maxPaths == 1 || sourceAmplitude == 0.0 ? EMPTY_SURFACES : prepareSurfaces(surfaces), transmission);
+        return evaluatePrepared(transmitter, receiver, frequencyHz, propagationSpeed, sourceAmplitude,
+                initialPhaseRadians, maxPaths, maxPaths == 1 || sourceAmplitude == 0.0 ? EMPTY_SURFACES : prepareSurfaces(surfaces), transmission);
     }
 
     public static Result evaluatePrepared(WavePathGeometry.Point transmitter, WavePathGeometry.Point receiver, double frequencyHz, double propagationSpeed, double sourceAmplitude, double initialPhaseRadians, int maxPaths, PreparedSurfaces surfaces, PathTransmission transmission) {
+        return evaluatePrepared(transmitter, receiver, frequencyHz, propagationSpeed, sourceAmplitude,
+                initialPhaseRadians, maxPaths, surfaces, transmission, false, Double.NaN, 0.0);
+    }
+
+    public static Result evaluatePreparedWithDirectArrival(WavePathGeometry.Point transmitter, WavePathGeometry.Point receiver, double frequencyHz, double propagationSpeed, double sourceAmplitude, double initialPhaseRadians, int maxPaths, PreparedSurfaces surfaces, PathTransmission transmission, double directAmplitude, double directDelaySeconds) {
+        if ((!Double.isNaN(directAmplitude) && (!Double.isFinite(directAmplitude) || directAmplitude < 0.0)) || !Double.isFinite(directDelaySeconds) || directDelaySeconds < 0.0) {
+            throw new IllegalArgumentException("Invalid direct arrival");
+        }
+        return evaluatePrepared(transmitter, receiver, frequencyHz, propagationSpeed, sourceAmplitude, initialPhaseRadians, maxPaths, surfaces, transmission, true, directAmplitude, directDelaySeconds);
+    }
+
+    private static Result evaluatePrepared(WavePathGeometry.Point transmitter, WavePathGeometry.Point receiver, double frequencyHz, double propagationSpeed, double sourceAmplitude, double initialPhaseRadians, int maxPaths, PreparedSurfaces surfaces, PathTransmission transmission, boolean reuseDirect, double directAmplitude, double directDelaySeconds) {
         Objects.requireNonNull(transmitter);
         Objects.requireNonNull(receiver);
         Objects.requireNonNull(surfaces);
@@ -314,20 +327,27 @@ public final class WavePathSolver {
             if (sample) profile.sampledEvaluations.increment();
         }
 
-        double directDistance = transmitter.distanceTo(receiver);
         WaveMultipathMath.Accumulator accumulator = new WaveMultipathMath.Accumulator();
-        long stageStarted = sample ? System.nanoTime() : 0L;
-        double directTransmission = transmission.factor(transmitter, receiver, directDistance);
-        if (sample) profile.transmissionNanos.add(System.nanoTime() - stageStarted);
-        if (validTransmission(directTransmission)) {
-            double directAmplitude = sourceAmplitude * directTransmission / Math.max(1.0, directDistance);
-            accumulator.add(directAmplitude, frequencyHz, directDistance / propagationSpeed, initialPhaseRadians);
+        long stageStarted;
+        if (reuseDirect) {
+            if (Double.isFinite(directAmplitude)) {
+                accumulator.add(directAmplitude, frequencyHz, directDelaySeconds, initialPhaseRadians);
+            }
+        } else {
+            double directDistance = transmitter.distanceTo(receiver);
+            stageStarted = sample ? System.nanoTime() : 0L;
+            double directTransmission = transmission.factor(transmitter, receiver, directDistance);
+            if (sample) profile.transmissionNanos.add(System.nanoTime() - stageStarted);
+            if (validTransmission(directTransmission)) {
+                accumulator.add(sourceAmplitude * directTransmission / Math.max(1.0, directDistance),
+                        frequencyHz, directDistance / propagationSpeed, initialPhaseRadians);
+            }
         }
         if (maxPaths == 1 || surfaces.planes.length == 0 || sourceAmplitude == 0.0) {
             if (profile != null) profile.directOnly.increment();
-            WaveMultipathMath.Result result = accumulator.result();
+            Result result = new Result(accumulator.amplitude(), accumulator.phaseRadians(), accumulator.power(), accumulator.pathCount());
             if (sample) profile.totalNanos.add(System.nanoTime() - totalStarted);
-            return new Result(result.amplitude(), result.phaseRadians(), result.power(), result.paths());
+            return result;
         }
 
         stageStarted = sample ? System.nanoTime() : 0L;
@@ -430,8 +450,7 @@ public final class WavePathSolver {
                 if (profile != null) profile.rejectedTransmission.increment();
                 continue;
             }
-            double amplitude = sourceAmplitude * pathTransmission
-                    * Math.abs(coefficient) / Math.max(1.0, distance);
+            double amplitude = sourceAmplitude * pathTransmission * Math.abs(coefficient) / Math.max(1.0, distance);
             if (amplitude == 0.0) {
                 continue;
             }
@@ -442,9 +461,9 @@ public final class WavePathSolver {
             added++;
         }
         if (profile != null) profile.pathsAccepted.add(added);
-        WaveMultipathMath.Result result = accumulator.result();
+        Result result = new Result(accumulator.amplitude(), accumulator.phaseRadians(), accumulator.power(), accumulator.pathCount());
         if (sample) profile.totalNanos.add(System.nanoTime() - totalStarted);
-        return new Result(result.amplitude(), result.phaseRadians(), result.power(), result.paths());
+        return result;
         } finally {
             candidates.busy = false;
         }
