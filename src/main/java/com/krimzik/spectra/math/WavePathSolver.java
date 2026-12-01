@@ -355,6 +355,57 @@ public final class WavePathSolver {
         }
     }
 
+    static final class ReceiverGeometry {
+        final PreparedSurfaces surfaces;
+        final WavePathGeometry.Point[] receivers;
+        final double[] sides, sideMin, sideMax, bounds;
+        final int regionCount;
+
+        ReceiverGeometry(PreparedSurfaces surfaces, WavePathGeometry.Point[] receivers) {
+            this.surfaces = Objects.requireNonNull(surfaces);
+            this.receivers = receivers.clone();
+            int planes = surfaces.planes.length;
+            regionCount = (receivers.length + PreparedBatch.REGION_SIZE - 1) / PreparedBatch.REGION_SIZE;
+            sides = new double[Math.multiplyExact(receivers.length, planes)];
+            sideMin = new double[Math.multiplyExact(regionCount, planes)];
+            sideMax = new double[sideMin.length];
+            bounds = new double[Math.multiplyExact(regionCount, 6)];
+        }
+
+        void refresh() {
+            int planes = surfaces.planes.length;
+            Arrays.fill(sideMin, Double.POSITIVE_INFINITY);
+            Arrays.fill(sideMax, Double.NEGATIVE_INFINITY);
+            for (int region = 0; region < regionCount; region++) {
+                int first = region * PreparedBatch.REGION_SIZE;
+                int end = Math.min(first + PreparedBatch.REGION_SIZE, receivers.length);
+                double minX = Double.POSITIVE_INFINITY, minY = minX, minZ = minX;
+                double maxX = Double.NEGATIVE_INFINITY, maxY = maxX, maxZ = maxX;
+                int offset = region * planes;
+                for (int j = first; j < end; j++) {
+                    var point = Objects.requireNonNull(receivers[j]);
+                    minX = Math.min(minX, point.x()); maxX = Math.max(maxX, point.x());
+                    minY = Math.min(minY, point.y()); maxY = Math.max(maxY, point.y());
+                    minZ = Math.min(minZ, point.z()); maxZ = Math.max(maxZ, point.z());
+                    for (int p = 0; p < planes; p++) {
+                        Surface surface = surfaces.planes[p].reference;
+                        var center = surface.center();
+                        var normal = surface.normal();
+                        double side = Math.fma(point.x() - center.x(), normal.x(), Math.fma(point.y() - center.y(), normal.y(), (point.z() - center.z()) * normal.z()));
+                        sides[j * planes + p] = side;
+                        sideMin[offset + p] = Math.min(sideMin[offset + p], side);
+                        sideMax[offset + p] = Math.max(sideMax[offset + p], side);
+                    }
+                }
+                int b = region * 6;
+                bounds[b] = minX; bounds[b + 1] = minY; bounds[b + 2] = minZ;
+                bounds[b + 3] = maxX; bounds[b + 4] = maxY; bounds[b + 5] = maxZ;
+            }
+        }
+
+        long bytes() { return 8L * (receivers.length + sides.length + sideMin.length + sideMax.length + bounds.length); }
+    }
+
     static final class PreparedBatch {
         final PreparedSurfaces surfaces;
         final BatchSource[] sources;
@@ -363,10 +414,17 @@ public final class WavePathSolver {
         private static final int REGION_SIZE = 32;
         final int regionCount;
         final int[][] regionPlanes;
-        final long possiblePlaneChecks, indexedPlaneChecks, regionIndexBytes;
+        final long possiblePlaneChecks;
+        long indexedPlaneChecks, regionIndexBytes;
+        private final ReceiverGeometry shared;
+        private final int[] scratch;
+        private DominanceScratch dominance;
+        long dominancePairs, dominanceRetries, dominanceSavedChecks;
 
         private PreparedBatch(PreparedSurfaces surfaces, BatchSource[] sources, WavePathGeometry.Point[] receivers, boolean filterRegions) {
             this.surfaces = Objects.requireNonNull(surfaces);
+            shared = null;
+            scratch = null;
             this.sources = sources.clone();
             this.receivers = receivers.clone();
             int planes = surfaces.planes.length;
@@ -447,6 +505,78 @@ public final class WavePathSolver {
             }
         }
 
+        PreparedBatch(ReceiverGeometry geometry, int sourceRows) {
+            shared = Objects.requireNonNull(geometry);
+            surfaces = geometry.surfaces;
+            receivers = geometry.receivers;
+            receiverSides = geometry.sides;
+            sources = new BatchSource[sourceRows];
+            int planes = surfaces.planes.length;
+            int size = Math.multiplyExact(sourceRows, planes);
+            sourceSides = new double[size];
+            mirrorX = new double[size];
+            mirrorY = new double[size];
+            mirrorZ = new double[size];
+            regionCount = geometry.regionCount;
+            possiblePlaneChecks = (long) sourceRows * receivers.length * planes;
+            long entries = (long) regionCount * sourceRows;
+            regionPlanes = planes == 0 || entries == 0 || entries > 1_000_000L || entries * planes > 4_000_000L ? null : new int[(int) entries][];
+            scratch = regionPlanes == null ? null : new int[planes];
+        }
+
+        void refill(BatchSource[] next) {
+            if (shared == null || next.length != sources.length) throw new IllegalArgumentException("Invalid reusable batch");
+            System.arraycopy(next, 0, sources, 0, next.length);
+            int planes = surfaces.planes.length;
+            for (int i = 0; i < sources.length; i++) {
+                var point = sources[i].position();
+                for (int p = 0; p < planes; p++) {
+                    Surface surface = surfaces.planes[p].reference;
+                    var center = surface.center();
+                    var normal = surface.normal();
+                    int slot = i * planes + p;
+                    double side = Math.fma(point.x() - center.x(), normal.x(), Math.fma(point.y() - center.y(), normal.y(), (point.z() - center.z()) * normal.z()));
+                    sourceSides[slot] = side;
+                    mirrorX[slot] = point.x() - 2.0 * side * normal.x();
+                    mirrorY[slot] = point.y() - 2.0 * side * normal.y();
+                    mirrorZ[slot] = point.z() - 2.0 * side * normal.z();
+                }
+            }
+            if (regionPlanes == null) {
+                indexedPlaneChecks = possiblePlaneChecks;
+                regionIndexBytes = 0;
+                return;
+            }
+            long checks = 0, bytes = 8L * regionPlanes.length;
+            for (int region = 0; region < regionCount; region++) {
+                int first = region * REGION_SIZE, end = Math.min(first + REGION_SIZE, receivers.length);
+                int sideOffset = region * planes, b = region * 6;
+                for (int i = 0; i < sources.length; i++) {
+                    int count = 0;
+                    for (int p = 0; p < planes; p++) {
+                        int slot = i * planes + p;
+                        if (couldReach(surfaces.planes[p], sourceSides[slot], shared.sideMin[sideOffset + p], shared.sideMax[sideOffset + p], mirrorX[slot], mirrorY[slot], mirrorZ[slot], shared.bounds[b], shared.bounds[b + 1], shared.bounds[b + 2], shared.bounds[b + 3], shared.bounds[b + 4], shared.bounds[b + 5])) scratch[count++] = p;
+                    }
+                    checks += (long) count * (end - first);
+                    int index = i * regionCount + region;
+                    if (count == planes) {
+                        regionPlanes[index] = null;
+                    } else {
+                        int[] selected = regionPlanes[index];
+                        if (selected == null || selected.length != count) regionPlanes[index] = selected = new int[count];
+                        System.arraycopy(scratch, 0, selected, 0, count);
+                        bytes += 16L + 4L * count;
+                    }
+                }
+            }
+            indexedPlaneChecks = checks;
+            regionIndexBytes = bytes;
+        }
+
+        long reusableBytes() {
+            return 8L * (sources.length + sourceSides.length + mirrorX.length + mirrorY.length + mirrorZ.length) + (scratch == null ? 0L : 4L * scratch.length) + regionIndexBytes + (dominance == null ? 0L : dominance.bytes());
+        }
+
         private static boolean couldReach(Plane plane, double sourceSide, double sideMin, double sideMax, double mx, double my, double mz, double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
             if (!Double.isFinite(sourceSide) || !Double.isFinite(sideMin) || !Double.isFinite(sideMax)) return true;
             if (sourceSide == 0.0 || (sourceSide > 0.0 && sideMax <= 0.0) || (sourceSide < 0.0 && sideMin >= 0.0)) return false;
@@ -456,8 +586,7 @@ public final class WavePathSolver {
             double far = sourceSide > 0.0 ? sideMax : -sideMin;
             if (!Double.isFinite(source + far)) return true;
             double tMin = source / (source + far), tMax = source / (source + near);
-            return overlaps(tangentU(plane.axis, mx, my, mz), tangentU(plane.axis, minX, minY, minZ), tangentU(plane.axis, maxX, maxY, maxZ), tMin, tMax, plane.minU, plane.maxU)
-                    && overlaps(tangentV(plane.axis, mx, my, mz), tangentV(plane.axis, minX, minY, minZ), tangentV(plane.axis, maxX, maxY, maxZ), tMin, tMax, plane.minV, plane.maxV);
+            return overlaps(tangentU(plane.axis, mx, my, mz), tangentU(plane.axis, minX, minY, minZ), tangentU(plane.axis, maxX, maxY, maxZ), tMin, tMax, plane.minU, plane.maxU) && overlaps(tangentV(plane.axis, mx, my, mz), tangentV(plane.axis, minX, minY, minZ), tangentV(plane.axis, maxX, maxY, maxZ), tMin, tMax, plane.minV, plane.maxV);
         }
 
         private static boolean overlaps(double mirror, double low, double high, double tMin, double tMax, double boundMin, double boundMax) {
@@ -469,6 +598,81 @@ public final class WavePathSolver {
         }
 
         int pairCount() { return Math.multiplyExact(sources.length, receivers.length); }
+    }
+
+    private static final class DominanceScratch {
+        final double[] upper;
+        final double[] top = new double[7];
+        final int[][] lists;
+        double omittedUpper;
+
+        DominanceScratch(int planes) {
+            upper = new double[planes];
+            lists = new int[planes + 1][];
+        }
+
+        int[] select(PreparedBatch batch, int sourceOffset, int region, int[] original, int required) {
+            int count = original == null ? batch.surfaces.planes.length : original.length;
+            omittedUpper = Double.NEGATIVE_INFINITY;
+            if (required == 0 || count <= required || count > 128) return original;
+            double[] bounds = batch.shared.bounds;
+            int b = region * 6;
+            Arrays.fill(top, 0, required, 0.0);
+            for (int i = 0; i < count; i++) {
+                int p = original == null ? i : original[i];
+                int slot = sourceOffset + p;
+                double mx = batch.mirrorX[slot], my = batch.mirrorY[slot], mz = batch.mirrorZ[slot];
+                if (!Double.isFinite(mx) || !Double.isFinite(my) || !Double.isFinite(mz)) return original;
+                double dx = nearest(mx, bounds[b], bounds[b + 3]);
+                double dy = nearest(my, bounds[b + 1], bounds[b + 4]);
+                double dz = nearest(mz, bounds[b + 2], bounds[b + 5]);
+                double min = Math.sqrt(Math.fma(dx, dx, Math.fma(dy, dy, dz * dz)));
+                double coefficient = batch.surfaces.planes[p].maximumCoefficient;
+                upper[i] = Math.nextUp(coefficient / Math.max(1.0, min));
+                dx = farthest(mx, bounds[b], bounds[b + 3]);
+                dy = farthest(my, bounds[b + 1], bounds[b + 4]);
+                dz = farthest(mz, bounds[b + 2], bounds[b + 5]);
+                double max = Math.sqrt(Math.fma(dx, dx, Math.fma(dy, dy, dz * dz)));
+                double estimate = coefficient / Math.max(1.0, max);
+                for (int k = 0; k < required; k++) {
+                    if (estimate > top[k]) {
+                        double displaced = top[k];
+                        top[k] = estimate;
+                        estimate = displaced;
+                    }
+                }
+            }
+            double cutoff = top[required - 1];
+            int kept = 0;
+            double omitted = Double.NEGATIVE_INFINITY;
+            for (int i = 0; i < count; i++) {
+                if (upper[i] < cutoff) omitted = Math.max(omitted, upper[i]);
+                else kept++;
+            }
+            if (kept < required || kept == count) return original;
+            int[] selected = lists[kept];
+            if (selected == null) lists[kept] = selected = new int[kept];
+            int next = 0;
+            for (int i = 0; i < count; i++) {
+                if (upper[i] >= cutoff) selected[next++] = original == null ? i : original[i];
+            }
+            omittedUpper = omitted;
+            return selected;
+        }
+
+        long bytes() {
+            long bytes = 8L * (upper.length + top.length + lists.length);
+            for (int[] list : lists) if (list != null) bytes += 16L + 4L * list.length;
+            return bytes;
+        }
+
+        private static double nearest(double mirror, double low, double high) {
+            return mirror < low ? low - mirror : mirror > high ? high - mirror : 0.0;
+        }
+
+        private static double farthest(double mirror, double low, double high) {
+            return Math.max(Math.abs(low - mirror), Math.abs(high - mirror));
+        }
     }
 
     static final class BatchOutput {
@@ -542,12 +746,24 @@ public final class WavePathSolver {
     }
 
     static long evaluateFusedRows(PreparedSurfaces surfaces, BatchSource[] sources, WavePathGeometry.Point[] receivers, PreparedBatch batch, int maxPaths, PathTransmission transmission, boolean zeroDirectLoss, BatchOutput output) {
+        return evaluateFusedRows(surfaces, sources, receivers, batch, maxPaths, transmission, zeroDirectLoss, output, false);
+    }
+
+    static long evaluateFusedRows(PreparedSurfaces surfaces, BatchSource[] sources, WavePathGeometry.Point[] receivers, PreparedBatch batch, int maxPaths, PathTransmission transmission, boolean zeroDirectLoss, BatchOutput output, boolean regionalDominance) {
         int size = Math.multiplyExact(sources.length, receivers.length);
         if (maxPaths < 1 || maxPaths > 8 || output.paths.length != size) {
             throw new IllegalArgumentException("Invalid fused batch dimensions");
         }
         var accumulator = new WaveMultipathMath.Accumulator();
         int planes = surfaces.planes.length;
+        DominanceScratch dominance = null;
+        if (batch != null) {
+            batch.dominancePairs = batch.dominanceRetries = batch.dominanceSavedChecks = 0;
+            if (regionalDominance && batch.shared != null && planes > maxPaths - 1 && planes <= 128 && maxPaths > 1) {
+                if (batch.dominance == null) batch.dominance = new DominanceScratch(planes);
+                dominance = batch.dominance;
+            }
+        }
         long rejected = 0;
         int regions = (receivers.length + PreparedBatch.REGION_SIZE - 1) / PreparedBatch.REGION_SIZE;
         for (int i = 0; i < sources.length; i++) {
@@ -560,6 +776,17 @@ public final class WavePathSolver {
                 boolean bounded = batch != null && planeCount > Math.max(4, 2 * (maxPaths - 1));
                 int first = region * PreparedBatch.REGION_SIZE;
                 int end = Math.min(first + PreparedBatch.REGION_SIZE, receivers.length);
+                int[] shortlist = regionPlanes;
+                double omittedUpper = Double.NEGATIVE_INFINITY;
+                if (dominance != null && !directOnly) {
+                    shortlist = dominance.select(batch, sourceOffset, region, regionPlanes, maxPaths - 1);
+                    omittedUpper = dominance.omittedUpper;
+                }
+                boolean pruned = omittedUpper != Double.NEGATIVE_INFINITY;
+                if (pruned) {
+                    batch.dominancePairs += end - first;
+                    batch.dominanceSavedChecks += (long) (planeCount - shortlist.length) * (end - first);
+                }
                 for (int j = first; j < end; j++) {
                     var receiver = receivers[j];
                     double distance = source.position().distanceTo(receiver);
@@ -574,7 +801,12 @@ public final class WavePathSolver {
                         if (valid) accumulator.add(amplitude, source.frequencyHz(), delay, source.phaseRadians());
                         finish(accumulator, output, slot);
                     } else {
-                        evaluatePrepared(source.position(), receiver, source.frequencyHz(), source.propagationSpeed(), source.amplitude(), source.phaseRadians(), maxPaths, surfaces, transmission, true, amplitude, delay, batch, sourceOffset, j * planes, output, slot, accumulator, regionPlanes, bounded);
+                        evaluatePrepared(source.position(), receiver, source.frequencyHz(), source.propagationSpeed(), source.amplitude(), source.phaseRadians(), maxPaths, surfaces, transmission, true, amplitude, delay, batch, sourceOffset, j * planes, output, slot, accumulator, shortlist, bounded, omittedUpper);
+                        if (pruned && output.paths[slot] == -1) {
+                            batch.dominanceRetries++;
+                            batch.dominanceSavedChecks -= planeCount;
+                            evaluatePrepared(source.position(), receiver, source.frequencyHz(), source.propagationSpeed(), source.amplitude(), source.phaseRadians(), maxPaths, surfaces, transmission, true, amplitude, delay, batch, sourceOffset, j * planes, output, slot, accumulator, regionPlanes, bounded);
+                        }
                     }
                 }
             }
@@ -597,6 +829,10 @@ public final class WavePathSolver {
     }
 
     private static Result evaluatePrepared(WavePathGeometry.Point transmitter, WavePathGeometry.Point receiver, double frequencyHz, double propagationSpeed, double sourceAmplitude, double initialPhaseRadians, int maxPaths, PreparedSurfaces surfaces, PathTransmission transmission, boolean reuseDirect, double directAmplitude, double directDelaySeconds, PreparedBatch batch, int sourceOffset, int receiverOffset, BatchOutput output, int slot, WaveMultipathMath.Accumulator reusableAccumulator, int[] regionPlanes, boolean bounded) {
+        return evaluatePrepared(transmitter, receiver, frequencyHz, propagationSpeed, sourceAmplitude, initialPhaseRadians, maxPaths, surfaces, transmission, reuseDirect, directAmplitude, directDelaySeconds, batch, sourceOffset, receiverOffset, output, slot, reusableAccumulator, regionPlanes, bounded, Double.NEGATIVE_INFINITY);
+    }
+
+    private static Result evaluatePrepared(WavePathGeometry.Point transmitter, WavePathGeometry.Point receiver, double frequencyHz, double propagationSpeed, double sourceAmplitude, double initialPhaseRadians, int maxPaths, PreparedSurfaces surfaces, PathTransmission transmission, boolean reuseDirect, double directAmplitude, double directDelaySeconds, PreparedBatch batch, int sourceOffset, int receiverOffset, BatchOutput output, int slot, WaveMultipathMath.Accumulator reusableAccumulator, int[] regionPlanes, boolean bounded, double omittedUpper) {
         Objects.requireNonNull(transmitter);
         Objects.requireNonNull(receiver);
         Objects.requireNonNull(surfaces);
@@ -801,6 +1037,10 @@ public final class WavePathSolver {
                 }
             }
             if (bestScore == Double.NEGATIVE_INFINITY) break;
+            if (bestScore <= omittedUpper) {
+                output.paths[slot] = -1;
+                return null;
+            }
             double bounceX = candidates.bounceX[bestIndex];
             double bounceY = candidates.bounceY[bestIndex];
             double bounceZ = candidates.bounceZ[bestIndex];
@@ -837,6 +1077,10 @@ public final class WavePathSolver {
             accumulator.add(amplitude, frequencyHz, distance / propagationSpeed, initialPhaseRadians + inversion);
             if (sample) profile.combineNanos.add(System.nanoTime() - stageStarted);
             added++;
+        }
+        if (omittedUpper != Double.NEGATIVE_INFINITY && added < maxPaths - 1) {
+            output.paths[slot] = -1;
+            return null;
         }
         if (profile != null) profile.pathsAccepted.add(added);
         Result result = finish(accumulator, output, slot);

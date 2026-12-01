@@ -33,45 +33,48 @@ public final class WavePathMaterialBatchBenchmark {
         if (transmitters.length == 0 || receivers.length == 0 || workers < 1 || workers > 6 || maxPaths < 1 || maxPaths > 8) {
             throw new IllegalArgumentException("Invalid wave material benchmark dimensions");
         }
-        int modes = zeroDirectLoss ? (reflectionRegion != null && maxPaths > 1 && surfaces.planeCount() > 0 ? 5 : 4) : 3;
+        int baseModes = zeroDirectLoss ? (reflectionRegion != null && maxPaths > 1 && surfaces.planeCount() > 0 ? 5 : 4) : 3;
+        boolean shareGeometry = maxPaths > 1 && surfaces.planeCount() > 0;
+        boolean regionalDominance = shareGeometry && surfaces.planeCount() > 1;
+        int modes = baseModes + (shareGeometry ? (regionalDominance ? 2 : 1) : 0);
         long pairs = (long) transmitters.length * receivers.length;
         ThreadLocal<WavePathSolver.PathTransmission> transmission = ThreadLocal.withInitial(transmissionFactory);
         ThreadLocal<WavePathSolver.PathTransmission> accelerated = ThreadLocal.withInitial(() -> new LosslessTransmission(transmission.get(), reflectionRegion));
         try (ExecutorService executor = Executors.newFixedThreadPool(workers, Thread.ofPlatform().daemon().name("spectra-wave-bench-", 0).factory())) {
             var warmTx = Arrays.copyOf(transmitters, Math.min(64, transmitters.length));
             var warmRx = Arrays.copyOf(receivers, Math.min(64, receivers.length));
-            Workspace warm = new Workspace(warmTx, warmRx, frequency, speed, workers, modes);
+            Workspace warm = new Workspace(warmTx, warmRx, frequency, speed, workers, baseModes, shareGeometry ? surfaces : null);
             for (int i = 0; i < 8; i++) {
                 var result = runRound(executor, surfaces, warm, maxPaths, transmission, accelerated, i);
                 if (result.mismatches != 0) throw new IllegalStateException("Material batch warmup diverged");
             }
             long setupStarted = System.nanoTime();
-            Workspace workspace = new Workspace(transmitters, receivers, frequency, speed, workers, modes);
+            Workspace workspace = new Workspace(transmitters, receivers, frequency, speed, workers, baseModes, shareGeometry ? surfaces : null);
             double workspaceMs = (System.nanoTime() - setupStarted) * 1.0e-6;
-            logger.accept(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] WORKSPACE pairs=%d workers=%d modes=%d workspaceMs=%.3f outputBufferBytes=%d zeroDirectLoss=%b reflectedRegion=%s", pairs, workers, modes, workspaceMs, workspace.outputBytes(), zeroDirectLoss, reflectionRegion));
+            logger.accept(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] WORKSPACE pairs=%d workers=%d modes=%d workspaceMs=%.3f outputBufferBytes=%d zeroDirectLoss=%b reflectedRegion=%s receiverGeometryBytes=%d", pairs, workers, modes, workspaceMs, workspace.outputBytes(), zeroDirectLoss, reflectionRegion, workspace.geometry == null ? 0L : workspace.geometry.bytes()));
             double[][] times = new double[modes][ROUNDS];
             for (int i = 0; i < ROUNDS; i++) {
                 Round result = runRound(executor, surfaces, workspace, maxPaths, transmission, accelerated, i);
                 for (int m = 0; m < modes; m++) {
                     times[m][i] = result.wall[m] * 1.0e-6;
-                    logger.accept(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] ROUND round=%d mode=%s pairs=%d workers=%d maxPaths=%d wallMs=%.3f workerMs=%.3f prepareWorkerMs=%.3f directWorkerMs=%.3f solveWorkerMs=%.3f allocatedB=%d rejectedDirectPairs=%s reflectedBypasses=%d reflectedFallbacks=%d arrivals=%d mismatches=%d materialTraversal=snapshot", i + 1, MODES[m], pairs, workers, maxPaths, times[m][i], result.worker[m] * 1.0e-6, result.prepare[m] * 1.0e-6, result.direct[m] * 1.0e-6, result.solve[m] * 1.0e-6, ALLOCATIONS == null ? -1L : result.allocated[m], result.rejected[m] < 0 ? "unmeasured" : Long.toString(result.rejected[m]), result.bypassed[m], result.fallback[m], result.arrivals, result.mismatches));
+                    logger.accept(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] ROUND round=%d mode=%s pairs=%d workers=%d maxPaths=%d wallMs=%.3f workerMs=%.3f prepareWorkerMs=%.3f directWorkerMs=%.3f solveWorkerMs=%.3f allocatedB=%d rejectedDirectPairs=%s reflectedBypasses=%d reflectedFallbacks=%d arrivals=%d mismatches=%d sharedReceiverPrepMs=%.3f reusableGeometryBytes=%d dominancePairs=%d dominanceRetries=%d dominanceSavedPlaneChecks=%d materialTraversal=snapshot", i + 1, workspace.modeName(m), pairs, workers, maxPaths, times[m][i], result.worker[m] * 1.0e-6, result.prepare[m] * 1.0e-6, result.direct[m] * 1.0e-6, result.solve[m] * 1.0e-6, ALLOCATIONS == null ? -1L : result.allocated[m], result.rejected[m] < 0 ? "unmeasured" : Long.toString(result.rejected[m]), result.bypassed[m], result.fallback[m], result.arrivals, result.mismatches, m >= baseModes ? result.receiverPrep * 1.0e-6 : 0.0, m >= baseModes ? workspace.geometryBytes() : 0L, result.pruned[m], result.retries[m], result.saved[m]));
                 }
                 if (result.mismatches != 0) throw new IllegalStateException("Material batch results diverged from the individual solver");
             }
             for (int m = 0; m < modes; m++) Arrays.sort(times[m]);
-            logger.accept(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] SUMMARY pairs=%d workers=%d referenceMedianWallMs=%.3f adaptiveMedianWallMs=%.3f fusedMedianWallMs=%.3f fusedAirMedianWallMs=%.3f reflectedAirMedianWallMs=%.3f fusedWallNsPerPair=%.2f tileRows=%d maxConcurrentTiles=%d zeroDirectLoss=%b materialTraversal=snapshot", pairs, workers, times[0][1], times[1][1], times[2][1], modes >= 4 ? times[3][1] : -1.0, modes == 5 ? times[4][1] : -1.0, times[2][1] * 1.0e6 / pairs, TILE_ROWS, workers, zeroDirectLoss));
+            logger.accept(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] SUMMARY pairs=%d workers=%d referenceMedianWallMs=%.3f adaptiveMedianWallMs=%.3f fusedMedianWallMs=%.3f fusedAirMedianWallMs=%.3f reflectedAirMedianWallMs=%.3f fusedWallNsPerPair=%.2f tileRows=%d maxConcurrentTiles=%d zeroDirectLoss=%b sharedGeometryMedianWallMs=%.3f regionalDominanceMedianWallMs=%.3f materialTraversal=snapshot", pairs, workers, times[0][1], times[1][1], times[2][1], baseModes >= 4 ? times[3][1] : -1.0, baseModes == 5 ? times[4][1] : -1.0, times[2][1] * 1.0e6 / pairs, TILE_ROWS, workers, zeroDirectLoss, shareGeometry ? times[baseModes][1] : -1.0, regionalDominance ? times[baseModes + 1][1] : -1.0));
         }
     }
 
     public static String profileReplay(WavePathSolver.PreparedSurfaces surfaces, WavePathGeometry.Point[] transmitters, WavePathGeometry.Point[] receivers, double frequency, double speed, int maxPaths, WavePathSolver.PathTransmission transmission) {
         var tx = Arrays.copyOf(transmitters, Math.min(64, transmitters.length));
         var rx = Arrays.copyOf(receivers, Math.min(64, receivers.length));
-        Workspace workspace = new Workspace(tx, rx, frequency, speed, 1, 3);
-        for (Tile tile : workspace.tiles) tile.execute(1, surfaces, maxPaths, transmission);
+        Workspace workspace = new Workspace(tx, rx, frequency, speed, 1, 3, null);
+        for (Tile tile : workspace.tiles) tile.execute(1, surfaces, maxPaths, transmission, false, false, false);
         String profile;
         WavePathSolver.beginProfiling(8);
         try {
-            for (Tile tile : workspace.tiles) tile.execute(1, surfaces, maxPaths, transmission);
+            for (Tile tile : workspace.tiles) tile.execute(1, surfaces, maxPaths, transmission, false, false, false);
         } finally {
             profile = WavePathSolver.endProfiling();
         }
@@ -80,6 +83,13 @@ public final class WavePathMaterialBatchBenchmark {
 
     private static Round runRound(ExecutorService executor, WavePathSolver.PreparedSurfaces surfaces, Workspace workspace, int maxPaths, ThreadLocal<WavePathSolver.PathTransmission> transmission, ThreadLocal<WavePathSolver.PathTransmission> accelerated, int round) throws Exception {
         Round result = new Round(workspace.modes);
+        if (workspace.geometry != null) {
+            long started = System.nanoTime();
+            workspace.geometry.refresh();
+            result.receiverPrep = System.nanoTime() - started;
+            result.wall[workspace.baseModes] += result.receiverPrep;
+            if (workspace.modes > workspace.baseModes + 1) result.wall[workspace.baseModes + 1] += result.receiverPrep;
+        }
         for (int start = 0; start < workspace.tiles.length; start += workspace.workers) {
             int end = Math.min(start + workspace.workers, workspace.tiles.length);
             for (int step = 0; step < workspace.modes; step++) {
@@ -87,7 +97,10 @@ public final class WavePathMaterialBatchBenchmark {
                 List<Callable<Work>> tasks = new ArrayList<>(end - start);
                 for (int i = start; i < end; i++) {
                     Tile tile = workspace.tiles[i];
-                    tasks.add(() -> tile.execute(mode, surfaces, maxPaths, mode == 4 ? accelerated.get() : transmission.get()));
+                    boolean shared = mode >= workspace.baseModes;
+                    boolean regionalDominance = mode == workspace.baseModes + 1;
+                    int baseline = shared ? workspace.baseModes - 1 : mode;
+                    tasks.add(() -> tile.execute(mode, surfaces, maxPaths, baseline == 4 ? accelerated.get() : transmission.get(), baseline >= 3, shared, regionalDominance));
                 }
                 long started = System.nanoTime();
                 var futures = executor.invokeAll(tasks);
@@ -102,6 +115,9 @@ public final class WavePathMaterialBatchBenchmark {
                     else result.rejected[mode] += work.rejectedDirect();
                     result.bypassed[mode] += work.bypassed();
                     result.fallback[mode] += work.fallback();
+                    result.pruned[mode] += work.pruned();
+                    result.retries[mode] += work.retries();
+                    result.saved[mode] += work.saved();
                 }
                 result.wall[mode] += System.nanoTime() - started;
             }
@@ -122,7 +138,11 @@ public final class WavePathMaterialBatchBenchmark {
 
     private static boolean equal(double a, double b) { return Double.doubleToLongBits(a) == Double.doubleToLongBits(b); }
     private static long allocated() { return ALLOCATIONS == null ? 0L : ALLOCATIONS.getThreadAllocatedBytes(Thread.currentThread().threadId()); }
-    private record Work(long elapsed, long prepare, long direct, long solve, long allocated, long rejectedDirect, long bypassed, long fallback) {}
+    private record Work(long elapsed, long prepare, long direct, long solve, long allocated, long rejectedDirect, long bypassed, long fallback, long pruned, long retries, long saved) {
+        Work(long elapsed, long prepare, long direct, long solve, long allocated, long rejectedDirect, long bypassed, long fallback) {
+            this(elapsed, prepare, direct, solve, allocated, rejectedDirect, bypassed, fallback, 0, 0, 0);
+        }
+    }
 
     private static final class LosslessTransmission implements WavePathSolver.PathTransmission {
         final WavePathSolver.PathTransmission delegate;
@@ -158,24 +178,29 @@ public final class WavePathMaterialBatchBenchmark {
     }
 
     private static final class Round {
-        final long[] wall, worker, prepare, direct, solve, allocated, rejected, bypassed, fallback;
-        long arrivals, mismatches;
+        final long[] wall, worker, prepare, direct, solve, allocated, rejected, bypassed, fallback, pruned, retries, saved;
+        long arrivals, mismatches, receiverPrep;
         Round(int modes) {
             wall = new long[modes]; worker = new long[modes]; prepare = new long[modes]; direct = new long[modes];
-            solve = new long[modes]; allocated = new long[modes]; rejected = new long[modes]; bypassed = new long[modes]; fallback = new long[modes];
+            solve = new long[modes]; allocated = new long[modes]; rejected = new long[modes]; bypassed = new long[modes]; fallback = new long[modes]; pruned = new long[modes]; retries = new long[modes]; saved = new long[modes];
         }
     }
 
     private static final class Workspace {
         final Tile[] tiles;
-        final int workers, modes;
+        final int workers, modes, baseModes;
         final WavePathSolver.BatchOutput[][] pool;
+        final WavePathSolver.ReceiverGeometry geometry;
+        final WavePathSolver.PreparedBatch[] geometryPool;
 
-        Workspace(WavePathGeometry.Point[] tx, WavePathGeometry.Point[] rx, double frequency, double speed, int workers, int modes) {
+        Workspace(WavePathGeometry.Point[] tx, WavePathGeometry.Point[] rx, double frequency, double speed, int workers, int baseModes, WavePathSolver.PreparedSurfaces sharedSurfaces) {
             this.workers = workers;
-            this.modes = modes;
+            this.baseModes = baseModes;
+            geometry = sharedSurfaces == null ? null : new WavePathSolver.ReceiverGeometry(sharedSurfaces, rx);
+            this.modes = baseModes + (geometry == null ? 0 : (sharedSurfaces.planeCount() > 1 ? 2 : 1));
             tiles = new Tile[(tx.length + TILE_ROWS - 1) / TILE_ROWS];
             pool = new WavePathSolver.BatchOutput[Math.min(workers, tiles.length) + 1][];
+            geometryPool = new WavePathSolver.PreparedBatch[pool.length];
             for (int i = 0; i < tiles.length; i++) {
                 int first = i * TILE_ROWS, end = Math.min(first + TILE_ROWS, tx.length);
                 int slot = end - first < TILE_ROWS ? pool.length - 1 : i % workers;
@@ -184,8 +209,17 @@ public final class WavePathMaterialBatchBenchmark {
                     pool[slot] = new WavePathSolver.BatchOutput[modes];
                     for (int m = 0; m < modes; m++) pool[slot][m] = new WavePathSolver.BatchOutput(pairs);
                 }
-                tiles[i] = new Tile(tx, first, end, rx, frequency, speed, pool[slot]);
+                if (geometry != null && geometryPool[slot] == null) geometryPool[slot] = new WavePathSolver.PreparedBatch(geometry, end - first);
+                tiles[i] = new Tile(tx, first, end, rx, frequency, speed, pool[slot], geometryPool[slot]);
             }
+        }
+
+        String modeName(int mode) { return mode == baseModes ? "sharedGeometry" : mode == baseModes + 1 ? "regionalDominance" : MODES[mode]; }
+
+        long geometryBytes() {
+            long bytes = geometry == null ? 0L : geometry.bytes();
+            for (var batch : geometryPool) if (batch != null) bytes += batch.reusableBytes();
+            return bytes;
         }
 
         long outputBytes() {
@@ -199,15 +233,17 @@ public final class WavePathMaterialBatchBenchmark {
         final WavePathSolver.BatchSource[] sources;
         final WavePathGeometry.Point[] receivers;
         final WavePathSolver.BatchOutput[] outputs;
+        final WavePathSolver.PreparedBatch reusable;
         Tile(WavePathGeometry.Point[] tx, int first, int end, WavePathGeometry.Point[] rx, double frequency, double speed,
-             WavePathSolver.BatchOutput[] outputs) {
+             WavePathSolver.BatchOutput[] outputs, WavePathSolver.PreparedBatch reusable) {
             sources = new WavePathSolver.BatchSource[end - first];
             for (int i = first; i < end; i++) sources[i - first] = new WavePathSolver.BatchSource(tx[i], frequency, speed, 1.0, 0.0);
             receivers = rx;
             this.outputs = outputs;
+            this.reusable = reusable;
         }
 
-        Work execute(int mode, WavePathSolver.PreparedSurfaces surfaces, int maxPaths, WavePathSolver.PathTransmission transmission) {
+        Work execute(int mode, WavePathSolver.PreparedSurfaces surfaces, int maxPaths, WavePathSolver.PathTransmission transmission, boolean zeroDirectLoss, boolean shared, boolean regionalDominance) {
             long bytes = allocated(), started = System.nanoTime();
             if (mode == 0) {
                 int slot = 0;
@@ -218,12 +254,18 @@ public final class WavePathMaterialBatchBenchmark {
                 return new Work(System.nanoTime() - started, 0, 0, 0, allocated() - bytes, -1, 0, 0);
             }
             if (mode >= 2) {
-                var prepared = maxPaths == 1 || surfaces.planeCount() == 0 ? null : WavePathSolver.prepareRegionBatch(surfaces, sources, receivers);
+                WavePathSolver.PreparedBatch prepared;
+                if (shared) {
+                    reusable.refill(sources);
+                    prepared = reusable;
+                } else {
+                    prepared = maxPaths == 1 || surfaces.planeCount() == 0 ? null : WavePathSolver.prepareRegionBatch(surfaces, sources, receivers);
+                }
                 long solveStarted = System.nanoTime();
                 if (transmission instanceof LosslessTransmission fast) fast.reset();
-                long rejected = WavePathSolver.evaluateFusedRows(surfaces, sources, receivers, prepared, maxPaths, transmission, mode >= 3, outputs[mode]);
+                long rejected = WavePathSolver.evaluateFusedRows(surfaces, sources, receivers, prepared, maxPaths, transmission, zeroDirectLoss, outputs[mode], regionalDominance);
                 long ended = System.nanoTime();
-                return new Work(ended - started, solveStarted - started, 0, ended - solveStarted, allocated() - bytes, rejected, transmission instanceof LosslessTransmission fast ? fast.bypassed : 0, transmission instanceof LosslessTransmission fast ? fast.fallback : 0);
+                return new Work(ended - started, solveStarted - started, 0, ended - solveStarted, allocated() - bytes, rejected, transmission instanceof LosslessTransmission fast ? fast.bypassed : 0, transmission instanceof LosslessTransmission fast ? fast.fallback : 0, regionalDominance ? prepared.dominancePairs : 0, regionalDominance ? prepared.dominanceRetries : 0, regionalDominance ? prepared.dominanceSavedChecks : 0);
             }
             var prepared = WavePathSolver.prepareRegionBatch(surfaces, sources, receivers);
             double[] amplitudes = new double[prepared.pairCount()], delays = new double[amplitudes.length];
