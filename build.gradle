@@ -264,3 +264,15 @@ idea {
         downloadJavadoc = true
     }
 }
+
+if (providers.environmentVariable("SPECTRA_WAVE_VECTOR_BENCHMARK").orNull == "1") {
+    sourceSets.test.java.srcDir("src/waveVector/java")
+
+    tasks.named("compileTestJava", JavaCompile) {
+        options.compilerArgs.addAll(["--add-modules", "jdk.incubator.vector"])
+    }
+
+    tasks.named("test", Test) {
+        jvmArgs "--add-modules=jdk.incubator.vector"
+    }
+}

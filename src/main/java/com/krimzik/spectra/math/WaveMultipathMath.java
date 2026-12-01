@@ -23,8 +23,10 @@ public final class WaveMultipathMath {
             if (amplitude == 0.0) {
                 return;
             }
-            double cycles = Math.IEEEremainder(carrierFrequencyHz * delaySeconds, 1.0);
-            double phase = Math.IEEEremainder(phaseOffsetRadians - (2.0 * Math.PI) * cycles, (2.0 * Math.PI));
+            double travelledCycles = carrierFrequencyHz * delaySeconds;
+            double cycles = travelledCycles == 0.0 ? travelledCycles : travelledCycles - Math.rint(travelledCycles);
+            double phase = phaseOffsetRadians - (2.0 * Math.PI) * cycles;
+            if (!(Math.abs(phase) <= Math.PI)) phase = Math.IEEEremainder(phase, 2.0 * Math.PI);
             real = Math.fma(amplitude, Math.cos(phase), real);
             imaginary = Math.fma(amplitude, Math.sin(phase), imaginary);
             paths++;
