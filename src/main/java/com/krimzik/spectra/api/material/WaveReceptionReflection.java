@@ -116,14 +116,12 @@ public final class WaveReceptionReflection {
                     boolean complete = true;
                     int nextSurface = worldSurfaceCount;
                     if (motionTick >= 0) shipSurfaceEnds = new int[ships.size()];
-
                     for (int shipIndex = 0; shipIndex < ships.size(); shipIndex++) {
                         Ship ship = ships.get(shipIndex);
                         if (!ship.geometry().completeGeometry()) {
                             complete = false;
                             break;
                         }
-
                         var planes = new LinkedHashMap<LocalPlane, List<WavePathSolver.Surface>>();
                         for (var surface : ship.geometry().rawSurfaces()) {
                             var n = surface.normal();
@@ -132,14 +130,12 @@ public final class WaveReceptionReflection {
                             double offset = axis == 0 ? c.x() : axis == 1 ? c.y() : c.z();
                             planes.computeIfAbsent(new LocalPlane(axis, offset), unused -> new ArrayList<>()).add(transformSurface(surface, ship.pose()));
                         }
-
                         groups.addAll(planes.values());
                         if (shipSurfaceEnds != null) {
                             for (var group : planes.values()) nextSurface = Math.addExact(nextSurface, group.size());
                             shipSurfaceEnds[shipIndex] = nextSurface;
                         }
                     }
-
                     if (complete) prepared = WavePathSolver.prepareSurfacesWithCoplanarGroups(base, groups);
                 }
             }
@@ -168,7 +164,6 @@ public final class WaveReceptionReflection {
             var cached = TRANSMISSION.get();
             var transmission = cached.busy ? new CombinedTransmission() : cached;
             transmission.begin(world.snapshot(), bounds, ships, signal.frequencyHz());
-
             try {
                 return WavePathSolver.evaluatePreparedWithDirectArrival(point(transmitter), point(receiver), signal.frequencyHz(), signal.propagationSpeed(), sourceAmplitude, signal.phaseRadians(), maxPaths, surfaces, transmission, directAmplitude, directDelay, arrivals);
             } finally {
@@ -176,7 +171,7 @@ public final class WaveReceptionReflection {
             }
         }
 
-        public FrequencyDopplerReception evaluateDoppler(FrequencyMotionSnapshot transmitter, FrequencyMotionSnapshot receiver,FrequencySignal signal, double sourceAmplitude, double directAmplitude, double directDelay, int maxPaths) {
+        public FrequencyDopplerReception evaluateDoppler(FrequencyMotionSnapshot transmitter, FrequencyMotionSnapshot receiver, FrequencySignal signal, double sourceAmplitude, double directAmplitude, double directDelay, int maxPaths) {
             if (motionTick < 0) throw new IllegalStateException("Reflection motion was not captured");
             if (signal.bandwidthHz() != 0.0) throw new IllegalArgumentException("Doppler arrivals require a narrowband signal");
             var surfaces = preparedSurfaces();
@@ -188,13 +183,12 @@ public final class WaveReceptionReflection {
                 double phase = FrequencyMath.phaseAtTick(signal.frequencyHz(), motionTick, offset, delay);
                 arrivals.add(new FrequencyDopplerReception.Component(frequency, amplitude, delay, phase));
             });
-
             return new FrequencyDopplerReception(motionTick, result.amplitude(), result.phaseRadians(), result.power(), arrivals, true);
         }
 
         @FunctionalInterface
         public interface SpectralArrival {
-            void accept(double frequency, double amplitude, double delay, double phaseOffset);
+            void accept(double x, double y, double z, double frequency, double amplitude, double delay, double phaseOffset);
         }
 
         public void forEachSpectralReflection(WavePathSolver.PreparedSurfaces surfaces, FrequencyMotionSnapshot transmitter, FrequencyMotionSnapshot receiver, FrequencySignal signal, int maxPaths, java.util.function.DoublePredicate matches, SpectralArrival consumer) {
@@ -216,7 +210,7 @@ public final class WaveReceptionReflection {
 
                         @Override
                         public void accept(int surfaceIndex, double x, double y, double z, double amplitude, double delay, double phaseOffset) {
-                            if (surfaceIndex >= 0) consumer.accept(frequency, amplitude, delay, phaseOffset);
+                            if (surfaceIndex >= 0) consumer.accept(x, y, z, frequency, amplitude, delay, phaseOffset);
                         }
                     });
         }
@@ -251,7 +245,6 @@ public final class WaveReceptionReflection {
         var world = cache.captureReflection(level, bounds, resolver);
         var ships = new ArrayList<Ship>();
         long shipCells = 0;
-
         for (var source : FrequencySableMaterialAttenuation.waveReceiverCandidates(level, center, range)) {
             var box = source.boundingBox();
             if (box.maxX() < bounds.minX() || box.minX() > (double) bounds.maxX() + 1.0 || box.maxY() < bounds.minY() || box.minY() > (double) bounds.maxY() + 1.0 || box.maxZ() < bounds.minZ() || box.minZ() > (double) bounds.maxZ() + 1.0) continue;
@@ -392,7 +385,7 @@ public final class WaveReceptionReflection {
             public double reflectedFactor(WavePathGeometry.Point from, double x, double y, double z, WavePathGeometry.Point to, double first, double second) {
                 return FrequencyMaterialAttenuation.factorSnapshotWavePath(snapshot, from.x(), from.y(), from.z(), x, y, z, to.x(), to.y(), to.z(), first, second, loss, false);
             }
-        }, directAmplitude, directDelay, arrivals);
+         }, directAmplitude, directDelay, arrivals);
     }
 
     private static WavePathGeometry.Point point(Vec3 p) {

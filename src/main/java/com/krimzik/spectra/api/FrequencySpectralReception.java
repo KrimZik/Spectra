@@ -119,9 +119,8 @@ public final class FrequencySpectralReception {
         }
         builder.add(shifted, directAmplitude, delay, signal.phaseRadians());
         if (capture != null && surfaces != null && surfaces.surfaceCount() != 0 && maxPaths > 1 && signal.bandwidthHz() == 0.0 && signal.amplitude() > 0.0) {
-            capture.forEachSpectralReflection(surfaces, from, to, signal, maxPaths, shiftedFrequency -> builder.gain(shiftedFrequency) > 0.0, builder::add);
+            capture.forEachSpectralReflection(surfaces, from, to, signal, maxPaths, shiftedFrequency -> builder.gain(shiftedFrequency) > 0.0, (x, y, z, shiftedFrequency, amplitude, pathDelay, offset) -> builder.add(shiftedFrequency, amplitude, pathDelay, offset));
         }
-
         return builder.finish(directGain);
     }
 }

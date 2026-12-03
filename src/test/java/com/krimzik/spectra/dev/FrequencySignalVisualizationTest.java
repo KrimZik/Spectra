@@ -20,7 +20,35 @@ import static org.mockito.Mockito.times;
 class FrequencySignalVisualizationTest {
     private static FrequencySignalVisualization.Trace trace(BlockPos pos) {
         var span = new FrequencySignalPathDetail.Span(0.0, 1.0, ResourceLocation.fromNamespaceAndPath("spectra", "air"), 0.0, 0.0, 1.0);
-        return new FrequencySignalVisualization.Trace(pos, 1.0, 915_000_000.0, 20_000.0, 0.5, 0.2, 5.0, 15.0, FrequencySignalVisualization.Status.RECEIVABLE, 0.0, 1.0, 0.2, 0, true, false, List.of(span));
+        return new FrequencySignalVisualization.Trace(pos, 1.0, 915_000_000.0, 20_000.0, 0.5, 0.2, 5.0, 15.0, FrequencySignalVisualization.Status.RECEIVABLE, 0.0, 1.0, 0.2, 0, true, false, List.of(span), null);
+    }
+
+    @Test
+    void rangeSamplesCoverNearFieldAndConfiguredOuterRange() {
+        assertEquals(1.0, FrequencySignalVisualization.rangeSampleDistance(0));
+        assertEquals(8.0, FrequencySignalVisualization.rangeSampleDistance(1));
+        assertEquals(256.0, FrequencySignalVisualization.rangeSampleDistance(FrequencySignalVisualization.RANGE_SAMPLES - 1));
+    }
+
+    @Test
+    void rangeSamplesDoNotTreatUnavailableGeometryAsNoSignal() {
+        assertEquals(FrequencySignalVisualization.SAMPLE_ABOVE, FrequencySignalVisualization.classifySample(true, 0.02, 0.01));
+        assertEquals(FrequencySignalVisualization.SAMPLE_BELOW, FrequencySignalVisualization.classifySample(true, 0.001, 0.01));
+        assertEquals(FrequencySignalVisualization.SAMPLE_UNKNOWN, FrequencySignalVisualization.classifySample(false, 0.02, 0.01));
+        assertEquals(FrequencySignalVisualization.SAMPLE_UNKNOWN, FrequencySignalVisualization.classifySample(true, Double.NaN, 0.01));
+    }
+
+    @Test
+    void rangeReplyCopiesSampleArrays() {
+        float[] distances = new float[FrequencySignalVisualization.RANGE_SEGMENTS];
+        byte[] samples = new byte[FrequencySignalVisualization.RANGE_SEGMENTS * FrequencySignalVisualization.RANGE_SAMPLES];
+        samples[0] = FrequencySignalVisualization.SAMPLE_ABOVE;
+        var reply = new FrequencySignalVisualization.RangeReply(BlockPos.ZERO, FrequencySignalVisualization.OK, distances,
+                Vec3.ZERO, 0.01, samples, false);
+        distances[0] = 8;
+        samples[0] = FrequencySignalVisualization.SAMPLE_BELOW;
+        assertEquals(0.0f, reply.distances()[0]);
+        assertEquals(FrequencySignalVisualization.SAMPLE_ABOVE, reply.samples()[0]);
     }
 
     @Test
@@ -44,7 +72,7 @@ class FrequencySignalVisualizationTest {
     void excessiveMaterialSpanCountIsRejected() {
         var pos = new BlockPos(0, 64, 0);
         var span = new FrequencySignalPathDetail.Span(0.0, 1.0, ResourceLocation.fromNamespaceAndPath("spectra", "air"), 0.0, 0.0, 1.0);
-        assertThrows(IllegalArgumentException.class, () -> new FrequencySignalVisualization.Trace(pos, 1.0, 915_000_000.0, 0.0, 1.0, 1.0, 1.0, Double.POSITIVE_INFINITY, FrequencySignalVisualization.Status.RECEIVABLE, 0.0, 1.0, 1.0, 0, true, false, Collections.nCopies(FrequencySignalPathDetail.MAX_SPANS + 1, span)));
+        assertThrows(IllegalArgumentException.class, () -> new FrequencySignalVisualization.Trace(pos, 1.0, 915_000_000.0, 0.0, 1.0, 1.0, 1.0, Double.POSITIVE_INFINITY, FrequencySignalVisualization.Status.RECEIVABLE, 0.0, 1.0, 1.0, 0, true, false, Collections.nCopies(FrequencySignalPathDetail.MAX_SPANS + 1, span), null));
     }
     @Test
     void emitterPlotCoordinatesSurviveForClientSideShipProjection() {
@@ -76,5 +104,4 @@ class FrequencySignalVisualizationTest {
             space.verify(() -> FrequencySpace.distanceSquaredMeters(level, viewer, plotCenter), times(2));
         }
     }
-
 }
