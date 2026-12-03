@@ -13,11 +13,15 @@ public final class FrequencyMaterialConfig {
     private static final ModConfigSpec.DoubleValue WATER_LOSS;
 
     private static final ModConfigSpec.BooleanValue REFLECTION;
+    private static final ModConfigSpec.IntValue MAX_REFLECTION_BOUNCES;
+    private static final ModConfigSpec.BooleanValue MULTIPATHING;
     private static final ModConfigSpec.BooleanValue REFRACTION;
     private static final ModConfigSpec.BooleanValue DIFFRACTION;
     private static final ModConfigSpec.IntValue MAX_PROPAGATION_PATHS;
 
     private static volatile boolean reflectionEnabled;
+    private static volatile int maxReflectionBounces = 1;
+    private static volatile boolean multipathingEnabled = true;
     private static volatile boolean refractionEnabled;
     private static volatile boolean diffractionEnabled;
     private static volatile int maxPropagationPaths = 4;
@@ -54,9 +58,23 @@ public final class FrequencyMaterialConfig {
         builder.pop();
 
         builder.push("waves");
+        builder.push("reflection");
         REFLECTION = builder
-                .comment("Enable reflection.")
+                .comment("Enable material boundary reflection and reflected signal paths.")
                 .define("reflectionEnabled", true);
+        MAX_REFLECTION_BOUNCES = builder
+                .comment("Maximum consecutive reflections per path. Zero disables reflected paths. Currently only single-bounce reflections are supported.")
+                .defineInRange("maxReflectionBounces", 1, 0, 1);
+        builder.pop();
+
+        builder.push("multipathing");
+        MULTIPATHING = builder
+                .comment("Combine multiple propagation paths. Disabling this uses only the direct path.")
+                .define("multipathingEnabled", true);
+        MAX_PROPAGATION_PATHS = builder
+                .comment("Maximum number of paths per transmitter and receiver, including the direct path. Higher values use more CPU.")
+                .defineInRange("maxPropagationPaths", 4, 1, 8);
+        builder.pop();
 
         REFRACTION = builder
                 .comment("Enable refraction.")
@@ -66,20 +84,17 @@ public final class FrequencyMaterialConfig {
                 .comment("Enable diffraction.")
                 .define("diffractionEnabled", true);
 
-        MAX_PROPAGATION_PATHS = builder
-                .comment("Maximum number of paths a signal can take. Higher values are more realistic but use more CPU. 1 = fastest, 8 = most detailed.")
-                .defineInRange("maxPropagationPaths", 4, 1, 8);
         builder.pop();
 
         builder.push("reception");
         RECEIVER_QUALITY = builder
-                .comment("Enable signal interference.")
+                .comment("Reserved. Reception quality is currently calculated regardless of this setting.")
                 .define("receiverQualityEnabled", true);
         RECEIVER_NOISE_POWER = builder
                 .comment("Background noise. Zero means no background noise. (signal amplitude squared)")
                 .defineInRange("receiverNoisePower", 0.0, 0.0, 1.0e18);
         RECEIVER_MINIMUM_SINR = builder
-                .comment("Minimum signal strength needed to overcome interference, in dB.")
+                .comment("Reserved. Reception quality reports SINR, but this global threshold is not currently applied.")
                 .defineInRange("receiverMinimumSinrDb", 10.0, -120.0, 120.0);
         builder.pop();
 
@@ -107,7 +122,11 @@ public final class FrequencyMaterialConfig {
     }
 
     public static int maxPropagationPaths() {
-        return maxPropagationPaths;
+        return effectiveMaxPropagationPaths(reflectionEnabled(), maxReflectionBounces, multipathingEnabled, maxPropagationPaths);
+    }
+
+    static int effectiveMaxPropagationPaths(boolean reflection, int bounces, boolean multipathing, int maxPaths) {
+        return reflection && bounces > 0 && multipathing ? maxPaths : 1;
     }
 
     public static int workerThreads() {
@@ -146,6 +165,8 @@ public final class FrequencyMaterialConfig {
             FrequencyMaterialAttenuation.setEnabled(false);
             FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
             reflectionEnabled = true;
+            maxReflectionBounces = 1;
+            multipathingEnabled = true;
             refractionEnabled = true;
             diffractionEnabled = true;
             maxPropagationPaths = 4;
@@ -162,6 +183,8 @@ public final class FrequencyMaterialConfig {
             FrequencyMaterialAttenuation.setEnabled(ENABLED.get());
 
             reflectionEnabled = REFLECTION.get();
+            maxReflectionBounces = MAX_REFLECTION_BOUNCES.get();
+            multipathingEnabled = MULTIPATHING.get();
             refractionEnabled = REFRACTION.get();
             diffractionEnabled = DIFFRACTION.get();
             maxPropagationPaths = MAX_PROPAGATION_PATHS.get();
