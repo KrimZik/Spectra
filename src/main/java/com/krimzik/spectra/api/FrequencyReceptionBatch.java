@@ -3,6 +3,7 @@ package com.krimzik.spectra.api;
 import com.krimzik.spectra.api.TRx.FrequencyEmitter;
 import com.krimzik.spectra.api.TRx.FrequencyReceiver;
 import net.minecraft.world.phys.Vec3;
+import com.krimzik.spectra.math.FrequencyMath;
 
 import java.util.List;
 import java.util.Objects;
@@ -24,10 +25,21 @@ public final class FrequencyReceptionBatch {
     private final List<? extends Candidate> candidates;
     private final double[] amplitudes;
     private final double[] travelTimes;
+    private final double[] receivedPhases;
+    private final FrequencySpectralReception.Wave[] receivedWaves;
+    private final int[] visibleSlots;
     private final int offset;
     private final FrequencyReceptionQuality quality;
 
     FrequencyReceptionBatch(FrequencyReceiver receiver, long capturedTick, Vec3 receiverPosition, double frequencyHz, double bandwidthHz, double skirtHz, double noisePower, List<? extends Candidate> candidates, double[] amplitudes, double[] travelTimes, int offset) {
+        this(receiver, capturedTick, receiverPosition, frequencyHz, bandwidthHz, skirtHz, noisePower, candidates, amplitudes, travelTimes, null, offset);
+    }
+
+    FrequencyReceptionBatch(FrequencyReceiver receiver, long capturedTick, Vec3 receiverPosition, double frequencyHz, double bandwidthHz, double skirtHz, double noisePower, List<? extends Candidate> candidates, double[] amplitudes, double[] travelTimes, double[] receivedPhases, int offset) {
+        this(receiver, capturedTick, receiverPosition, frequencyHz, bandwidthHz, skirtHz, noisePower, candidates, amplitudes, travelTimes, receivedPhases, null, offset);
+    }
+
+    FrequencyReceptionBatch(FrequencyReceiver receiver, long capturedTick, Vec3 receiverPosition, double frequencyHz, double bandwidthHz, double skirtHz, double noisePower, List<? extends Candidate> candidates, double[] amplitudes, double[] travelTimes, double[] receivedPhases, FrequencySpectralReception.Wave[] receivedWaves, int offset) {
         this.receiver = Objects.requireNonNull(receiver);
         this.capturedTick = capturedTick;
         this.capturedReceiverPosition = Objects.requireNonNull(receiverPosition);
@@ -38,12 +50,34 @@ public final class FrequencyReceptionBatch {
         this.candidates = Objects.requireNonNull(candidates);
         this.amplitudes = Objects.requireNonNull(amplitudes);
         this.travelTimes = Objects.requireNonNull(travelTimes);
+        this.receivedPhases = receivedPhases;
+        this.receivedWaves = receivedWaves;
         this.offset = offset;
 
-        if (offset < 0 || offset > amplitudes.length || candidates.size() > amplitudes.length - offset || offset > travelTimes.length || candidates.size() > travelTimes.length - offset) {
+        if (offset < 0 || offset > amplitudes.length || candidates.size() > amplitudes.length - offset || offset > travelTimes.length || candidates.size() > travelTimes.length - offset || (receivedPhases != null && (offset > receivedPhases.length || candidates.size() > receivedPhases.length - offset))) {
             throw new IllegalArgumentException("Invalid reception batch bounds");
         }
 
+        int[] slots = null;
+        if (receivedWaves != null) {
+            if (offset > receivedWaves.length || candidates.size() > receivedWaves.length - offset) {
+                throw new IllegalArgumentException("Invalid spectral reception batch bounds");
+            }
+            int count = 0;
+            for (int i = 0; i < candidates.size(); i++) {
+                var wave = receivedWaves[offset + i];
+                if (wave == null || wave.matched()) count++;
+            }
+            if (count != candidates.size()) {
+                slots = new int[count];
+                int next = 0;
+                for (int i = 0; i < candidates.size(); i++) {
+                    var wave = receivedWaves[offset + i];
+                    if (wave == null || wave.matched()) slots[next++] = i;
+                }
+            }
+        }
+        visibleSlots = slots;
         quality = new FrequencyReceptionQuality(this, capturedNoisePower);
     }
 
@@ -76,30 +110,87 @@ public final class FrequencyReceptionBatch {
     }
 
     public int size() {
-        return candidates.size();
+        return visibleSlots == null ? candidates.size() : visibleSlots.length;
+    }
+
+    private int candidateIndex(int index) {
+        Objects.checkIndex(index, size());
+        return visibleSlots == null ? index : visibleSlots[index];
+    }
+
+    private int slot(int index) {
+        return offset + candidateIndex(index);
+    }
+
+    private FrequencySpectralReception.Wave wave(int index) {
+        return receivedWaves == null ? null : receivedWaves[slot(index)];
     }
 
     public FrequencyEmitter emitter(int index) {
-        return candidates.get(index).emitter();
+        return candidates.get(candidateIndex(index)).emitter();
     }
 
     public FrequencySignal signal(int index) {
-        return candidates.get(index).signal();
+        return candidates.get(candidateIndex(index)).signal();
     }
 
     public double distanceSquaredMeters(int index) {
-        return candidates.get(index).distanceSquared();
+        return candidates.get(candidateIndex(index)).distanceSquared();
     }
 
     public double receivedAmplitude(int index) {
-        return amplitudes[offset + Objects.checkIndex(index, size())];
+        return amplitudes[slot(index)];
     }
 
     public double travelTimeSeconds(int index) {
-        return travelTimes[offset + Objects.checkIndex(index, size())];
+        return travelTimes[slot(index)];
+    }
+
+    public double receivedPhaseRadians(int index) {
+        int slot = slot(index);
+        if (!Double.isFinite(amplitudes[slot])) return Double.NaN;
+        if (receivedPhases != null && !Double.isNaN(receivedPhases[slot])) return receivedPhases[slot];
+        FrequencySignal signal = signal(index);
+        double delay = travelTimes[slot];
+        if (!Double.isFinite(delay) || delay < 0.0) return Double.NaN;
+        return FrequencyMath.phaseAtTime(signal.frequencyHz(), 0.0, signal.phaseRadians(), delay);
+    }
+
+    public double sampleReceivedAtTick(int index, long tick) {
+        var wave = wave(index);
+        if (wave != null) return wave.sampleAtTick(tick);
+        double amplitude = receivedAmplitude(index);
+        FrequencySignal signal = signal(index);
+        if (!Double.isFinite(amplitude)) return Double.NaN;
+        if (receivedPhases == null || Double.isNaN(receivedPhases[slot(index)])) {
+            double delay = travelTimeSeconds(index);
+            if (!Double.isFinite(delay) || delay < 0.0) return Double.NaN;
+            return FrequencyMath.sampleSineAtTick(signal.frequencyHz(), amplitude, signal.phaseRadians(), tick, delay);
+        }
+        double phase = receivedPhaseRadians(index);
+        if (!Double.isFinite(phase)) return Double.NaN;
+        return FrequencyMath.sampleSineAtTick(signal.frequencyHz(), amplitude, phase, tick, 0.0);
+    }
+
+    public double sampleReceived(int index, double timeSeconds) {
+        var wave = wave(index);
+        if (wave != null) return wave.sample(timeSeconds);
+        double amplitude = receivedAmplitude(index);
+        FrequencySignal signal = signal(index);
+        if (!Double.isFinite(amplitude)) return Double.NaN;
+        if (receivedPhases == null || Double.isNaN(receivedPhases[slot(index)])) {
+            double delay = travelTimeSeconds(index);
+            if (!Double.isFinite(delay) || delay < 0.0) return Double.NaN;
+            return amplitude * Math.sin(FrequencyMath.phaseAtTime(signal.frequencyHz(), timeSeconds, signal.phaseRadians(), delay));
+        }
+        double phase = receivedPhaseRadians(index);
+        if (!Double.isFinite(phase)) return Double.NaN;
+        return amplitude * Math.sin(FrequencyMath.phaseAtTime(signal.frequencyHz(), timeSeconds, phase, 0.0));
     }
 
     public double powerFraction(int index) {
+        var wave = wave(index);
+        if (wave != null) return wave.directPowerFraction();
         FrequencySignal signal = signal(index);
         return FrequencySpectrum.receivedPowerFraction(signal.frequencyHz(), signal.bandwidthHz(), capturedFrequencyHz, capturedBandwidthHz, capturedFilterSkirtHz);
     }

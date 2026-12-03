@@ -26,6 +26,45 @@ class FrequencyMaterialSectionSnapshotTest {
     }
 
     @Test
+    void uniformPaletteShortcutPreservesSnapshotAndReportsCapture() {
+        var states = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.STONE.defaultBlockState(), PalettedContainer.Strategy.SECTION_STATES);
+        var section = mock(LevelChunkSection.class);
+        when(section.getStates()).thenReturn(states);
+        FrequencyMaterialSectionSnapshot original;
+        var profile = FrequencyMaterialCaptureProfile.begin();
+        try (profile) {
+            original = FrequencyMaterialSectionSnapshot.capture(section);
+            assertEquals(1, profile.freshSnapshots);
+            assertEquals(1, profile.uniformSnapshots);
+            assertEquals(1, profile.classifiedStates);
+        }
+        assertNull(FrequencyMaterialCaptureProfile.current());
+        assertEquals(3.0, original.sectionLoss(), 0.0);
+        assertEquals(FrequencyMaterialClassifier.STONE, original.sectionMaterial());
+        states.set(7, 8, 9, Blocks.GLASS.defaultBlockState());
+        var mixedProfile = FrequencyMaterialCaptureProfile.begin();
+        try (mixedProfile) {
+            var mixed = FrequencyMaterialSectionSnapshot.capture(section);
+            assertEquals(0, mixedProfile.uniformSnapshots);
+            assertEquals(2, mixedProfile.classifiedStates);
+            assertTrue(Double.isNaN(mixed.sectionLoss()));
+            assertEquals(0.4, mixed.cell(7, 8, 9).lossDbPerMeter(), 0.0);
+        }
+        states.set(7, 8, 9, Blocks.STONE.defaultBlockState());
+        var restored = FrequencyMaterialSectionSnapshot.capture(section);
+        assertEquals(3.0, restored.sectionLoss(), 0.0);
+        assertEquals(FrequencyMaterialClassifier.STONE, restored.sectionMaterial());
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    assertEquals(original.cell(x, y, z), restored.cell(x, y, z));
+                }
+            }
+        }
+        assertNull(FrequencyMaterialCaptureProfile.current());
+    }
+
+    @Test
     void sourceChangesDoNotModifyExistingSnapshot() {
         PalettedContainer<BlockState> states = states();
         states.set(1, 2, 3, Blocks.STONE.defaultBlockState());

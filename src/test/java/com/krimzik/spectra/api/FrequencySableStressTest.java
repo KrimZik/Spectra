@@ -51,7 +51,7 @@ class FrequencySableStressTest {
 
     private static int receive(FrequencyEngine engine, FrequencyReceiver rx, FrequencyEmitter target) {
         int[] hits = {0};
-        engine.forEachReceivedInRange(rx, RANGE, (found, signal, distanceSquared, amplitude, travelTime) -> {
+        engine.forEachReceivedInRange(rx, RANGE, (found, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {
             if (found == target) hits[0]++;
         });
         return hits[0];

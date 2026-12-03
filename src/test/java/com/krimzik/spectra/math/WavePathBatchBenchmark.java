@@ -238,8 +238,7 @@ public final class WavePathBatchBenchmark {
     }
 
     private static void verifyPhaseContribution(WaveMultipathMath.Accumulator accumulator, double frequency, double delay, double offset) {
-        double cycles = Math.IEEEremainder(frequency * delay, 1.0);
-        double phase = Math.IEEEremainder(offset - (2.0 * Math.PI) * cycles, 2.0 * Math.PI);
+        double phase = Double.isFinite(frequency * delay) ? FrequencyMath.phaseAtTime(frequency, 0.0, offset, delay) : Double.NaN;
         double real = Math.fma(1.0, Math.cos(phase), 0.0);
         double imaginary = Math.fma(1.0, Math.sin(phase), 0.0);
         accumulator.reset();

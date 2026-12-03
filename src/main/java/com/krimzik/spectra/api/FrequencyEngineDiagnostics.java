@@ -11,7 +11,7 @@ public final class FrequencyEngineDiagnostics {
     public record ReceptionState(long delivered, long superseded, long staleRetries, long obsoleteRetriesAvoided, int pending) {}
 
     public static final class ProbeTracking {
-        public enum InvalidationReason { WORLD_EPOCH, RECEIVER, EMITTER_SET, MATERIAL, EMITTER, WORKER_INVALID }
+        public enum InvalidationReason { WORLD_EPOCH, RECEIVER, EMITTER_SET, MATERIAL, EMITTER, WORKER_INVALID, CAPTURE_AGE }
         private final long[][] reasons;
 
         private final IdentityHashMap<FrequencyReceiver, Integer> indices;

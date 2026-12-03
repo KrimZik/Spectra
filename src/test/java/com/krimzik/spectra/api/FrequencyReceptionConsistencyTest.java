@@ -80,7 +80,7 @@ class FrequencyReceptionConsistencyTest {
         double[] result = {Double.NaN};
         int[] count = {0};
 
-        f.engine().forEachReceivedInRange(f.receiver(), RANGE, (emitter, signal, distanceSquared, amplitude, travelTime) -> {
+        f.engine().forEachReceivedInRange(f.receiver(), RANGE, (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {
             result[0] = amplitude;
             count[0]++;
             assertEquals(9.0, distanceSquared, EPSILON);
@@ -173,7 +173,7 @@ class FrequencyReceptionConsistencyTest {
         Receiver unmatched = new Receiver(999.0, 0.0, f.receiver().position());
 
         try (MockedStatic<FrequencySpace> space = mockStatic(FrequencySpace.class)) {
-            f.engine().forEachReceivedInRange(unmatched, RANGE, (emitter, signal, distanceSquared, amplitude, travelTime) -> fail("Unexpected reception"));
+            f.engine().forEachReceivedInRange(unmatched, RANGE, (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> fail("Unexpected reception"));
             space.verifyNoInteractions();
         } finally {
             f.engine().shutdown();
@@ -193,15 +193,12 @@ class FrequencyReceptionConsistencyTest {
 
             int[] received = {0};
 
-            f.engine().forEachReceivedInRange(
-                    f.receiver(), RANGE,
-                    (emitter, signal, distanceSquared, amplitude, travelTime) -> {
-                        received[0]++;
-                        assertEquals(9.0, distanceSquared, EPSILON);
-                        assertEquals(0.0, amplitude, 0.0);
-                        assertEquals(0.03, travelTime, EPSILON);
-                    }
-            );
+            f.engine().forEachReceivedInRange(f.receiver(), RANGE, (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {
+                received[0]++;
+                assertEquals(9.0, distanceSquared, EPSILON);
+                assertEquals(0.0, amplitude, 0.0);
+                assertEquals(0.03, travelTime, EPSILON);
+            });
 
             assertEquals(1, received[0]);
             verify(f.level(), never()).getChunkSource();

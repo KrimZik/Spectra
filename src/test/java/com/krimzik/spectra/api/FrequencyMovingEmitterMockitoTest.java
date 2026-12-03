@@ -93,7 +93,7 @@ class FrequencyMovingEmitterMockitoTest {
 
     private static int receive(FrequencyEngine engine, FrequencyReceiver receiver, FrequencyEmitter transmitter) {
         int[] hits = {0};
-        engine.forEachReceivedInRange(receiver, RANGE, (found, signal, distanceSquared, amplitude, travelTime) -> {
+        engine.forEachReceivedInRange(receiver, RANGE, (found, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {
             if (found == transmitter) hits[0]++;
         });
         return hits[0];

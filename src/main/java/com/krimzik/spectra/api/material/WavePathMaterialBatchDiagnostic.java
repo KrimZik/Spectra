@@ -4,22 +4,22 @@ import com.krimzik.spectra.math.WavePathGeometry;
 import com.krimzik.spectra.math.WaveLosslessRegion;
 import com.krimzik.spectra.math.WavePathMaterialBatchBenchmark;
 import com.krimzik.spectra.math.WavePathSolver;
-import com.krimzik.spectra.propagation.WaveMedium;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.logging.LogUtils;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.level.LevelEvent;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import org.slf4j.Logger;
 
-import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class WavePathMaterialBatchDiagnostic {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final AtomicBoolean RUNNING = new AtomicBoolean();
+    private static final WaveMaterialGeometryCache GEOMETRY = new WaveMaterialGeometryCache();
     private static final double FREQUENCY = 915_000_000.0;
     private static final double SPEED = 299_792_458.0;
     private static final int WORKERS = 6;
@@ -41,6 +42,16 @@ public final class WavePathMaterialBatchDiagnostic {
                         .executes(context -> run(context.getSource(), IntegerArgumentType.getInteger(context, "size"), 0.8))
                         .then(Commands.argument("spread", DoubleArgumentType.doubleArg(0.05, 8.0))
                                 .executes(context -> run(context.getSource(), IntegerArgumentType.getInteger(context, "size"), DoubleArgumentType.getDouble(context, "spread"))))));
+    }
+
+    @SubscribeEvent
+    public static void unload(LevelEvent.Unload event) {
+        if (event.getLevel() instanceof ServerLevel level) GEOMETRY.invalidate(level);
+    }
+
+    @SubscribeEvent
+    public static void stopped(ServerStoppedEvent event) {
+        GEOMETRY.clear();
     }
 
     private static int run(CommandSourceStack source, int size, double spread) {
@@ -60,40 +71,41 @@ public final class WavePathMaterialBatchDiagnostic {
             long mainStarted = System.nanoTime();
             Vec3 origin = source.getPosition();
             int x = (int) Math.floor(origin.x), y = (int) Math.floor(origin.y) - 1, z = (int) Math.floor(origin.z);
-            Vec3 low = new Vec3(x - 12.0, y - 3.0, z - 12.0);
-            Vec3 high = new Vec3(x + 12.0, y + 7.0, z + 12.0);
             long captureStarted = System.nanoTime();
-            var snapshot = FrequencyMaterialWorldSnapshot.builder(level).includeBounds(low, high).build();
+            WaveMaterialGeometryCache.Access access;
+            var captureProfile = FrequencyMaterialCaptureProfile.begin();
+            try (captureProfile) {
+                access = GEOMETRY.acquire(level, x, y, z, FREQUENCY);
+            }
+            var entry = access.entry();
+            var snapshot = entry.snapshot();
             long captureEnded = System.nanoTime();
-            var geometry = WaveMaterialGeometry.capture(snapshot, x - 4, y - 2, z - 4, x + 4, y + 6, z + 4);
-            var resolver = new MinecraftWaveMediumResolver(new WaveMedium(343.0, 1.0, 0.0),
-                    Map.of(FrequencyMaterialClassifier.STONE, new WaveMedium(3000.0, 3.0, 0.0),
-                            FrequencyMaterialClassifier.METAL, new WaveMedium(3000.0, 6.0, 0.0)), List.of());
-            var surfaces = geometry.reflectionSurfaces(resolver, FREQUENCY);
-            long geometryEnded = System.nanoTime();
             int maxPaths = FrequencyMaterialConfig.maxPropagationPaths();
-            var tx = points(size, x + 0.5, origin.y + 0.5, z + 0.5, spread, 193L);
-            var rx = points(size, x + 0.5, origin.y + 0.5, z + 0.5, spread, 397L);
             LOGGER.info(String.format(Locale.ROOT,
-                    "[SPECTRA-WAVE-MATERIAL] CAPTURE tx=%d rx=%d spread=%.2f maxPaths=%d captureMainMs=%.3f geometryMainMs=%.3f totalCaptureMainMs=%.3f surfaces=%d interfaces=%d missingGeometryCells=%d cells=%d loadedOnly=true sable=false",
-                    size, size, spread, maxPaths, (captureEnded - captureStarted) * 1.0e-6, (geometryEnded - captureEnded) * 1.0e-6,
-                    (System.nanoTime() - mainStarted) * 1.0e-6, surfaces.size(), geometry.interfaces().size(), geometry.missingCells(), geometry.cells()));
+                    "[SPECTRA-WAVE-MATERIAL] CAPTURE tx=%d rx=%d spread=%.2f maxPaths=%d cache=%s captureMainMs=%.3f geometryMainMs=0.000 totalCaptureMainMs=%.3f reusedSections=%d refreshedSections=%d loadedOnly=true sable=false",
+                    size, size, spread, maxPaths, access.reason(), (captureEnded - captureStarted) * 1.0e-6,
+                    (System.nanoTime() - mainStarted) * 1.0e-6, access.reusedSections(), access.refreshedSections()));
+            LOGGER.info("[SPECTRA-WAVE-MATERIAL] CAPTURE_PROFILE cache={} {}", access.reason(), captureProfile.summary());
             Thread.ofPlatform().daemon().name("spectra-wave-material-benchmark").start(() -> {
                 try {
-                    long planeStarted = System.nanoTime();
-                    var prepared = WavePathSolver.prepareSurfaces(surfaces);
-                    LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] PLANES planes=%d planePrepareMs=%.3f", prepared.planeCount(), (System.nanoTime() - planeStarted) * 1.0e-6));
+                    long geometryStarted = System.nanoTime();
+                    var geometry = entry.prepare();
+                    var prepared = geometry.surfaces();
+                    LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] GEOMETRY cache=%s geometryWorkerMs=%.3f planes=%d surfaces=%d interfaces=%d missingGeometryCells=%d cells=%d reusedGeometryCells=%d refreshedGeometryCells=%d",
+                            access.reason(), (System.nanoTime() - geometryStarted) * 1.0e-6, prepared.planeCount(), geometry.surfaceCount(), geometry.interfaces(), geometry.missingCells(), geometry.cells(),
+                            access.hit() ? geometry.cells() : geometry.grid().reusedCells(),
+                            access.hit() ? 0 : geometry.cells() - geometry.grid().reusedCells()));
+                    var tx = points(size, x + 0.5, origin.y + 0.5, z + 0.5, spread, 193L);
+                    var rx = points(size, x + 0.5, origin.y + 0.5, z + 0.5, spread, 397L);
                     long proofStarted = System.nanoTime();
-                    boolean zeroDirectLoss = zeroLossBounds(snapshot, tx, rx);
-                    LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] AIR_PROOF zeroDirectLoss=%b proofWorkerMs=%.3f", zeroDirectLoss, (System.nanoTime() - proofStarted) * 1.0e-6));
-                    long reflectionProofStarted = System.nanoTime();
-                    var reflectionRegion = zeroDirectLoss && maxPaths > 1 && prepared.planeCount() > 0 ? reflectionRegion(snapshot, tx, rx) : null;
-                    LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] REFLECTION_PROOF region=%s proofWorkerMs=%.3f", reflectionRegion, (System.nanoTime() - reflectionProofStarted) * 1.0e-6));
+                    var proofAccess = entry.prove(tx, rx, maxPaths > 1 && prepared.planeCount() > 0);
+                    var proof = proofAccess.proof();
+                    boolean zeroDirectLoss = proof.zeroDirectLoss();
+                    var reflectionRegion = proof.region();
+                    LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] LOSSLESS_INDEX cache=%s dependencies=%d zeroDirectLoss=%b region=%s proofWorkerMs=%.3f", proofAccess.hit() ? "hit" : "rebuilt", proof.dependencyCount(), zeroDirectLoss, reflectionRegion, (System.nanoTime() - proofStarted) * 1.0e-6));
                     if (reflectionRegion != null) verifyReflectionProof(snapshot, reflectionRegion, prepared, tx, rx, maxPaths);
-                    WavePathMaterialBatchBenchmark.run(prepared, tx, rx, FREQUENCY, SPEED, maxPaths, WORKERS,
-                            () -> transmission(snapshot), zeroDirectLoss, reflectionRegion, message -> LOGGER.info(message));
-                    LOGGER.info("[SPECTRA-WAVE-MATERIAL] PROFILE replay=true mode=adaptive directPrecomputed=true "
-                            + WavePathMaterialBatchBenchmark.profileReplay(prepared, tx, rx, FREQUENCY, SPEED, maxPaths, transmission(snapshot)));
+                    WavePathMaterialBatchBenchmark.run(prepared, tx, rx, FREQUENCY, SPEED, maxPaths, WORKERS, () -> transmission(snapshot), zeroDirectLoss, reflectionRegion, message -> LOGGER.info(message));
+                    WavePathMaterialBatchBenchmark.profileOptimizedReplay(prepared, tx, rx, FREQUENCY, SPEED, maxPaths, transmission(snapshot), zeroDirectLoss, reflectionRegion, message -> LOGGER.info(message));
                     var stats = FrequencyMaterialAttenuation.beginTraversalStats();
                     try {
                         var transmission = transmission(snapshot);
@@ -104,7 +116,12 @@ public final class WavePathMaterialBatchDiagnostic {
                         FrequencyMaterialAttenuation.endTraversalStats();
                     }
                     LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] TRAVERSAL replay=true pairs=%d %s", Math.min(size, 64), stats));
-                    if (revision != FrequencyMaterialRules.revision()) LOGGER.warn("[SPECTRA-WAVE-MATERIAL] INVALID material rules changed during benchmark");
+                    level.getServer().execute(() -> {
+                        long validationStarted = System.nanoTime();
+                        boolean valid = revision == FrequencyMaterialRules.revision() && GEOMETRY.current(entry);
+                        LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] VALIDATION status=%s validationMainMs=%.3f", valid ? "current" : "stale", (System.nanoTime() - validationStarted) * 1.0e-6));
+                        if (!valid) LOGGER.warn("[SPECTRA-WAVE-MATERIAL] Benchmark results are historical; captured geometry changed during evaluation");
+                    });
                 } catch (Exception exception) {
                     LOGGER.error("[SPECTRA-WAVE-MATERIAL] Benchmark failed", exception);
                 } finally {
@@ -130,41 +147,6 @@ public final class WavePathMaterialBatchDiagnostic {
             points[i] = new WavePathGeometry.Point(x + (2.0 * random.nextDouble() - 1.0) * spread, y + (2.0 * random.nextDouble() - 1.0) * Math.min(spread, 0.4), z + (2.0 * random.nextDouble() - 1.0) * spread);
         }
         return points;
-    }
-
-    private static boolean zeroLossBounds(FrequencyMaterialWorldSnapshot snapshot, WavePathGeometry.Point[] tx, WavePathGeometry.Point[] rx) {
-        var lookup = FrequencyMaterialRules.frequencyLossLookup(FREQUENCY);
-        if ((lookup == null ? snapshot.airLoss() : lookup.airLoss(snapshot.airLoss())) != 0.0 || (lookup == null ? snapshot.effectiveAirLoss() : lookup.airLoss(snapshot.effectiveAirLoss())) != 0.0) return false;
-        double minX = Double.POSITIVE_INFINITY, minY = minX, minZ = minX;
-        double maxX = Double.NEGATIVE_INFINITY, maxY = maxX, maxZ = maxX;
-        for (var endpoints : new WavePathGeometry.Point[][]{tx, rx}) {
-            for (var point : endpoints) {
-                minX = Math.min(minX, point.x()); minY = Math.min(minY, point.y()); minZ = Math.min(minZ, point.z());
-                maxX = Math.max(maxX, point.x()); maxY = Math.max(maxY, point.y()); maxZ = Math.max(maxZ, point.z());
-            }
-        }
-        int x0 = (int) Math.floor(Math.nextDown(minX)), x1 = (int) Math.floor(Math.nextUp(maxX));
-        int y0 = (int) Math.floor(Math.nextDown(minY)), y1 = (int) Math.floor(Math.nextUp(maxY));
-        int z0 = (int) Math.floor(Math.nextDown(minZ)), z1 = (int) Math.floor(Math.nextUp(maxZ));
-        if (y0 < snapshot.minY() || y1 >= snapshot.maxY()) return false;
-        if ((long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 8192L) return false;
-        try {
-            for (int x = x0; x <= x1; x++) for (int z = z0; z <= z1; z++) {
-                var chunk = snapshot.chunk(x >> 4, z >> 4);
-                if (!chunk.loaded()) return false;
-                for (int y = y0; y <= y1; y++) {
-                    int sectionIndex = (y >> 4) - (snapshot.minY() >> 4);
-                    if (snapshot.skipAir() && chunk.onlyAir(sectionIndex)) continue;
-                    var section = chunk.section(sectionIndex);
-                    if (section == null) return false;
-                    var cell = section.cell(x & 15, y & 15, z & 15);
-                    if (cell == null || (lookup == null ? cell.lossDbPerMeter() : lookup.loss(cell.profileIndex(), cell.lossDbPerMeter())) != 0.0) return false;
-                }
-            }
-        } catch (IllegalStateException exception) {
-            return false;
-        }
-        return true;
     }
 
     private static void verifyReflectionProof(FrequencyMaterialWorldSnapshot snapshot, WaveLosslessRegion region, WavePathSolver.PreparedSurfaces surfaces, WavePathGeometry.Point[] tx, WavePathGeometry.Point[] rx, int maxPaths) {
@@ -199,25 +181,7 @@ public final class WavePathMaterialBatchDiagnostic {
     }
 
     static WaveLosslessRegion reflectionRegion(FrequencyMaterialWorldSnapshot snapshot, WavePathGeometry.Point[] tx, WavePathGeometry.Point[] rx) {
-        var lookup = FrequencyMaterialRules.frequencyLossLookup(FREQUENCY);
-        if ((lookup == null ? snapshot.airLoss() : lookup.airLoss(snapshot.airLoss())) != 0.0 || (lookup == null ? snapshot.effectiveAirLoss() : lookup.airLoss(snapshot.effectiveAirLoss())) != 0.0) return null;
-        return WaveLosslessRegion.expand(tx, rx, (x, y, z) -> {
-            if (y < snapshot.minY() || y >= snapshot.maxY()) return -1;
-            try {
-                var chunk = snapshot.chunk(x >> 4, z >> 4);
-                if (!chunk.loaded()) return -1;
-                int index = (y >> 4) - (snapshot.minY() >> 4);
-                if (snapshot.skipAir() && chunk.onlyAir(index)) return 0;
-                var section = chunk.section(index);
-                if (section == null) return -1;
-                var cell = section.cell(x & 15, y & 15, z & 15);
-                if (cell == null) return -1;
-                double loss = lookup == null ? cell.lossDbPerMeter() : lookup.loss(cell.profileIndex(), cell.lossDbPerMeter());
-                return loss == 0.0 ? 0 : Double.isFinite(loss) && loss > 0.0 ? 1 : -1;
-            } catch (IllegalStateException exception) {
-                return -1;
-            }
-        });
+        return WaveMaterialLosslessIndex.reflectionRegion(snapshot, FREQUENCY, tx, rx);
     }
 
     private static WavePathSolver.PathTransmission transmission(FrequencyMaterialWorldSnapshot snapshot) {

@@ -1,5 +1,8 @@
 package com.krimzik.spectra.math;
 
+import org.jetbrains.annotations.ApiStatus;
+
+@ApiStatus.Internal
 public final class WaveMultipathMath {
     public record Result(double amplitude, double phaseRadians, double power, int paths) {}
 
@@ -23,14 +26,16 @@ public final class WaveMultipathMath {
             if (amplitude == 0.0) {
                 return;
             }
-            double travelledCycles = carrierFrequencyHz * delaySeconds;
-            double cycles = travelledCycles == 0.0 ? travelledCycles : travelledCycles - Math.rint(travelledCycles);
-            double phase = phaseOffsetRadians - (2.0 * Math.PI) * cycles;
-            if (!(Math.abs(phase) <= Math.PI)) phase = Math.IEEEremainder(phase, 2.0 * Math.PI);
+            double phase = Double.isFinite(carrierFrequencyHz * delaySeconds)
+                    ? FrequencyMath.phaseAtTime(carrierFrequencyHz, 0.0, phaseOffsetRadians, delaySeconds) : Double.NaN;
             real = Math.fma(amplitude, Math.cos(phase), real);
             imaginary = Math.fma(amplitude, Math.sin(phase), imaginary);
             paths++;
         }
+
+        double real() { return real; }
+
+        double imaginary() { return imaginary; }
 
         public double amplitude() {
             return Math.hypot(real, imaginary);

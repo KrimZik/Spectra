@@ -38,6 +38,40 @@ final class WaveMaterialGeometry {
         }
     }
 
+    record CellGrid(Geometry geometry, ResourceLocation[] materials, Object[] identities, int reusedCells, int minX, int minY, int minZ, int width, int height, int depth) {}
+
+    static CellGrid refresh(FrequencyMaterialWorldSnapshot snapshot, int minX, int minY, int minZ, int maxX, int maxY, int maxZ, CellGrid previous) {
+        return refresh(snapshot, minX, minY, minZ, maxX, maxY, maxZ, previous, null);
+    }
+
+    private static final Object OUTSIDE_PLOT = new Object();
+
+    static CellGrid refresh(FrequencyMaterialWorldSnapshot snapshot, int minX, int minY, int minZ, int maxX, int maxY, int maxZ, CellGrid previous, WaveMaterialGeometryCache.Bounds owned) {
+        long width = (long) maxX - minX + 1, height = (long) maxY - minY + 1, depth = (long) maxZ - minZ + 1;
+        if (width <= 0 || height <= 0 || depth <= 0 || width > MAX_CELLS || height > MAX_CELLS || depth > MAX_CELLS || width * height * depth > MAX_CELLS) throw new IllegalArgumentException("Invalid wave geometry bounds");
+        int w = (int) width, h = (int) height, d = (int) depth;
+        if (previous != null && (previous.minX != minX || previous.minY != minY || previous.minZ != minZ || previous.width != w || previous.height != h || previous.depth != d)) previous = null;
+        int count = w * h * d;
+        ResourceLocation[] materials = new ResourceLocation[count];
+        Object[] identities = new Object[count];
+        int reused = 0, missing = 0;
+        for (int y = 0; y < h; y++) for (int z = 0; z < d; z++) for (int x = 0; x < w; x++) {
+            int index = (y * d + z) * w + x;
+            int bx = minX + x, by = minY + y, bz = minZ + z;
+            boolean outside = owned != null && !owned.containsCell(bx, by, bz);
+            Object identity = outside ? OUTSIDE_PLOT : snapshot.sectionIdentityAt(bx, by, bz);
+            identities[index] = identity;
+            if (previous != null && previous.materials.length == count && identity != null && identity == previous.identities[index]) {
+                materials[index] = previous.materials[index];
+                reused++;
+            } else {
+                materials[index] = outside ? FrequencyMaterialClassifier.AIR : material(snapshot, bx, by, bz);
+            }
+            if (materials[index] == null) missing++;
+        }
+        return new CellGrid(reused == count ? previous.geometry : interfaces(materials, w, h, d, minX, minY, minZ, missing), materials, identities, reused, minX, minY, minZ, w, h, d);
+    }
+
     @FunctionalInterface
     interface MaterialReader {
         ResourceLocation material(int x, int y, int z);
@@ -64,6 +98,10 @@ final class WaveMaterialGeometry {
                 }
             }
         }
+        return interfaces(cells, w, h, d, minX, minY, minZ, missing);
+    }
+
+    private static Geometry interfaces(ResourceLocation[] cells, int w, int h, int d, int minX, int minY, int minZ, int missing) {
         List<Interface> interfaces = new ArrayList<>();
         for (int y = 0; y < h; y++) {
             for (int z = 0; z < d; z++) {

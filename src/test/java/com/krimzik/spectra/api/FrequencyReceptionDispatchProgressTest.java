@@ -63,8 +63,7 @@ class FrequencyReceptionDispatchProgressTest extends FrequencyEngineFixture {
         for (int i = 0; i < 3; i++) {
             TestReceiver receiver = new TestReceiver(440.0, 0.0);
             engine.registerReceiver(receiver);
-            engine.receiveInRange(receiver, 1.0,
-                    (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+            engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime, receivedPhase) -> callbacks.incrementAndGet());
         }
 
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
@@ -101,8 +100,7 @@ class FrequencyReceptionDispatchProgressTest extends FrequencyEngineFixture {
         engine.registerReceiver(receiver);
         failOnce.set(true);
         AtomicInteger callbacks = new AtomicInteger();
-        engine.receiveInRange(receiver, 1.0,
-                (emitter, signal, distance, amplitude, travelTime) -> callbacks.incrementAndGet());
+        engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime, receivedPhase) -> callbacks.incrementAndGet());
 
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         long nextTick = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(50);

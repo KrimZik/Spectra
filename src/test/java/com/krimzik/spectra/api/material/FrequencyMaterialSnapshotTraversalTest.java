@@ -162,6 +162,52 @@ class FrequencyMaterialSnapshotTraversalTest {
     }
 
     @Test
+    void receptionPublicationAllowsCapturedPoseUntilShipIsRemoved() {
+        chunk(0, 0, states());
+        var ship = mock(dev.ryanhcode.sable.sublevel.SubLevel.class);
+        Pose3d pose = new Pose3d();
+        BoundingBox3d bounds = new BoundingBox3d(2, 64, 2, 6, 66, 6);
+        when(ship.logicalPose()).thenReturn(pose);
+        when(ship.boundingBox()).thenReturn(bounds);
+        Vec3 start = new Vec3(2.5, 64.5, 4.5);
+        Vec3 end = new Vec3(5.5, 64.5, 4.5);
+        var snapshot = FrequencySableReceptionSnapshot.capture(level, end, List.of(start), List.of(ship));
+        assertTrue(snapshot.hasCapturedShips());
+        assertTrue(snapshot.capturedStateStillCurrent());
+        pose.position().add(2.0, 0.0, 0.0);
+        bounds.set(4, 64, 2, 8, 66, 6);
+        assertFalse(snapshot.currentOnServer(List.of(ship)));
+        assertTrue(snapshot.capturedStateStillCurrent());
+        when(ship.isRemoved()).thenReturn(true);
+        assertFalse(snapshot.capturedStateStillCurrent());
+    }
+
+    @Test
+    void receptionPublicationRejectsChangedMaterialAndUnloadedChunks() {
+        PalettedContainer<BlockState> states = states();
+        states.set(1, 0, 0, Blocks.STONE.defaultBlockState());
+        var current = chunk(0, 0, states);
+        Vec3 start = new Vec3(2.5, 64.5, 4.5);
+        Vec3 end = new Vec3(5.5, 64.5, 4.5);
+        var snapshot = FrequencySableReceptionSnapshot.capture(level, end, List.of(start), List.of());
+        assertTrue(snapshot.capturedStateStillCurrent());
+        assertFalse(snapshot.hasCapturedShips());
+        states.set(1, 0, 0, Blocks.GLASS.defaultBlockState());
+        current.set(FrequencyMaterialSectionSnapshot.capture(mockSection(states)));
+        assertFalse(snapshot.capturedStateStillCurrent());
+
+        var refreshed = FrequencySableReceptionSnapshot.capture(level, end, List.of(start), List.of());
+        assertTrue(refreshed.capturedStateStillCurrent());
+        FrequencyMaterialRules.setEnvironmentLoss(0.25, 0.5);
+        assertFalse(refreshed.capturedStateStillCurrent());
+
+        var reloaded = FrequencySableReceptionSnapshot.capture(level, end, List.of(start), List.of());
+        assertTrue(reloaded.capturedStateStillCurrent());
+        when(source.getChunkNow(0, 0)).thenReturn(null);
+        assertFalse(reloaded.capturedStateStillCurrent());
+    }
+
+    @Test
     void materialRuleReloadRejectsPreviousWorldSnapshot() {
         PalettedContainer<BlockState> states = states();
         states.set(1, 0, 0, Blocks.STONE.defaultBlockState());

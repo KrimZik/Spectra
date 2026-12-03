@@ -1,5 +1,8 @@
 package com.krimzik.spectra.math;
 
+import org.jetbrains.annotations.ApiStatus;
+
+@ApiStatus.Internal
 public final class WavePathGeometry {
     public record Point(double x, double y, double z) {
         public Point {

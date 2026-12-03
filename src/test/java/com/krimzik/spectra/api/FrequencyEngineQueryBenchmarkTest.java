@@ -91,7 +91,7 @@ class FrequencyEngineQueryBenchmarkTest {
                 });
             }
             case SPATIAL -> f.engine().forEachMatchingInRange(f.receiver(), RANGE_METERS, (emitter, signal, squaredDistance) -> sum[0]++);
-            case RECEPTION -> f.engine().forEachReceivedInRange(f.receiver(), RANGE_METERS, (emitter, signal, squaredDistance, amplitude, travelTime) -> sum[0] += amplitude);
+            case RECEPTION -> f.engine().forEachReceivedInRange(f.receiver(), RANGE_METERS, (emitter, signal, squaredDistance, amplitude, travelTime, receivedPhase) -> sum[0] += amplitude);
             case FINITE_WINDOW -> {
                 return f.engine().sampleInterferenceWindowMeanSquareInRange(f.receiver(), RANGE_METERS, END_TICK, WINDOW_SECONDS);
             }
@@ -170,7 +170,7 @@ class FrequencyEngineQueryBenchmarkTest {
                         assertEquals(expectedNearby, spatialHits[0]);
 
                         int[] receptionHits = {0};
-                        engine.forEachReceivedInRange(receivers[0], range, (emitter, signal, distanceSquared, amplitude, travelTime) -> receptionHits[0]++);
+                        engine.forEachReceivedInRange(receivers[0], range, (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> receptionHits[0]++);
                         assertEquals(expectedNearby, receptionHits[0]);
 
                         for (Stage stage : new Stage[]{Stage.LOOKUP, Stage.RAW_DISTANCE, Stage.PROJECTION_CONTROL, Stage.SPATIAL, Stage.RECEPTION}) {
@@ -178,7 +178,7 @@ class FrequencyEngineQueryBenchmarkTest {
 
                             BiConsumer<FrequencyEmitter, FrequencySignal> lookup = (emitter, signal) -> sink[0]++;
                             FrequencyMatchConsumer spatial = (emitter, signal, distanceSquared) -> sink[0]++;
-                            FrequencyReceptionConsumer reception = (emitter, signal, distanceSquared, amplitude, travelTime) -> sink[0] += amplitude + travelTime;
+                            FrequencyReceptionConsumer reception = (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> sink[0] += amplitude + travelTime;
 
                             Runnable[] queries = new Runnable[receiverCount];
 

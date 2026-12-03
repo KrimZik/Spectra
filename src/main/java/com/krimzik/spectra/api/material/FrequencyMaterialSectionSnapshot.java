@@ -57,16 +57,29 @@ public final class FrequencyMaterialSectionSnapshot {
     public static FrequencyMaterialSectionSnapshot capture(LevelChunkSection section) {
         Objects.requireNonNull(section);
 
+        var profile = FrequencyMaterialCaptureProfile.current();
         long revision = FrequencyMaterialRules.revision();
+        long started = profile == null ? 0L : System.nanoTime();
         PalettedContainer<BlockState> states = section.getStates().copy();
+        if (profile != null) {
+            profile.freshSnapshots++;
+            profile.copyNanos += System.nanoTime() - started;
+            started = System.nanoTime();
+        }
         IdentityHashMap<BlockState, Cell> cells = new IdentityHashMap<>();
+        BlockState firstState = states.get(0, 0, 0);
 
-        states.getAll(state -> cells.computeIfAbsent(state, key -> {
-            ResourceLocation material = FrequencyMaterialClassifier.classify(key);
-            return new Cell(FrequencyMaterialRules.decibelsPerMeter(key), material,
-                    FrequencyMaterialRules.materialProfileIndex(material));
-        }));
+        if (!states.maybeHas(state -> state != firstState)) {
+            cells.put(firstState, classify(firstState, profile));
+            if (profile != null) profile.uniformSnapshots++;
+        } else {
+            states.getAll(state -> cells.computeIfAbsent(state, key -> classify(key, profile)));
+        }
 
+        if (profile != null) {
+            profile.paletteNanos += System.nanoTime() - started;
+            started = System.nanoTime();
+        }
         Cell first = cells.values().iterator().next();
         double loss = first.lossDbPerMeter();
         ResourceLocation material = first.material();
@@ -86,7 +99,21 @@ public final class FrequencyMaterialSectionSnapshot {
             }
         }
 
-        return new FrequencyMaterialSectionSnapshot(states, cells, revision, loss, material, profileIndex);
+        var result = new FrequencyMaterialSectionSnapshot(states, cells, revision, loss, material, profileIndex);
+        if (profile != null) profile.summaryNanos += System.nanoTime() - started;
+        return result;
+    }
+
+    private static Cell classify(BlockState state, FrequencyMaterialCaptureProfile profile) {
+        long started = profile == null ? 0L : System.nanoTime();
+        ResourceLocation material = FrequencyMaterialClassifier.classify(state);
+        Cell result = new Cell(FrequencyMaterialRules.decibelsPerMeter(state), material,
+                FrequencyMaterialRules.materialProfileIndex(material));
+        if (profile != null) {
+            profile.classifiedStates++;
+            profile.classificationNanos += System.nanoTime() - started;
+        }
+        return result;
     }
 
     public Cell cell(int x, int y, int z) {

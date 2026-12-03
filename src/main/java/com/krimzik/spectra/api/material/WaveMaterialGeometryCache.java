@@ -1,0 +1,245 @@
+package com.krimzik.spectra.api.material;
+
+import org.jetbrains.annotations.ApiStatus;
+
+import com.krimzik.spectra.math.WavePathSolver;
+import com.krimzik.spectra.math.WavePathGeometry;
+import com.krimzik.spectra.propagation.WaveMedium;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
+
+@ApiStatus.Internal
+public final class WaveMaterialGeometryCache {
+    private static final MinecraftWaveMediumResolver DIAGNOSTIC_RESOLVER = new MinecraftWaveMediumResolver(new WaveMedium(343.0, 1.0, 0.0), Map.of(FrequencyMaterialClassifier.STONE, new WaveMedium(3000.0, 3.0, 0.0), FrequencyMaterialClassifier.METAL, new WaveMedium(3000.0, 6.0, 0.0)), List.of());
+    private static final double GEOMETRY_REFERENCE_FREQUENCY = 1.0;
+    private static final int MAX_ENTRIES = 8;
+    private static final int MAX_COVERAGE_CELLS = 262144;
+    private static final int TILE_EDGE = 31;
+    private final Map<Key, Entry> cached = new LinkedHashMap<>(16, 0.75f, true);
+
+    private final Map<ServerLevel, Scope> scopes = new WeakHashMap<>();
+
+    private static final class Scope { volatile boolean active = true; }
+
+    private record Key(ServerLevel level, Bounds geometry, Bounds capture, MinecraftWaveMediumResolver resolver, double frequency, Bounds owned) {}
+
+    public record Bounds(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        public Bounds {
+            long w = (long) maxX - minX + 1, h = (long) maxY - minY + 1, d = (long) maxZ - minZ + 1;
+            if (w <= 0 || h <= 0 || d <= 0 || w > MAX_COVERAGE_CELLS || h > MAX_COVERAGE_CELLS || d > MAX_COVERAGE_CELLS || w * h > MAX_COVERAGE_CELLS || w * h * d > MAX_COVERAGE_CELLS || minX == Integer.MIN_VALUE || minY == Integer.MIN_VALUE || minZ == Integer.MIN_VALUE || maxX == Integer.MAX_VALUE || maxY == Integer.MAX_VALUE || maxZ == Integer.MAX_VALUE)
+                throw new IllegalArgumentException("Invalid wave geometry bounds");
+        }
+
+        int cells() {
+            return (maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1);
+        }
+
+        List<Bounds> tiles() {
+            if (cells() <= 32768) return List.of(this);
+            var result = new ArrayList<Bounds>();
+            for (long y = minY; y <= maxY; y += TILE_EDGE)
+                for (long z = minZ; z <= maxZ; z += TILE_EDGE)
+                    for (long x = minX; x <= maxX; x += TILE_EDGE)
+                        result.add(new Bounds((int) x, (int) y, (int) z, (int) Math.min(x + TILE_EDGE, maxX), (int) Math.min(y + TILE_EDGE, maxY), (int) Math.min(z + TILE_EDGE, maxZ)));
+            return List.copyOf(result);
+        }
+
+        boolean containsCell(int x, int y, int z) {
+            return x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ;
+        }
+
+        boolean contains(Bounds other) {
+            return minX <= other.minX && minY <= other.minY && minZ <= other.minZ && maxX >= other.maxX && maxY >= other.maxY && maxZ >= other.maxZ;
+        }
+    }
+
+    record Access(Entry entry, String reason, int reusedSections, int refreshedSections) {
+        boolean hit() { return reason.equals("hit"); }
+    }
+
+    record Prepared(WavePathSolver.PreparedSurfaces surfaces, int surfaceCount, int interfaces, int missingCells, int cells, WaveMaterialGeometry.CellGrid grid, List<WaveMaterialGeometry.CellGrid> tiles, List<WavePathSolver.Surface> rawSurfaces) {}
+
+    public static final class Entry {
+        private final ServerLevel level;
+        private final Bounds geometryBounds;
+        private final Scope scope;
+        private final Bounds owned;
+        private final MinecraftWaveMediumResolver resolver;
+        private final double frequency;
+        private final long revision;
+        private final FrequencyMaterialWorldSnapshot snapshot;
+        private volatile Prepared prepared;
+        private Prepared priorPrepared;
+        private volatile WaveMaterialLosslessIndex.Proof proof;
+
+        private Entry(ServerLevel level, Bounds geometryBounds, Scope scope, MinecraftWaveMediumResolver resolver, double frequency, long revision, FrequencyMaterialWorldSnapshot snapshot, Prepared priorPrepared, WaveMaterialLosslessIndex.Proof proof, Bounds owned) {
+            this.level = level;
+            this.geometryBounds = geometryBounds;
+            this.scope = scope;
+            this.owned = owned;
+            this.resolver = resolver;
+            this.frequency = frequency;
+            this.revision = revision;
+            this.snapshot = snapshot;
+            this.priorPrepared = priorPrepared;
+            this.proof = proof;
+        }
+
+        public FrequencyMaterialWorldSnapshot snapshot() { return snapshot; }
+
+        public WavePathSolver.PreparedSurfaces preparedSurfaces() { return prepare().surfaces(); }
+
+        public List<WavePathSolver.Surface> rawSurfaces() { return prepare().rawSurfaces(); }
+
+        public boolean completeGeometry() { return prepare().missingCells() == 0; }
+
+        private void requireRevision() {
+            if (!scope.active || revision != FrequencyMaterialRules.revision()) throw new IllegalStateException("Material rules changed during geometry preparation");
+        }
+
+        synchronized Prepared prepare() {
+            requireRevision();
+            if (prepared != null) return prepared;
+            var bounds = geometryBounds.tiles();
+            var grids = new ArrayList<WaveMaterialGeometry.CellGrid>(bounds.size());
+            boolean unchanged = priorPrepared != null;
+            int missing = 0;
+            for (int i = 0; i < bounds.size(); i++) {
+                var tile = bounds.get(i);
+                var previous = priorPrepared == null ? null : priorPrepared.tiles().get(i);
+                var grid = WaveMaterialGeometry.refresh(snapshot, tile.minX(), tile.minY(), tile.minZ(), tile.maxX(), tile.maxY(), tile.maxZ(), previous, owned);
+                grids.add(grid);
+                unchanged &= grid.reusedCells() == grid.geometry().cells();
+                if (grid.geometry().missingCells() != 0) {
+                    int w = grid.width(), h = grid.height(), d = grid.depth();
+                    int ownedW = (long) tile.minX() + TILE_EDGE <= geometryBounds.maxX() ? w - 1 : w;
+                    int ownedH = (long) tile.minY() + TILE_EDGE <= geometryBounds.maxY() ? h - 1 : h;
+                    int ownedD = (long) tile.minZ() + TILE_EDGE <= geometryBounds.maxZ() ? d - 1 : d;
+                    if (bounds.size() == 1) missing += grid.geometry().missingCells();
+                    else for (int y = 0; y < ownedH; y++) for (int z = 0; z < ownedD; z++) for (int x = 0; x < ownedW; x++)
+                        if (grid.materials()[(y * d + z) * w + x] == null) missing++;
+                }
+            }
+            var frozen = List.copyOf(grids);
+            var single = grids.size() == 1 ? grids.getFirst() : null;
+            Prepared result;
+            if (unchanged) {
+                result = new Prepared(priorPrepared.surfaces(), priorPrepared.surfaceCount(), priorPrepared.interfaces(), priorPrepared.missingCells(), priorPrepared.cells(), single, frozen, priorPrepared.rawSurfaces());
+            } else {
+                WaveMaterialGeometry.Geometry geometry;
+                if (single != null) geometry = single.geometry();
+                else {
+                    var faces = new HashSet<WaveMaterialGeometry.Interface>();
+                    for (var grid : grids) faces.addAll(grid.geometry().interfaces());
+                    var ordered = new ArrayList<>(faces);
+                    ordered.sort(Comparator.comparingInt(WaveMaterialGeometry.Interface::y)
+                            .thenComparingInt(WaveMaterialGeometry.Interface::z)
+                            .thenComparingInt(WaveMaterialGeometry.Interface::x)
+                            .thenComparingInt(WaveMaterialGeometry.Interface::axis));
+                    geometry = new WaveMaterialGeometry.Geometry(ordered, geometryBounds.cells(), missing);
+                }
+                var surfaces = geometry.reflectionSurfaces(resolver, frequency);
+                result = new Prepared(WavePathSolver.prepareSurfaces(surfaces), surfaces.size(), geometry.interfaces().size(), geometry.missingCells(), geometry.cells(), single, frozen, surfaces);
+            }
+            requireRevision();
+            prepared = result;
+            priorPrepared = null;
+            return result;
+        }
+
+        synchronized WaveMaterialLosslessIndex.Access prove(WavePathGeometry.Point[] tx, WavePathGeometry.Point[] rx, boolean reflections) {
+            requireRevision();
+            var result = WaveMaterialLosslessIndex.acquire(snapshot, frequency, revision, tx, rx, reflections, proof);
+            requireRevision();
+            proof = result.proof();
+            return result;
+        }
+    }
+
+    synchronized Access acquire(ServerLevel level, int x, int y, int z, double frequency) {
+        return acquire(level, new Bounds(x - 4, y - 2, z - 4, x + 4, y + 6, z + 4), new Bounds(x - 12, y - 3, z - 12, x + 12, y + 7, z + 12), DIAGNOSTIC_RESOLVER, frequency);
+    }
+
+    public Entry capture(ServerLevel level, Bounds geometryBounds, Bounds captureBounds, MinecraftWaveMediumResolver resolver, double frequency) {
+        return acquire(level, geometryBounds, captureBounds, resolver, frequency).entry();
+    }
+
+    synchronized Access acquire(ServerLevel level, Bounds geometryBounds, Bounds captureBounds, MinecraftWaveMediumResolver resolver, double frequency) {
+        return acquire(level, geometryBounds, captureBounds, resolver, frequency, null);
+    }
+
+    Entry captureReflection(ServerLevel level, Bounds bounds, MinecraftWaveMediumResolver resolver) {
+        return acquire(level, bounds, bounds, resolver, GEOMETRY_REFERENCE_FREQUENCY).entry();
+    }
+
+    Entry captureShip(ServerLevel level, Bounds owned, MinecraftWaveMediumResolver resolver) {
+        var padded = new Bounds(Math.subtractExact(owned.minX(), 1), Math.subtractExact(owned.minY(), 1), Math.subtractExact(owned.minZ(), 1), Math.addExact(owned.maxX(), 1), Math.addExact(owned.maxY(), 1), Math.addExact(owned.maxZ(), 1));
+        return acquire(level, padded, owned, resolver, GEOMETRY_REFERENCE_FREQUENCY, owned).entry();
+    }
+
+    private synchronized Access acquire(ServerLevel level, Bounds geometryBounds, Bounds captureBounds, MinecraftWaveMediumResolver resolver, double frequency, Bounds owned) {
+        if (!level.getServer().isSameThread()) throw new IllegalStateException("Wave geometry cache requires the server thread");
+        java.util.Objects.requireNonNull(resolver);
+        if (owned == null && !captureBounds.contains(geometryBounds)) throw new IllegalArgumentException("Geometry outside material coverage");
+        if (resolver.hasStateSpecificRules()) throw new IllegalArgumentException("Reflection geometry requires material-level rules");
+        if (!Double.isFinite(frequency) || frequency <= 0.0) throw new IllegalArgumentException("Invalid wave frequency");
+        var profile = FrequencyMaterialCaptureProfile.current();
+        long revision = FrequencyMaterialRules.revision();
+        var key = new Key(level, geometryBounds, captureBounds, resolver, frequency, owned);
+        Entry entry = cached.get(key);
+        String reason;
+        if (entry != null) {
+            if (entry.revision == revision && validate(entry.snapshot, profile)) return new Access(entry, "hit", 0, 0);
+            reason = "invalidated";
+        } else {
+            reason = cached.isEmpty() ? "cold" : "bounds_or_frequency";
+        }
+        boolean sameGeometry = entry != null && entry.revision == revision;
+        var previousPrepared = sameGeometry ? entry.prepared : null;
+        var previousProof = sameGeometry ? entry.proof : null;
+        var builder = FrequencyMaterialWorldSnapshot.builder(level).reuseSections(sameGeometry ? entry.snapshot : null);
+        long started = profile == null ? 0L : System.nanoTime();
+        builder.includeBounds(new Vec3(captureBounds.minX(), captureBounds.minY(), captureBounds.minZ()), new Vec3(captureBounds.maxX(), captureBounds.maxY(), captureBounds.maxZ()));
+        if (profile != null) profile.coverageNanos += System.nanoTime() - started;
+        var snapshot = builder.build();
+        if (revision != FrequencyMaterialRules.revision() || !validate(snapshot, profile)) {
+            throw new IllegalStateException("Material snapshot changed during capture");
+        }
+        entry = new Entry(level, geometryBounds, scopes.computeIfAbsent(level, ignored -> new Scope()), resolver, frequency, revision, snapshot, previousPrepared, previousProof, owned);
+        cached.put(key, entry);
+        while (cached.size() > MAX_ENTRIES) cached.remove(cached.keySet().iterator().next());
+        return new Access(entry, reason, builder.reusedSections(), builder.refreshedSections());
+    }
+
+    private static boolean validate(FrequencyMaterialWorldSnapshot snapshot, FrequencyMaterialCaptureProfile profile) {
+        long started = profile == null ? 0L : System.nanoTime();
+        boolean valid = snapshot.currentOnServer();
+        if (profile != null) profile.validationNanos += System.nanoTime() - started;
+        return valid;
+    }
+
+    public synchronized boolean current(Entry entry) {
+        if (!entry.level.getServer().isSameThread()) throw new IllegalStateException("Wave geometry validation requires the server thread");
+        return scopes.get(entry.level) == entry.scope && entry.scope.active && entry.revision == FrequencyMaterialRules.revision() && entry.snapshot.currentOnServer();
+    }
+
+    public synchronized void invalidate(ServerLevel level) {
+        var scope = scopes.remove(level);
+        if (scope != null) scope.active = false;
+        cached.keySet().removeIf(key -> key.level() == level);
+    }
+
+    public synchronized void clear() {
+        for (var scope : scopes.values()) scope.active = false;
+        scopes.clear();
+        cached.clear();
+    }
+}

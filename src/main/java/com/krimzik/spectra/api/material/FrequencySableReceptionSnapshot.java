@@ -3,6 +3,7 @@ package com.krimzik.spectra.api.material;
 import com.krimzik.spectra.math.MaterialAttenuationMath;
 import com.krimzik.spectra.propagation.geometry.SegmentAabbClip;
 import dev.ryanhcode.sable.companion.SubLevelAccess;
+import dev.ryanhcode.sable.sublevel.SubLevel;
 import dev.ryanhcode.sable.companion.math.BoundingBox3d;
 import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
 import dev.ryanhcode.sable.companion.math.Pose3d;
@@ -771,8 +772,16 @@ public final class FrequencySableReceptionSnapshot {
         return other != null && world == other.world;
     }
 
-    public boolean capturedChunksStillLoaded() {
-        return world.capturedChunksStillLoaded();
+    public boolean hasCapturedShips() {
+        return !ships.isEmpty();
+    }
+
+    public boolean capturedStateStillCurrent() {
+        if (!world.currentOnServer(true)) return false;
+        for (Ship ship : ships) {
+            if (ship.source() instanceof SubLevel sublevel && sublevel.isRemoved()) return false;
+        }
+        return true;
     }
 
     public boolean currentOnServer(List<? extends SubLevelAccess> currentShips) {

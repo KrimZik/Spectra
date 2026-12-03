@@ -400,7 +400,7 @@ class FrequencySignalRegressionTest extends FrequencyEngineFixture {
                 double observationWindow = windows[i];
                 var reference = new FrequencyEngine.InterferenceAccumulator(endTick, observationWindow);
 
-                engine.forEachReceivedInRange(receiver, range, (emitter, signal, distanceSquared, amplitude, travelTime) -> reference.add(signal, amplitude, travelTime));
+                engine.forEachReceivedInRange(receiver, range, (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> reference.add(signal, amplitude, travelTime));
 
                 double expected = reference.meanSquareWindow(observationWindow);
                 double actual = engine.sampleInterferenceWindowMeanSquareInRange(receiver, range, endTick, observationWindow);
@@ -438,7 +438,7 @@ class FrequencySignalRegressionTest extends FrequencyEngineFixture {
             double bytesPerQuery = memory == null ? Double.NaN : (memory.getThreadAllocatedBytes(threadId) - beforeBytes) / (double) repetitions;
 
             System.out.printf(java.util.Locale.ROOT, "[FREQ-ENGINE-POOL] " + "carriers=%d " + "time=%.3f ms/query " + "allocated=%.1f bytes/query " + "workspaceReuse=PASS " + "receiverIsolation=PASS%n", count, milliseconds, bytesPerQuery);
-            com.krimzik.spectra.api.consumers.FrequencyReceptionConsumer noOpReception = (emitter, signal, distanceSquared, amplitude, travelTime) -> {};
+            com.krimzik.spectra.api.consumers.FrequencyReceptionConsumer noOpReception = (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {};
 
             for (int warmup = 0; warmup < 8; warmup++) {
                 FrequencySpace.worldPosition(level, receiverA.position());

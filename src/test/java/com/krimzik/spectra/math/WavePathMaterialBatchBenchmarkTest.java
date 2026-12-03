@@ -31,7 +31,14 @@ class WavePathMaterialBatchBenchmarkTest {
                         return x < -3.0 ? Double.NaN : Math.exp(-0.1 * (first + second));
                     }
                 }, lines::add);
-                assertEquals(cap == 1 ? 11 : 17, lines.size());
+                assertEquals(cap > 1, lines.stream().anyMatch(line -> line.contains("SCHEDULING_SUMMARY")));
+                if (lines.stream().anyMatch(line -> line.contains("SCHEDULING_SUMMARY"))) {
+                    assertEquals(3L, lines.stream().filter(line -> line.contains("] SCHEDULING round=")).count());
+                    assertTrue(lines.stream().filter(line -> line.contains("] SCHEDULING round=")).allMatch(line -> line.contains("mismatches=0")));
+                    assertTrue(lines.stream().anyMatch(line -> line.contains("cartesianMedianMs=")));
+                }
+                lines.removeIf(line -> line.contains("] SCHEDULING"));
+                assertEquals(14, lines.size());
                 assertTrue(lines.subList(1, lines.size() - 1).stream().allMatch(line -> line.contains("pairs=6565") && line.contains("mismatches=0")));
                 assertTrue(lines.getLast().contains("SUMMARY pairs=6565"));
             }
@@ -47,7 +54,14 @@ class WavePathMaterialBatchBenchmarkTest {
             for (var surfaces : List.of(WavePathSolver.prepareSurfaces(List.of()), WavePathSolver.prepareSurfaces(List.of(new WavePathSolver.Surface(p(0, 0, 0), p(0, 1, 0), p(1, 0, 0), p(0, 0, 1), 8, 8, -0.8))))) {
                 var lines = new ArrayList<String>();
                 WavePathMaterialBatchBenchmark.run(surfaces, sources, rx, 915e6, 299_792_458.0, 4, 6, () -> (from, to) -> 1.0, true, lines::add);
-                assertEquals(surfaces.planeCount() == 0 ? 14 : 17, lines.size());
+                assertEquals(surfaces.planeCount() > 0, lines.stream().anyMatch(line -> line.contains("SCHEDULING_SUMMARY")));
+                if (lines.stream().anyMatch(line -> line.contains("SCHEDULING_SUMMARY"))) {
+                    assertEquals(3L, lines.stream().filter(line -> line.contains("] SCHEDULING round=")).count());
+                    assertTrue(lines.stream().filter(line -> line.contains("] SCHEDULING round=")).allMatch(line -> line.contains("mismatches=0")));
+                    assertTrue(lines.stream().anyMatch(line -> line.contains("cartesianMedianMs=")));
+                }
+                lines.removeIf(line -> line.contains("] SCHEDULING"));
+                assertEquals(14, lines.size());
                 assertTrue(lines.subList(1, lines.size() - 1).stream().allMatch(line -> line.contains("mismatches=0")));
                 assertTrue(lines.getLast().contains("zeroDirectLoss=true"));
             }
@@ -165,6 +179,79 @@ class WavePathMaterialBatchBenchmarkTest {
             assertTrue(Double.doubleToLongBits(result.amplitude()) == Double.doubleToLongBits(output.amplitude[i]));
             assertTrue(Double.doubleToLongBits(result.phaseRadians()) == Double.doubleToLongBits(output.phase[i]));
             assertTrue(Double.doubleToLongBits(result.power()) == Double.doubleToLongBits(output.power[i]));
+        }
+    }
+
+    @Test
+    void regionalTileCertificatesPreserveExactSurfaceIdentityAndFallbacks() {
+        for (double offset : new double[]{0.0, -20.0, 29_999_990.0}) {
+            var faces = new ArrayList<WavePathSolver.Surface>();
+            for (int x = -5; x <= 5; x++) {
+                for (int y = -2; y <= 1; y++) for (int z = -2; z <= 1; z++) {
+                    if (x == 0 || (y == 1 && z == 1)) continue;
+                    double coefficient = (y == 0 && z == 0) ? 0.85 : -0.55;
+                    faces.add(new WavePathSolver.Surface(p(offset + x, y + 0.5, z + 0.5), p(1, 0, 0), p(0, 1, 0), p(0, 0, 1), 0.5, 0.5, coefficient, true));
+                }
+            }
+            faces.add(new WavePathSolver.Surface(p(offset + 5, 0.5, 0.5), p(1, 0, 0), p(0, 1, 0), p(0, 0, 1), 0.7, 0.7, -0.95, true));
+            var surfaces = WavePathSolver.prepareSurfaces(faces);
+            var receivers = new WavePathGeometry.Point[128];
+            var rng = new Random(719L);
+            for (int i = 0; i < receivers.length; i++) {
+                double y = i < 32 ? 0.5 + 0.3 * rng.nextDouble() : i < 64 ? 1.0 : i < 96 ? 1.5 : -0.1 + 2.2 * rng.nextDouble();
+                double z = i < 32 ? 0.5 + 0.3 * rng.nextDouble() : i < 64 ? 1.0 : i < 96 ? 1.5 : -0.1 + 2.2 * rng.nextDouble();
+                receivers[i] = p(offset + 0.1 * rng.nextDouble(), y, z);
+            }
+            var geometry = new WavePathSolver.ReceiverGeometry(surfaces, receivers);
+            geometry.refresh();
+            var batch = new WavePathSolver.PreparedBatch(geometry, 6);
+            var sources = new WavePathSolver.BatchSource[6];
+            var reference = new WavePathSolver.BatchOutput(batch.pairCount());
+            var actual = new WavePathSolver.BatchOutput(batch.pairCount());
+            for (int frame = 0; frame < 4; frame++) {
+                for (int i = 0; i < sources.length; i++) {
+                    double v = frame == 0 ? 0.5 : frame == 1 ? 1.0 : frame == 2 ? 1.5 : -0.25;
+                    sources[i] = new WavePathSolver.BatchSource(p(offset - 0.1 * i, v, v), 915e6, 299_792_458.0, 1.0, i * 0.2);
+                }
+                batch.refill(sources);
+                for (int reject : new int[]{0, 1, 2}) {
+                    WavePathSolver.PathTransmission transmission = new WavePathSolver.PathTransmission() {
+                        public double factor(WavePathGeometry.Point a, WavePathGeometry.Point b) { return 0.9; }
+                        public double reflectedFactor(WavePathGeometry.Point a, double x, double y, double z, WavePathGeometry.Point b, double first, double second) {
+                            return reject != 0 && x - offset < 0.0 ? (reject == 1 ? Double.NaN : 0.0) : Math.exp(-0.03 * (first + second));
+                        }
+                    };
+                    for (int cap : new int[]{2, 4, 8}) {
+                        WavePathSolver.evaluateFusedRows(surfaces, sources, receivers, batch, cap, transmission, false, reference, true);
+                        for (boolean specialized : new boolean[]{false, true}) {
+                            WavePathSolver.beginProfiling(8);
+                            String profile;
+                            try {
+                                WavePathSolver.evaluateFusedRows(surfaces, sources, receivers, batch, cap, transmission, false, actual, true, true, specialized);
+                            } finally {
+                                profile = WavePathSolver.endProfiling();
+                            }
+                            if (frame == 0 && reject == 0 && cap == 4) {
+                                assertTrue(!profile.contains("certifiedFaceHits=0 "));
+                                assertTrue(!profile.contains("patchTests=0 "));
+                            }
+                            assertTrue(java.util.Arrays.equals(reference.paths, actual.paths));
+                            assertTrue(java.util.Arrays.equals(reference.amplitude, actual.amplitude));
+                            assertTrue(java.util.Arrays.equals(reference.phase, actual.phase));
+                            assertTrue(java.util.Arrays.equals(reference.power, actual.power));
+                            for (int i = 0; i < sources.length; i++) for (int j = 0; j < receivers.length; j++) {
+                                var source = sources[i];
+                                var expected = WavePathSolver.evaluatePrepared(source.position(), receivers[j], source.frequencyHz(), source.propagationSpeed(), source.amplitude(), source.phaseRadians(), cap, surfaces, transmission);
+                                int slot = i * receivers.length + j;
+                                assertEquals(expected.paths(), actual.paths[slot]);
+                                assertTrue(Double.doubleToLongBits(expected.amplitude()) == Double.doubleToLongBits(actual.amplitude[slot]));
+                                assertTrue(Double.doubleToLongBits(expected.phaseRadians()) == Double.doubleToLongBits(actual.phase[slot]));
+                                assertTrue(Double.doubleToLongBits(expected.power()) == Double.doubleToLongBits(actual.power[slot]));
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

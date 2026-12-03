@@ -200,7 +200,7 @@ class FrequencyMaterialBenchmarkTest {
                     double[] total = {0.0};
 
                     FrequencyReceptionConsumer consumer =
-                            (emitter, wave, distanceSquared, amplitude, travelTime) -> {
+                            (emitter, wave, distanceSquared, amplitude, travelTime, receivedPhase) -> {
                                 received[0]++;
                                 total[0] += amplitude;
                             };

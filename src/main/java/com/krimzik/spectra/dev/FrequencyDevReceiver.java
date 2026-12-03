@@ -145,7 +145,7 @@ public final class FrequencyDevReceiver {
             FrequencyEngineDiagnostics.forEachReceivedInRange(FrequencyApi.get(level), 
                     receiver,
                     RANGE,
-                    (emitter, signal, distanceSquared, amplitude, travelTime) -> {
+                    (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {
                         if (!FrequencyDevTransmitter.isDevEmitter(emitter)) {
                             return;
                         }
@@ -168,7 +168,7 @@ public final class FrequencyDevReceiver {
 
                         player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[Spectra RX] Distance=%.3f m Baseline=%.9g Received=%.9g", distance, baseline, amplitude)));
                         player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[Spectra RX] World=%.9f Sable=%.9f Combined=%.9f", world, sable, combined)));
-                        player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[Spectra RX] Expected=%.9g EngineMatch=%s", expected, consistent)));
+                        player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[Spectra RX] Direct-only estimate=%.9g DirectMatch=%s ReceivedPhase=%.9g", expected, consistent, receivedPhase)));
                     }
             );
 

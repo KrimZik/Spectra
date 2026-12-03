@@ -51,4 +51,8 @@ public final class FrequencyDoppler {
 
         return shifted;
     }
+    public static double reflectedFrequencyHz(double emittedFrequencyHz, double propagationSpeed, FrequencyMotionSnapshot emitter, FrequencyMotionSnapshot reflector, FrequencyMotionSnapshot receiver) {
+        double incident = receivedFrequencyHz(emittedFrequencyHz, propagationSpeed, emitter, reflector);
+        return receivedFrequencyHz(incident, propagationSpeed, reflector, receiver);
+    }
 }

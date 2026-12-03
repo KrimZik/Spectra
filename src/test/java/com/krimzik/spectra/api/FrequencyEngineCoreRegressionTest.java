@@ -575,7 +575,7 @@ class FrequencyEngineCoreRegressionTest extends FrequencyEngineFixture {
             engine.forEachReceivedInRange(
                     new TestReceiver(440.0, 0.0),
                     5.0,
-                    (emitter, signal, distanceSquared, amplitude, travelTime) -> {
+                    (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {
                         received[0]++;
                         assertSame(nearby, emitter);
                         assertEquals(25.0, distanceSquared, 0.0);
@@ -679,7 +679,7 @@ class FrequencyEngineCoreRegressionTest extends FrequencyEngineFixture {
 
     private static Map<FrequencyEmitter, Received> captureReception(FrequencyEngine source, TestReceiver receiver) {
         Map<FrequencyEmitter, Received> received = new IdentityHashMap<>();
-        source.forEachReceivedInRange(receiver, 32.0, (emitter, signal, distanceSquared, amplitude, travelTime) -> assertNull(received.put(emitter, new Received(distanceSquared, amplitude, travelTime))));
+        source.forEachReceivedInRange(receiver, 32.0, (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> assertNull(received.put(emitter, new Received(distanceSquared, amplitude, travelTime))));
 
         return received;
     }

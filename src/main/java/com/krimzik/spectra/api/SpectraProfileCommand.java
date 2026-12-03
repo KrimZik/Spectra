@@ -255,7 +255,7 @@ public final class SpectraProfileCommand {
                 }
             });
 
-            Runnable reception = () -> engine.forEachReceivedInRange(receiver, RANGE, (emitter, current, distanceSquared, amplitude, travelTime) -> sink[0] += amplitude + travelTime);
+            Runnable reception = () -> engine.forEachReceivedInRange(receiver, RANGE, (emitter, current, distanceSquared, amplitude, travelTime, receivedPhase) -> sink[0] += amplitude + travelTime);
 
             measure(count, "LOOKUP", lookup, memory);
             measure(count, "RAW_DISTANCE", rawDistance, memory);
@@ -550,7 +550,7 @@ public final class SpectraProfileCommand {
                         profile.lastCallbackNanos = System.nanoTime();
                     });
                 } else {
-                    engine.receiveInRange(receiver, RANGE, (emitter, current, distance, amplitude, travelTime) -> {
+                    engine.receiveInRange(receiver, RANGE, (emitter, current, distance, amplitude, travelTime, receivedPhase) -> {
                         if (Thread.currentThread() != profile.serverThread) {
                             profile.offThread = true;
                         }
@@ -745,7 +745,7 @@ public final class SpectraProfileCommand {
 
             Arrays.fill(stationaryFrames, stationary);
             FrequencyMatchConsumer matching = (emitter, current, distanceSquared) -> sink[0] += distanceSquared;
-            FrequencyReceptionConsumer reception = (emitter, current, distanceSquared, amplitude, travelTime) -> sink[0] += amplitude + travelTime;
+            FrequencyReceptionConsumer reception = (emitter, current, distanceSquared, amplitude, travelTime, receivedPhase) -> sink[0] += amplitude + travelTime;
             ThreadMXBean memory = memoryBean();
 
             LOGGER.info("[SPECTRA-PROFILE] MULTI_RECEIVER_SETUP emitters={} receivers={} pairsPerSweep={} range={}", emitterCount, receiverCount, (long) emitterCount * receiverCount, RANGE);

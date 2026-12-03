@@ -199,7 +199,7 @@ public final class FrequencyBlockStressDiagnostic {
         FrequencyEmitter expected;
         int matches;
         void reset(FrequencyEmitter expected) { this.expected = expected; matches = 0; }
-        @Override public void accept(FrequencyEmitter emitter, FrequencySignal signal, double distanceSquared, double amplitude, double travelTime) {
+        @Override public void accept(FrequencyEmitter emitter, FrequencySignal signal, double distanceSquared, double amplitude, double travelTime, double receivedPhase) {
             if (emitter == expected && distanceSquared <= RANGE_METERS * RANGE_METERS) matches++;
         }
     }

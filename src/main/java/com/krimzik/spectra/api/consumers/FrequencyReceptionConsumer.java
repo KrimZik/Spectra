@@ -5,5 +5,5 @@ import com.krimzik.spectra.api.TRx.FrequencyEmitter;
 
 @FunctionalInterface
 public interface FrequencyReceptionConsumer {
-    void accept(FrequencyEmitter emitter, FrequencySignal signal, double distanceSquaredMeters, double receivedAmplitude, double travelTimeSeconds);
+    void accept(FrequencyEmitter emitter, FrequencySignal signal, double distanceSquaredMeters, double receivedAmplitude, double travelTimeSeconds, double receivedPhaseRadians);
 }

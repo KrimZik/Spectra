@@ -145,7 +145,27 @@ public final class FrequencyMaterialWorldSnapshot {
     }
 
     public static Builder builder(ServerLevel level) {
-        return new Builder(level);
+        var profile = FrequencyMaterialCaptureProfile.current();
+        long started = profile == null ? 0L : System.nanoTime();
+        Builder builder = new Builder(level);
+        if (profile != null) profile.builderSetupNanos += System.nanoTime() - started;
+        return builder;
+    }
+
+    Object sectionIdentityAt(int x, int y, int z) {
+        if (y < minY || y >= maxY) return null;
+        Chunk chunk = chunks.get(ChunkPos.asLong(x >> 4, z >> 4));
+        if (chunk == null || !chunk.loaded()) return null;
+        int index = (y >> 4) - (minY >> 4);
+        return index >= 0 && index < chunk.sections.length ? chunk.sections[index] : null;
+    }
+
+    private boolean currentSection(Section saved, LevelChunkSection section) {
+        if (saved == null || saved.source() != section) return false;
+        if (saved.snapshot() != null) {
+            return section instanceof FrequencyMaterialSectionAccess access && access.spectra$materialSnapshotCurrent(server, saved.snapshot());
+        }
+        return section == null || saved.onlyAir() == section.hasOnlyAir();
     }
 
     Chunk chunk(int x, int z) {
@@ -182,23 +202,11 @@ public final class FrequencyMaterialWorldSnapshot {
         return effectiveAirLoss;
     }
 
-    public boolean capturedChunksStillLoaded() {
-        if (!server.isSameThread()) {
-            throw new IllegalStateException("Snapshot validation requires the server thread");
-        }
-
-        var source = level.getChunkSource();
-        for (var entry : chunks.long2ObjectEntrySet()) {
-            long key = entry.getLongKey();
-            Chunk captured = entry.getValue();
-            if (captured.source == null || source.getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key)) != captured.source) {
-                return false;
-            }
-        }
-        return true;
+    public boolean currentOnServer() {
+        return currentOnServer(false);
     }
 
-    public boolean currentOnServer() {
+    boolean currentOnServer(boolean requireLoaded) {
         if (!server.isSameThread()) {
             throw new IllegalStateException("Snapshot validation requires the server thread");
         }
@@ -219,6 +227,7 @@ public final class FrequencyMaterialWorldSnapshot {
             }
 
             if (current == null) {
+                if (requireLoaded) return false;
                 continue;
             }
 
@@ -230,17 +239,7 @@ public final class FrequencyMaterialWorldSnapshot {
                     continue;
                 }
 
-                if (i >= sections.length || sections[i] != saved.source()) {
-                    return false;
-                }
-
-                if (saved.snapshot() != null) {
-                    if (!(saved.source() instanceof FrequencyMaterialSectionAccess access) || !access.spectra$materialSnapshotCurrent(server, saved.snapshot())) {
-                        return false;
-                    }
-                } else if (saved.source() != null && saved.onlyAir() != saved.source().hasOnlyAir()) {
-                    return false;
-                }
+                if (i >= sections.length || !currentSection(saved, sections[i])) return false;
             }
         }
 
@@ -256,7 +255,11 @@ public final class FrequencyMaterialWorldSnapshot {
         private final double airLoss;
         private final double effectiveAirLoss;
         private final Long2ObjectOpenHashMap<MutableChunk> chunks = new Long2ObjectOpenHashMap<>();
+        private final FrequencyMaterialCaptureProfile profile = FrequencyMaterialCaptureProfile.current();
         private int capturedSections;
+        private int reusedSections;
+        private int refreshedSections;
+        private FrequencyMaterialWorldSnapshot previous;
         private boolean built;
 
         private static final class MutableChunk {
@@ -291,6 +294,16 @@ public final class FrequencyMaterialWorldSnapshot {
                 throw new IllegalStateException("Invalid material snapshot builder access");
             }
         }
+
+        Builder reuseSections(FrequencyMaterialWorldSnapshot snapshot) {
+            requireServerThread();
+            if (!chunks.isEmpty()) throw new IllegalStateException("Set reuse source before capture");
+            if (snapshot != null && snapshot.level == level && snapshot.revision == revision && snapshot.enabled == enabled && snapshot.skipAir == skipAir) previous = snapshot;
+            return this;
+        }
+
+        int reusedSections() { return reusedSections; }
+        int refreshedSections() { return refreshedSections; }
 
         Builder includeBounds(Vec3 start, Vec3 end) {
             requireServerThread();
@@ -338,7 +351,14 @@ public final class FrequencyMaterialWorldSnapshot {
                     throw new IllegalArgumentException("Material snapshot chunk limit exceeded");
                 }
 
-                chunk = new MutableChunk(level.getChunkSource().getChunkNow(cx, cz));
+                long started = profile == null ? 0L : System.nanoTime();
+                LevelChunk loaded = level.getChunkSource().getChunkNow(cx, cz);
+                if (profile != null) {
+                    profile.chunkLookups++;
+                    if (loaded == null) profile.missingChunks++;
+                    profile.chunkLookupNanos += System.nanoTime() - started;
+                }
+                chunk = new MutableChunk(loaded);
                 chunks.put(key, chunk);
             }
 
@@ -346,6 +366,8 @@ public final class FrequencyMaterialWorldSnapshot {
                 return;
             }
 
+            Chunk prior = previous == null ? null : previous.chunks.get(key);
+            if (prior != null && prior.source != chunk.source) prior = null;
             int first = Math.max(0, minSectionY - baseSectionY);
             int last = Math.min(chunk.sections.length - 1, maxSectionY - baseSectionY);
 
@@ -355,8 +377,21 @@ public final class FrequencyMaterialWorldSnapshot {
                 }
 
                 LevelChunkSection section = chunk.sections[i];
+                if (section != null && ++capturedSections > MAX_SECTIONS) {
+                    throw new IllegalArgumentException("Material snapshot section limit exceeded");
+                }
+
+                Section saved = prior == null || i >= prior.sections.length ? null : prior.sections[i];
+                if (saved != null && previous.currentSection(saved, section)) {
+                    chunk.captured[i] = saved;
+                    reusedSections++;
+                    continue;
+                }
+
+                refreshedSections++;
 
                 if (section == null) {
+                    if (profile != null) profile.airSections++;
                     chunk.captured[i] = new Section(null, null, true);
                     continue;
                 }
@@ -369,14 +404,17 @@ public final class FrequencyMaterialWorldSnapshot {
                         throw new IllegalStateException("Material snapshot Mixin unavailable");
                     }
 
+                    long started = profile == null ? 0L : System.nanoTime();
                     snapshot = access.spectra$materialSnapshot(server);
+                    if (profile != null) {
+                        profile.sectionRequests++;
+                        profile.sectionAccessNanos += System.nanoTime() - started;
+                    }
+                } else if (profile != null) {
+                    profile.airSections++;
                 }
 
                 chunk.captured[i] = new Section(section, snapshot, onlyAir);
-
-                if (++capturedSections > MAX_SECTIONS) {
-                    throw new IllegalArgumentException("Material snapshot section limit exceeded");
-                }
             }
         }
 
@@ -469,12 +507,15 @@ public final class FrequencyMaterialWorldSnapshot {
                 throw new IllegalStateException("Material rules changed during capture");
             }
 
+            long started = profile == null ? 0L : System.nanoTime();
             Long2ObjectOpenHashMap<Chunk> frozen = new Long2ObjectOpenHashMap<>(chunks.size());
             for (var entry : chunks.long2ObjectEntrySet()) {
                 frozen.put(entry.getLongKey(), entry.getValue().freeze());
             }
 
-            return new FrequencyMaterialWorldSnapshot(level, frozen, revision, enabled, skipAir, airLoss, effectiveAirLoss);
+            var result = new FrequencyMaterialWorldSnapshot(level, frozen, revision, enabled, skipAir, airLoss, effectiveAirLoss);
+            if (profile != null) profile.freezeNanos += System.nanoTime() - started;
+            return result;
         }
     }
 }

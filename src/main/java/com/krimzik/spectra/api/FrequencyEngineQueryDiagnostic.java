@@ -290,7 +290,7 @@ public final class FrequencyEngineQueryDiagnostic {
                     receiver,
                     RANGE,
                     (emitter, signal, distanceSquared,
-                     amplitude, travelTime) -> {
+                     amplitude, travelTime, receivedPhase) -> {
                         result.sum += amplitude + travelTime;
                         result.count++;
                     }

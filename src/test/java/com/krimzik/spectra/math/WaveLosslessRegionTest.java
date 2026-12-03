@@ -49,8 +49,8 @@ class WaveLosslessRegionTest {
                         return x > 4.5 ? 0.5 : 1.0;
                     }
                 }, true, region, lines::add);
-        var accelerated = lines.stream().filter(line -> line.contains("mode=reflectedAir") || line.contains("mode=sharedGeometry")).toList();
-        assertEquals(6, accelerated.size());
+        var accelerated = lines.stream().filter(line -> line.contains("mode=regionalDominance")).toList();
+        assertEquals(3, accelerated.size());
         assertTrue(accelerated.stream().allMatch(line -> line.contains("mismatches=0") && !line.contains("reflectedBypasses=0 ") && !line.contains("reflectedFallbacks=0 ")));
     }
 
