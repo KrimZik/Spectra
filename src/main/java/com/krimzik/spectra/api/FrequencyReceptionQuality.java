@@ -74,6 +74,14 @@ public final class FrequencyReceptionQuality {
         return strongestIndex;
     }
 
+    boolean meetsRatio(int index, double minimumRatio) {
+        double amplitude = batch.receivedAmplitude(index);
+        double power = amplitude * amplitude;
+        if (unknownPaths != 0 || !Double.isFinite(power) || power <= 0.0) return false;
+        double denominator = Math.max(0.0, totalPower - power) + noisePower;
+        return Double.isFinite(denominator) && power >= denominator * minimumRatio;
+    }
+
     public Result result(int index) {
         Objects.checkIndex(index, batch.size());
         FrequencyEmitter emitter = batch.emitter(index);

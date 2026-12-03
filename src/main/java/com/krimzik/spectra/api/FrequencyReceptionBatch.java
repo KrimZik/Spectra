@@ -22,6 +22,7 @@ public final class FrequencyReceptionBatch {
     private final double capturedBandwidthHz;
     private final double capturedFilterSkirtHz;
     private final double capturedNoisePower;
+    private final FrequencyReceptionRequirements requirements;
     private final List<? extends Candidate> candidates;
     private final double[] amplitudes;
     private final double[] travelTimes;
@@ -40,13 +41,18 @@ public final class FrequencyReceptionBatch {
     }
 
     FrequencyReceptionBatch(FrequencyReceiver receiver, long capturedTick, Vec3 receiverPosition, double frequencyHz, double bandwidthHz, double skirtHz, double noisePower, List<? extends Candidate> candidates, double[] amplitudes, double[] travelTimes, double[] receivedPhases, FrequencySpectralReception.Wave[] receivedWaves, int offset) {
+        this(receiver, capturedTick, receiverPosition, frequencyHz, bandwidthHz, skirtHz, FrequencyReceptionRequirements.capture(receiver, bandwidthHz, skirtHz).withNoisePower(noisePower), candidates, amplitudes, travelTimes, receivedPhases, receivedWaves, offset);
+    }
+
+    FrequencyReceptionBatch(FrequencyReceiver receiver, long capturedTick, Vec3 receiverPosition, double frequencyHz, double bandwidthHz, double skirtHz, FrequencyReceptionRequirements requirements, List<? extends Candidate> candidates, double[] amplitudes, double[] travelTimes, double[] receivedPhases, FrequencySpectralReception.Wave[] receivedWaves, int offset) {
         this.receiver = Objects.requireNonNull(receiver);
         this.capturedTick = capturedTick;
         this.capturedReceiverPosition = Objects.requireNonNull(receiverPosition);
         this.capturedFrequencyHz = frequencyHz;
         this.capturedBandwidthHz = bandwidthHz;
         this.capturedFilterSkirtHz = skirtHz;
-        this.capturedNoisePower = noisePower;
+        this.requirements = Objects.requireNonNull(requirements);
+        this.capturedNoisePower = requirements.noisePower();
         this.candidates = Objects.requireNonNull(candidates);
         this.amplitudes = Objects.requireNonNull(amplitudes);
         this.travelTimes = Objects.requireNonNull(travelTimes);
@@ -197,6 +203,26 @@ public final class FrequencyReceptionBatch {
 
     public double receivedInBandAmplitude(int index) {
         return receivedAmplitude(index);
+    }
+
+    public double receivedPowerWatts(int index) {
+        double amplitude = receivedAmplitude(index);
+        return amplitude * amplitude * requirements.antennaGain();
+    }
+
+    public double receivedPowerDbm(int index) {
+        double power = receivedPowerWatts(index);
+        return Double.isFinite(power) ? FrequencyPower.dbmFromWatts(power) : Double.NaN;
+    }
+
+    public boolean isDetectable(int index) {
+        double amplitude = receivedAmplitude(index);
+        double power = amplitude * amplitude;
+        return Double.isFinite(power) && power >= requirements.minimumPower();
+    }
+
+    public boolean isReceivable(int index) {
+        return isDetectable(index) && quality.meetsRatio(index, requirements.minimumRatio());
     }
 
     public FrequencyReceptionQuality quality() {

@@ -6,6 +6,7 @@ import com.krimzik.spectra.api.FrequencyEngine;
 import com.krimzik.spectra.api.FrequencySignal;
 import com.krimzik.spectra.api.material.FrequencySignalStrengthCurve;
 import com.krimzik.spectra.api.FrequencyReceptionQuality;
+import com.krimzik.spectra.api.FrequencyReceptionBatch;
 import com.krimzik.spectra.api.FrequencySpace;
 import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
 import com.krimzik.spectra.api.material.FrequencyMaterialConfig;
@@ -198,7 +199,7 @@ public final class FrequencySignalVisualization {
                 }
                 traces.add(new Trace(emitterPlotPos(batch.emitter(i).position()), inBandSourceAmplitude,
                         batch.signal(i).frequencyHz(), batch.signal(i).bandwidthHz(), powerFraction, received, distance,
-                        quality.sinrDb(), status(quality),
+                        quality.sinrDb(), status(batch, i, quality),
                         path == null ? Double.NaN : path.totalLossDb(),
                         path == null ? Double.NaN : path.transmission(),
                         path == null ? Double.NaN : path.predictedAmplitude(),
@@ -460,14 +461,15 @@ public final class FrequencySignalVisualization {
         DISABLED
     }
 
-    private static Status status(FrequencyReceptionQuality.Result result) {
+    private static Status status(FrequencyReceptionBatch batch, int index, FrequencyReceptionQuality.Result result) {
         if (result.unknownPaths() != 0 || Double.isNaN(result.sinrDb())) {
             return Status.UNKNOWN;
         }
         if (result.desiredPower() <= 0.0) {
             return result.interferencePower() > 0.0 ? Status.INTERFERENCE_ONLY : Status.NO_SIGNAL;
         }
-        return result.meetsSinr(0.0) ? Status.RECEIVABLE : Status.INTERFERED;
+        if (!batch.isDetectable(index)) return Status.NO_SIGNAL;
+        return batch.isReceivable(index) ? Status.RECEIVABLE : Status.INTERFERED;
     }
 
     public record PathView(Vec3 transmitter, Vec3 receiver, double directAmplitude, double combinedAmplitude, boolean completeWithinSearch, List<FrequencyEngine.VisualReflection> reflections) {
