@@ -1,4 +1,46 @@
 {
   "block.spectra.dev_transmitter": "Spectra Dev Transmitter",
-  "block.spectra.dev_receiver": "Spectra Dev Receiver"
+  "block.spectra.dev_receiver": "Spectra Dev Receiver",
+
+  "spectra.configuration.title": "Spectra Configuration",
+  "spectra.configuration.section.spectra.server.toml": "Server Settings",
+  "spectra.configuration.section.spectra.server.toml.title": "Spectra Server Configuration",
+
+  "spectra.configuration.materials": "Materials",
+  "spectra.configuration.materials.tooltip": "Configure how signals lose strength when traveling through materials.",
+
+  "spectra.configuration.enabled": "Material Attenuation",
+  "spectra.configuration.enabled.tooltip": "Allow materials to weaken signals passing through them.",
+  "spectra.configuration.airLossDbPerMeter": "Air Attenuation",
+  "spectra.configuration.airLossDbPerMeter.tooltip": "Additional signal loss through air, in dB per meter.",
+  "spectra.configuration.waterLossDbPerMeter": "Water Attenuation",
+  "spectra.configuration.waterLossDbPerMeter.tooltip": "Signal loss through water, in dB per meter.",
+
+  "spectra.configuration.waves": "Wave Propagation",
+  "spectra.configuration.waves.tooltip": "Configure how signals propagate through the environment.",
+
+  "spectra.configuration.reflectionEnabled": "Reflection",
+  "spectra.configuration.reflectionEnabled.tooltip": "Allow signals to reflect off material surfaces.",
+  "spectra.configuration.refractionEnabled": "Refraction",
+  "spectra.configuration.refractionEnabled.tooltip": "Reserved for future refraction support.",
+  "spectra.configuration.diffractionEnabled": "Diffraction",
+  "spectra.configuration.diffractionEnabled.tooltip": "Reserved for future diffraction support.",
+  "spectra.configuration.maxPropagationPaths": "Maximum Propagation Paths",
+  "spectra.configuration.maxPropagationPaths.tooltip": "Maximum number of signal paths, including the direct path. Higher values increase simulation detail and CPU usage.",
+
+  "spectra.configuration.reception": "Signal Reception",
+  "spectra.configuration.reception.tooltip": "Configure signal quality, interference and background noise.",
+
+  "spectra.configuration.receiverQualityEnabled": "Reception Quality",
+  "spectra.configuration.receiverQualityEnabled.tooltip": "Enable signal reception quality calculations.",
+  "spectra.configuration.receiverNoisePower": "Background Noise",
+  "spectra.configuration.receiverNoisePower.tooltip": "Background noise power in squared amplitude units. Zero disables background noise.",
+  "spectra.configuration.receiverMinimumSinrDb": "Minimum SINR",
+  "spectra.configuration.receiverMinimumSinrDb.tooltip": "Minimum signal-to-interference-plus-noise ratio in dB required for reliable reception.",
+
+  "spectra.configuration.performance": "Performance",
+  "spectra.configuration.performance.tooltip": "Configure Spectra's processing resources.",
+
+  "spectra.configuration.workerThreads": "Worker Threads",
+  "spectra.configuration.workerThreads.tooltip": "Maximum number of background processing threads. Zero disables multithreaded processing."
 }
