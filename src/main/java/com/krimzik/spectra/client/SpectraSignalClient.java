@@ -40,6 +40,7 @@ public final class SpectraSignalClient {
     private static boolean rangeMode;
     private static BlockPos rangeTransmitter;
     private static RangeReply rangeSnapshot;
+    private static RangeReply completedRangeSnapshot;
     private static double minimumRangeAmplitude = FrequencySignalVisualization.RANGE_DEFAULT_MIN_AMPLITUDE;
     private static ClientLevel selectedLevel;
     private static BlockPos receiver;
@@ -77,6 +78,7 @@ public final class SpectraSignalClient {
 
         rangeMode = false;
         rangeSnapshot = null;
+        completedRangeSnapshot = null;
         rangeTransmitter = null;
         receiver = hit.getBlockPos().immutable();
         selectedLevel = mc.level;
@@ -103,11 +105,12 @@ public final class SpectraSignalClient {
         enabled = true;
         rangeTransmitter = hit.getBlockPos().immutable();
         rangeSnapshot = null;
+        completedRangeSnapshot = null;
         minimumRangeAmplitude = minimumAmplitude;
         refreshTicks = 0;
         responseAge = 0;
         message(String.format(Locale.ROOT, "Range view for transmitter %s at minimum received amplitude %.5g (horizontal, max %d m; multipath samples every 8 m).", rangeTransmitter.toShortString(), minimumAmplitude, FrequencySignalVisualization.RANGE));
-        message("Multipath coverage samples: green = received, red = below threshold, gray = unknown. Blue = outer sampled envelope.");
+        message("Multipath coverage samples: green = received, red = below threshold, gray = unknown. Blue = outer sampled envelope (updates while scanning); dim blue = previous completed scan.");
         return 1;
     }
 
@@ -119,11 +122,34 @@ public final class SpectraSignalClient {
         rangeMode = false;
         rangeTransmitter = null;
         rangeSnapshot = null;
+        completedRangeSnapshot = null;
         message("Signal view disabled.");
         return 1;
     }
 
     private static int info() {
+        if (enabled && rangeMode) {
+            if (rangeSnapshot == null) {
+                message("Waiting for range samples.");
+                return 0;
+            }
+            int above = 0;
+            int below = 0;
+            int unknown = 0;
+            int pending = 0;
+            for (byte sample : rangeSnapshot.samples()) {
+                switch (sample) {
+                    case FrequencySignalVisualization.SAMPLE_ABOVE -> above++;
+                    case FrequencySignalVisualization.SAMPLE_BELOW -> below++;
+                    case FrequencySignalVisualization.SAMPLE_UNKNOWN -> unknown++;
+                    default -> pending++;
+                }
+            }
+            int directions = rangeSnapshot.envelopeDirections();
+            message(String.format(Locale.ROOT, "Range scan %s | boundary directions %d/%d | above %d | below %d | unknown %d | pending %d", rangeSnapshot.finished() ? "complete" : "in progress", directions, FrequencySignalVisualization.RANGE_SEGMENTS, above, below, unknown, pending));
+            if (directions == 0) message("No positive range boundary measured yet. Check signal amplitude, minimum amplitude and loaded geometry.");
+            return 1;
+        }
         if (!enabled || snapshot == null || snapshot.error() != FrequencySignalVisualization.OK) {
             message("No signal readings yet. Look at a receiver and use /spectra_signals on.");
             return 0;
@@ -201,6 +227,7 @@ public final class SpectraSignalClient {
             receiver = null;
             rangeTransmitter = null;
             rangeSnapshot = null;
+            completedRangeSnapshot = null;
             rangeMode = false;
             return;
         }
@@ -244,7 +271,10 @@ public final class SpectraSignalClient {
         }
 
         if (responseAge < 1000) responseAge++;
-        if (responseAge > FrequencySignalVisualization.RANGE_REFRESH_TICKS * 4) rangeSnapshot = null;
+        if (responseAge > FrequencySignalVisualization.RANGE_REFRESH_TICKS * 4) {
+            rangeSnapshot = null;
+            completedRangeSnapshot = null;
+        }
         if (refreshTicks > 0) {
             refreshTicks--;
             return;
@@ -266,7 +296,9 @@ public final class SpectraSignalClient {
         }
 
         if (reply.minimumAmplitude() != minimumRangeAmplitude) return;
+        if (completedRangeSnapshot != null && !completedRangeSnapshot.origin().equals(reply.origin())) completedRangeSnapshot = null;
         rangeSnapshot = reply;
+        if (reply.finished()) completedRangeSnapshot = reply;
     }
 
     public static void receive(Reply reply) {
@@ -465,19 +497,31 @@ public final class SpectraSignalClient {
                 line(pose, consumer, point.add(0, -size, 0), point.add(0, size, 0), sampleColor, 0.8f, 0.8f);
             }
         }
-        for (int i = 0; i < count; i++) {
-            if (samples.length != 0 && !rangeSnapshot.finished()) break;
-            int next = (i + 1) % count;
-            if (distances[i] < 0.0f || distances[next] < 0.0f) continue;
-            double a = (Math.PI * 2.0 * i) / count;
-            double b = (Math.PI * 2.0 * next) / count;
-            Vec3 from = center.add(Math.cos(a) * distances[i], 0.0, Math.sin(a) * distances[i]);
-            Vec3 to = center.add(Math.cos(b) * distances[next], 0.0, Math.sin(b) * distances[next]);
-            line(pose, consumer, from, to, color, 0.75f, 0.75f);
+        if (!rangeSnapshot.finished() && completedRangeSnapshot != null && completedRangeSnapshot.origin().equals(rangeSnapshot.origin())) {
+            renderEnvelope(pose, consumer, center, completedRangeSnapshot, color, 0.45f);
         }
+        renderEnvelope(pose, consumer, center, rangeSnapshot, color, 1.0f);
 
         pose.popPose();
         buffers.endBatch(RenderType.lines());
+    }
+
+    private static void renderEnvelope(PoseStack pose, VertexConsumer consumer, Vec3 center, RangeReply reply, float[] color, float brightness) {
+        float[] distances = reply.distances();
+        int count = distances.length;
+        for (int i = 0; i < count; i++) {
+            if (!reply.hasEnvelopePoint(i)) continue;
+            double a = Math.PI * 2.0 * i / count;
+            Vec3 from = center.add(Math.cos(a) * distances[i], 0.0, Math.sin(a) * distances[i]);
+            Vec3 raised = from.add(0.0, 1.25, 0.0);
+            line(pose, consumer, from, raised, color, brightness, brightness);
+            int next = (i + 1) % count;
+            if (!reply.hasEnvelopePoint(next)) continue;
+            double b = Math.PI * 2.0 * next / count;
+            Vec3 to = center.add(Math.cos(b) * distances[next], 0.0, Math.sin(b) * distances[next]);
+            line(pose, consumer, from, to, color, brightness, brightness);
+            line(pose, consumer, raised, to.add(0.0, 1.25, 0.0), color, brightness, brightness);
+        }
     }
 
     private record Endpoint(BlockPos block, Vec3 world, Pose3dc pose) {}

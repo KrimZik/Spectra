@@ -423,6 +423,16 @@ public final class FrequencySignalVisualization {
             samples = samples.clone();
         }
 
+        public boolean hasEnvelopePoint(int direction) {
+            return direction >= 0 && direction < distances.length && Float.isFinite(distances[direction]) && distances[direction] > 0.0f;
+        }
+
+        public int envelopeDirections() {
+            int count = 0;
+            for (int i = 0; i < distances.length; i++) if (hasEnvelopePoint(i)) count++;
+            return count;
+        }
+
         @Override
         public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }

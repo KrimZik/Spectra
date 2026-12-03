@@ -9,6 +9,7 @@ import net.minecraft.world.phys.Vec3;
 import org.mockito.MockedStatic;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -43,12 +44,30 @@ class FrequencySignalVisualizationTest {
         float[] distances = new float[FrequencySignalVisualization.RANGE_SEGMENTS];
         byte[] samples = new byte[FrequencySignalVisualization.RANGE_SEGMENTS * FrequencySignalVisualization.RANGE_SAMPLES];
         samples[0] = FrequencySignalVisualization.SAMPLE_ABOVE;
-        var reply = new FrequencySignalVisualization.RangeReply(BlockPos.ZERO, FrequencySignalVisualization.OK, distances,
-                Vec3.ZERO, 0.01, samples, false);
+        var reply = new FrequencySignalVisualization.RangeReply(BlockPos.ZERO, FrequencySignalVisualization.OK, distances, Vec3.ZERO, 0.01, samples, false);
         distances[0] = 8;
         samples[0] = FrequencySignalVisualization.SAMPLE_BELOW;
         assertEquals(0.0f, reply.distances()[0]);
         assertEquals(FrequencySignalVisualization.SAMPLE_ABOVE, reply.samples()[0]);
+    }
+
+    @Test
+    void partialRangeReplyExposesMeasuredEnvelopeWithoutWaitingForCompletion() {
+        float[] distances = new float[FrequencySignalVisualization.RANGE_SEGMENTS];
+        Arrays.fill(distances, -1.0f);
+        distances[0] = 8.0f;
+        distances[1] = 16.0f;
+        distances[3] = 0.0f;
+        distances[4] = Float.NaN;
+        byte[] samples = new byte[FrequencySignalVisualization.RANGE_SEGMENTS * FrequencySignalVisualization.RANGE_SAMPLES];
+        var reply = new FrequencySignalVisualization.RangeReply(BlockPos.ZERO, FrequencySignalVisualization.OK, distances, Vec3.ZERO, 0.01, samples, false);
+        assertFalse(reply.finished());
+        assertEquals(2, reply.envelopeDirections());
+        assertTrue(reply.hasEnvelopePoint(0));
+        assertTrue(reply.hasEnvelopePoint(1));
+        assertFalse(reply.hasEnvelopePoint(2));
+        assertFalse(reply.hasEnvelopePoint(3));
+        assertFalse(reply.hasEnvelopePoint(4));
     }
 
     @Test
