@@ -9,7 +9,6 @@ import com.krimzik.spectra.api.material.FrequencySignalStrengthCurve;
 import com.krimzik.spectra.api.FrequencyReceptionQuality;
 import com.krimzik.spectra.api.FrequencyReceptionBatch;
 import com.krimzik.spectra.api.FrequencySpace;
-import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
 import com.krimzik.spectra.api.material.FrequencyMaterialConfig;
 import com.krimzik.spectra.api.material.FrequencyMaterialAttenuation;
 import com.krimzik.spectra.api.material.FrequencyMaterialRules;
@@ -22,6 +21,7 @@ import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.companion.SableCompanion;
 import dev.ryanhcode.sable.companion.SubLevelAccess;
 import dev.ryanhcode.sable.companion.math.BoundingBox3d;
+import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
 import dev.ryanhcode.sable.companion.math.Pose3d;
 import dev.ryanhcode.sable.sublevel.SubLevel;
 import net.minecraft.core.BlockPos;
@@ -69,7 +69,9 @@ public final class FrequencySignalVisualization {
     public static final int RANGE_SAMPLE_SPACING = 8;
     public static final int RANGE_SAMPLES = RANGE / RANGE_SAMPLE_SPACING + 1;
     public static final byte SAMPLE_PENDING = 0, SAMPLE_BELOW = 1, SAMPLE_ABOVE = 2, SAMPLE_UNKNOWN = 3;
-    private static final int RANGE_SAMPLES_PER_TICK = 16;
+    public static final int SAMPLE_REFRESHING = 4;
+    private static final int RANGE_IN_FLIGHT = 16;
+    private static final double RANGE_DEPENDENCY_PADDING = VIEW_CHANGE_RADIUS - RANGE;
     private static final long RANGE_BUDGET_NANOS = 2_000_000L;
     public static final double RANGE_DEFAULT_MIN_AMPLITUDE = 0.01;
 
@@ -138,7 +140,11 @@ public final class FrequencySignalVisualization {
     private static void onLevelUnload(LevelEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel level) {
             VIEWS.values().removeIf(view -> view.level == level);
-            RANGE_SCANS.values().removeIf(scan -> scan.level == level);
+            RANGE_SCANS.values().removeIf(scan -> {
+                if (scan.level != level) return false;
+                scan.retire();
+                return true;
+            });
         }
     }
 
@@ -262,9 +268,29 @@ public final class FrequencySignalVisualization {
 
         view.signal = signal;
         RangeScan existing = RANGE_SCANS.get(player.getUUID());
-        if (existing != null) return;
         Vec3 origin = FrequencySpace.worldPosition(level, Vec3.atCenterOf(pos));
         RangeScene scene = captureRangeScene(level, origin);
+        if (existing != null) {
+            String change = existing.scene.changeReason(scene, rangePoseTolerance(signal));
+            if (change == null) {
+                if (view.completedRange != null && !existing.regionPending) PacketDistributor.sendToPlayer(player, view.completedRange);
+                return;
+            }
+            if (existing.multipath && (change.equals("ship-motion") || change.equals("ship-set-change"))) {
+                int changed = existing.refreshShips(scene, rangePoseTolerance(signal));
+                if (changed != 0) rangeChanged(view, existing, change, changed);
+                else if (view.completedRange != null) {
+                    view.completedScene = existing.scene;
+                    if (!existing.regionPending) PacketDistributor.sendToPlayer(player, view.completedRange);
+                }
+                return;
+            }
+            removeScan(player.getUUID());
+            view.completedRange = null;
+            view.completedScene = null;
+            view.rebuildReason = change;
+        }
+
         RangeReply cached = view.reusableRange(scene);
         if (cached != null) {
             PacketDistributor.sendToPlayer(player, cached);
@@ -283,7 +309,7 @@ public final class FrequencySignalVisualization {
         UUID id = player.getUUID();
         ViewWatch view = VIEWS.get(id);
         if (view == null || view.player != player || view.level != level || !view.pos.equals(pos) || view.range != range || view.minimumAmplitude != minimumAmplitude) {
-            RANGE_SCANS.remove(id);
+            removeScan(id);
             view = new ViewWatch(player, level, pos, range, minimumAmplitude);
             VIEWS.put(id, view);
         }
@@ -293,7 +319,34 @@ public final class FrequencySignalVisualization {
 
     private static void removeView(UUID id) {
         VIEWS.remove(id);
-        RANGE_SCANS.remove(id);
+        removeScan(id);
+    }
+
+    private static RangeScan removeScan(UUID id) {
+        RangeScan scan = RANGE_SCANS.remove(id);
+        if (scan != null) scan.retire();
+        return scan;
+    }
+
+    private static void rangeChanged(ViewWatch view, RangeScan scan, String reason, int changed) {
+        view.completedRange = null;
+        view.completedScene = null;
+        if (reason.equals("ship-motion")) {
+            scan.motionInvalidations += changed;
+        } else {
+            scan.lastReply = Long.MIN_VALUE / 2;
+            scan.rebuildReason = reason;
+            scan.invalidatedSamples += changed;
+        }
+    }
+
+    private static void invalidateRegion(ViewWatch view, String reason, double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
+        RangeScan scan = view.range ? RANGE_SCANS.get(view.player.getUUID()) : null;
+        if (scan == null || !scan.multipath) {
+            view.invalidate(reason);
+            return;
+        }
+        scan.queueRegion(reason, minX, minY, minZ, maxX, maxY, maxZ);
     }
 
     public static void blockChanged(ServerLevel level, BlockPos pos, BlockState previous, BlockState state) {
@@ -307,34 +360,38 @@ public final class FrequencySignalVisualization {
             if (view.level != level || view.dirty || view.range && !materialChanged && !view.pos.equals(pos)) continue;
             Vec3 center = FrequencySpace.worldPosition(level, Vec3.atCenterOf(view.pos));
             if (plot) {
-                if (plotChangeAffectsView(level, view, center, pos.getX(), pos.getZ(), pos.getX(), pos.getZ())) view.invalidate("ship-block-change");
+                invalidatePlot(level, view, center, "ship-block-change", pos.getX(), pos.getZ(), pos.getX(), pos.getZ());
                 continue;
             }
             if (affectsView(center, changed.x, changed.y, changed.z, changed.x, changed.y, changed.z) || bounds != null && affectsView(center, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ())) {
-                view.invalidate("block-change");
+                invalidateBlockRegion(view, changed, bounds);
                 continue;
             }
 
             Vec3 origin = view.origin;
-            if (origin != null && (affectsView(origin, changed.x, changed.y, changed.z, changed.x, changed.y, changed.z) || bounds != null && affectsView(origin, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ()))) view.invalidate("block-change");
+            if (origin != null && (affectsView(origin, changed.x, changed.y, changed.z, changed.x, changed.y, changed.z) || bounds != null && affectsView(origin, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ()))) invalidateBlockRegion(view, changed, bounds);
         }
+    }
+
+    private static void invalidateBlockRegion(ViewWatch view, Vec3 changed, BoundingBox3dc bounds) {
+        if (bounds == null) invalidateRegion(view, "block-change", changed.x - 0.5, changed.y - 0.5, changed.z - 0.5, changed.x + 0.5, changed.y + 0.5, changed.z + 0.5);
+        else invalidateRegion(view, "block-change", Math.min(changed.x, bounds.minX()), Math.min(changed.y, bounds.minY()), Math.min(changed.z, bounds.minZ()), Math.max(changed.x, bounds.maxX()), Math.max(changed.y, bounds.maxY()), Math.max(changed.z, bounds.maxZ()));
     }
 
     static boolean samePropagationMaterial(BlockState previous, BlockState state) {
         return previous.isAir() == state.isAir() && FrequencyMaterialClassifier.classify(previous).equals(FrequencyMaterialClassifier.classify(state)) && FrequencyMaterialRules.decibelsPerMeter(previous) == FrequencyMaterialRules.decibelsPerMeter(state);
     }
 
-    private static boolean plotChangeAffectsView(ServerLevel level, ViewWatch view, Vec3 center, int minX, int minZ, int maxX, int maxZ) {
+    private static void invalidatePlot(ServerLevel level, ViewWatch view, Vec3 center, String reason, int minX, int minZ, int maxX, int maxZ) {
         var container = SubLevelContainer.getContainer(level);
-        if (container == null || container.getLoadedCount() == 0) return false;
+        if (container == null || container.getLoadedCount() == 0) return;
         for (SubLevelAccess access : container.getAllSubLevels()) {
             if (!(access instanceof SubLevel ship) || ship.isRemoved()) continue;
             var local = ship.getPlot().getBoundingBox();
             if (!plotIntersects(local.minX(), local.minZ(), local.maxX(), local.maxZ(), minX, minZ, maxX, maxZ)) continue;
             var bounds = ship.boundingBox();
-            if (affectsView(center, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ()) || view.origin != null && affectsView(view.origin, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ())) return true;
+            if (affectsView(center, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ()) || view.origin != null && affectsView(view.origin, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ())) invalidateRegion(view, reason, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ());
         }
-        return false;
     }
 
     static boolean plotIntersects(int plotMinX, int plotMinZ, int plotMaxX, int plotMaxZ, int minX, int minZ, int maxX, int maxZ) {
@@ -360,8 +417,12 @@ public final class FrequencySignalVisualization {
             for (ViewWatch view : VIEWS.values()) {
                 if (view.level != level || !view.range || view.dirty) continue;
                 Vec3 center = FrequencySpace.worldPosition(level, Vec3.atCenterOf(view.pos));
-                boolean relevant = plot ? plotChangeAffectsView(level, view, center, x, z, x + 15, z + 15) : affectsView(center, x, level.getMinBuildHeight(), z, x + 16.0, level.getMaxBuildHeight(), z + 16.0) || view.origin != null && affectsView(view.origin, x, level.getMinBuildHeight(), z, x + 16.0, level.getMaxBuildHeight(), z + 16.0);
-                if (relevant) view.invalidate((plot ? "plot-" : "") + (event instanceof ChunkEvent.Load ? "chunk-load" : "chunk-unload"));
+                String reason = event instanceof ChunkEvent.Load ? "chunk-load" : "chunk-unload";
+                if (plot) {
+                    invalidatePlot(level, view, center, "plot-" + reason, x, z, x + 15, z + 15);
+                    continue;
+                }
+                if (affectsView(center, x, level.getMinBuildHeight(), z, x + 16.0, level.getMaxBuildHeight(), z + 16.0) || view.origin != null && affectsView(view.origin, x, level.getMinBuildHeight(), z, x + 16.0, level.getMaxBuildHeight(), z + 16.0)) invalidateRegion(view, reason, x, level.getMinBuildHeight(), z, x + 16.0, level.getMaxBuildHeight(), z + 16.0);
             }
         };
         if (level.getServer().isSameThread()) invalidate.run();
@@ -440,7 +501,7 @@ public final class FrequencySignalVisualization {
             ViewWatch view = entry.getValue();
             if (view.level != level) continue;
             if (view.player.isRemoved() || view.player.serverLevel() != level || tick - view.lastSeen > VIEW_TIMEOUT_TICKS || !view.player.hasPermissions(2)) {
-                RANGE_SCANS.remove(entry.getKey());
+                removeScan(entry.getKey());
                 iterator.remove();
                 continue;
             }
@@ -458,8 +519,8 @@ public final class FrequencySignalVisualization {
                 }
             }
             if (!view.dirty) continue;
-            RangeScan cancelled = RANGE_SCANS.remove(entry.getKey());
-            if (cancelled != null) LOGGER.info("[SPECTRA-RANGE] CANCEL generation={} pos={} reason={} progress={}/{}", view.rangeGeneration, view.pos.toShortString(), view.rebuildReason, cancelled.nextIndex, cancelled.count());
+            RangeScan cancelled = removeScan(entry.getKey());
+            if (cancelled != null) LOGGER.info("[SPECTRA-RANGE] CANCEL generation={} pos={} reason={} progress={}/{}", view.rangeGeneration, view.pos.toShortString(), view.rebuildReason, cancelled.completed(), cancelled.count());
             view.dirty = false;
             view.lastQuery = Long.MIN_VALUE / 2;
             if (view.range) {
@@ -528,39 +589,81 @@ public final class FrequencySignalVisualization {
             RangeScan scan = iterator.next().getValue();
             if (scan.level != level) continue;
             if (scan.player.serverLevel() != level || scan.player.isRemoved() || !withinViewerRange(level, scan.player.position(), scan.pos) || !scan.player.hasPermissions(2) || !loaded(level, scan.pos) || !scan.signal.equals(FrequencyDevTransmitter.signalAt(level, scan.pos))) {
+                scan.retire();
                 iterator.remove();
                 continue;
             }
 
-            int work = scan.multipath ? RANGE_SAMPLES_PER_TICK : RANGE_RAYS_PER_TICK;
-            for (int j = 0; j < work && scan.nextIndex < scan.count(); j++) {
-                if (j > 0 && System.nanoTime() - started >= RANGE_BUDGET_NANOS) break;
-                int index = scan.nextIndex++;
-                int i = scan.multipath ? index % RANGE_SEGMENTS : index;
-                double angle = i * (Math.PI * 2.0 / RANGE_SEGMENTS);
-                double distance = scan.multipath ? rangeSampleDistance(index / RANGE_SEGMENTS) : RANGE;
-                Vec3 target = scan.origin.add(Math.cos(angle) * distance, 0.0, Math.sin(angle) * distance);
-                try {
-                    if (scan.multipath) {
-                        var result = FrequencyApi.get(level).inspectVisualReception(scan.signal, stationary(scan.origin), stationary(target), null, distance);
-                        byte sample = classifySample(result.completeWithinSearch(), result.combinedAmplitude(), scan.minimumAmplitude);
-                        scan.samples[index] = sample;
-                        if (sample == SAMPLE_ABOVE) scan.distances[i] = (float) distance;
+            ViewWatch view = VIEWS.get(scan.player.getUUID());
+            if (view == null || view.dirty) continue;
+            if (scan.regionPending) {
+                int changed = scan.flushRegion();
+                if (changed != 0) rangeChanged(view, scan, scan.regionReason, changed);
+            }
+            if (scan.multipath) {
+                Vec3 origin = FrequencySpace.worldPosition(level, Vec3.atCenterOf(scan.pos));
+                RangeScene current = captureRangeScene(level, origin);
+                String change = scan.scene.changeReason(current, rangePoseTolerance(scan.signal));
+                if (change != null) {
+                    if (change.equals("ship-motion") || change.equals("ship-set-change")) {
+                        int changed = scan.refreshShips(current, rangePoseTolerance(scan.signal));
+                        if (changed != 0) rangeChanged(view, scan, change, changed);
                     } else {
-                        var path = scan.detail.describe(scan.origin, target, scan.signal.amplitude(), scan.signal.frequencyHz());
-                        scan.distances[i] = boundaryDistance(path, scan.signal.amplitude(), scan.minimumAmplitude);
+                        LOGGER.info("[SPECTRA-RANGE] CANCEL generation={} pos={} reason={} progress={}/{}", view.rangeGeneration, scan.pos.toShortString(), change, scan.completed(), scan.count());
+                        view.invalidate(change);
+                        scan.retire();
+                        iterator.remove();
+                        continue;
                     }
-                } catch (RuntimeException ignored) {
-                    if (scan.multipath) scan.samples[index] = SAMPLE_UNKNOWN;
-                    else scan.distances[i] = -1.0f;
+                }
+
+                if (scan.finished() && view.completedRange != null && scan.motionInvalidations == 0) continue;
+
+                int limit = Math.max(1, Math.min(RANGE_IN_FLIGHT, FrequencyMaterialConfig.workerThreads() * 2));
+                while (scan.queue.inFlight() < limit && System.nanoTime() - started < RANGE_BUDGET_NANOS) {
+                    var ticket = scan.queue.claim();
+                    if (ticket == null) break;
+                    int index = ticket.index;
+                    try {
+                        double distance = rangeSampleDistance(index / RANGE_SEGMENTS);
+                        boolean accepted = FrequencyApi.get(level).scheduleVisualRangeSample(scan.signal, scan.origin, scan.targets[index], distance, () -> ticket.obsolete, amplitude -> {
+                            if (scan.queue.finish(ticket)) scan.acceptSample(index, classifySample(Double.isFinite(amplitude), amplitude, scan.minimumAmplitude));
+                        });
+                        if (!accepted) {
+                            scan.queue.retry(ticket);
+                            break;
+                        }
+                    } catch (RuntimeException ignored) {
+                        if (scan.queue.finish(ticket)) scan.acceptSample(index, SAMPLE_UNKNOWN);
+                    }
+                }
+            } else {
+                for (int j = 0; j < RANGE_RAYS_PER_TICK && scan.nextIndex < scan.count(); j++) {
+                    if (j > 0 && System.nanoTime() - started >= RANGE_BUDGET_NANOS) break;
+                    int index = scan.nextIndex++;
+                    try {
+                        var path = scan.detail.describe(scan.origin, scan.targets[index], scan.signal.amplitude(), scan.signal.frequencyHz());
+                        scan.distances[index] = boundaryDistance(path, scan.signal.amplitude(), scan.minimumAmplitude);
+                    } catch (RuntimeException ignored) {
+                        scan.distances[index] = -1.0f;
+                    }
                 }
             }
-            boolean finished = scan.nextIndex == scan.count();
+
+            boolean finished = scan.finished();
+            if (scan.motionInvalidations != 0 && (finished || level.getGameTime() - scan.lastMotionLog >= 20)) {
+                LOGGER.info("[SPECTRA-RANGE] MOTION generation={} pos={} refreshes={} sampled={}/{} current={}/{}", view.rangeGeneration, scan.pos.toShortString(), scan.motionInvalidations, scan.populated(), scan.count(), scan.completed(), scan.count());
+                scan.motionInvalidations = 0;
+                scan.lastMotionLog = level.getGameTime();
+            }
+            if (scan.invalidatedSamples != 0) {
+                LOGGER.info("[SPECTRA-RANGE] REFRESH generation={} pos={} reason={} invalidated={} progress={}/{}", view.rangeGeneration, scan.pos.toShortString(), scan.rebuildReason, scan.invalidatedSamples, scan.completed(), scan.count());
+                scan.invalidatedSamples = 0;
+            }
             if (finished || level.getGameTime() - scan.lastReply >= RANGE_REPLY_TICKS) {
-                RangeReply reply = new RangeReply(scan.pos, OK, scan.distances, scan.origin, scan.minimumAmplitude, scan.samples, finished);
+                RangeReply reply = new RangeReply(scan.pos, OK, scan.distances, scan.origin, scan.minimumAmplitude, scan.displaySamples(), finished);
                 if (finished) {
-                    ViewWatch view = VIEWS.get(scan.player.getUUID());
-                    if (view != null && !view.dirty) {
+                    if (!view.dirty) {
                         view.completedRange = reply;
                         view.completedScene = scan.scene;
                         LOGGER.info("[SPECTRA-RANGE] COMPLETE generation={} pos={} ticks={} samples={}", view.rangeGeneration, scan.pos.toShortString(), level.getGameTime() - scan.startedTick, scan.count());
@@ -570,7 +673,7 @@ public final class FrequencySignalVisualization {
                 scan.lastReply = level.getGameTime();
             }
 
-            if (finished) iterator.remove();
+            if (finished && !scan.multipath) iterator.remove();
         }
     }
 
@@ -583,10 +686,6 @@ public final class FrequencySignalVisualization {
         return amplitude >= minimumAmplitude ? SAMPLE_ABOVE : SAMPLE_BELOW;
     }
 
-    private static FrequencyMotionSnapshot stationary(Vec3 position) {
-        return new FrequencyMotionSnapshot(position.x, position.y, position.z, 0.0, 0.0, 0.0);
-    }
-
     private static final class RangeScan {
         final ServerPlayer player;
         final ServerLevel level;
@@ -596,11 +695,20 @@ public final class FrequencySignalVisualization {
         final Vec3 origin;
         final FrequencySignalPathDetail detail;
         final boolean multipath;
-        final RangeScene scene;
+        RangeScene scene;
         final long startedTick;
         final float[] distances = new float[RANGE_SEGMENTS];
         final byte[] samples;
+        final Vec3[] targets;
+        final RangeSampleQueue queue;
         int nextIndex;
+        int invalidatedSamples;
+        long motionInvalidations;
+        long lastMotionLog = Long.MIN_VALUE / 2;
+        String rebuildReason;
+        boolean regionPending;
+        String regionReason;
+        double minX, minY, minZ, maxX, maxY, maxZ;
         long lastReply = Long.MIN_VALUE / 2;
 
         RangeScan(ServerPlayer player, ServerLevel level, BlockPos pos, FrequencySignal signal, double minimumAmplitude, Vec3 origin, FrequencySignalPathDetail detail, boolean multipath, RangeScene scene) {
@@ -615,10 +723,132 @@ public final class FrequencySignalVisualization {
             this.scene = scene;
             this.startedTick = level.getGameTime();
             this.samples = new byte[multipath ? RANGE_SEGMENTS * RANGE_SAMPLES : 0];
+            this.queue = multipath ? new RangeSampleQueue(samples.length) : null;
+            this.targets = new Vec3[count()];
+            for (int index = 0; index < targets.length; index++) {
+                double angle = (index % RANGE_SEGMENTS) * (Math.PI * 2.0 / RANGE_SEGMENTS);
+                double distance = multipath ? rangeSampleDistance(index / RANGE_SEGMENTS) : RANGE;
+                targets[index] = origin.add(Math.cos(angle) * distance, 0.0, Math.sin(angle) * distance);
+            }
             java.util.Arrays.fill(distances, -1.0f);
         }
 
         int count() { return multipath ? samples.length : RANGE_SEGMENTS; }
+        int completed() { return multipath ? queue.completed() : nextIndex; }
+        boolean finished() { return multipath ? queue.finished() : nextIndex == count(); }
+
+        int populated() {
+            int count = 0;
+            for (byte sample : samples) if (sample != SAMPLE_PENDING) count++;
+            return count;
+        }
+
+        byte[] displaySamples() {
+            if (!multipath || queue.finished()) return samples;
+            byte[] display = samples.clone();
+            for (int i = 0; i < display.length; i++) {
+                if (display[i] != SAMPLE_PENDING && queue.refreshing(i)) display[i] |= SAMPLE_REFRESHING;
+            }
+            return display;
+        }
+
+        void retire() {
+            if (multipath) queue.retire();
+        }
+
+        void acceptSample(int index, byte sample) {
+            samples[index] = sample;
+            refreshEnvelope(index % RANGE_SEGMENTS);
+        }
+
+        private void refreshEnvelope(int direction) {
+            distances[direction] = -1.0f;
+            for (int index = samples.length - RANGE_SEGMENTS + direction; index >= 0; index -= RANGE_SEGMENTS) {
+                if (samples[index] != SAMPLE_ABOVE) continue;
+                distances[direction] = (float) rangeSampleDistance(index / RANGE_SEGMENTS);
+                break;
+            }
+        }
+
+        void queueRegion(String reason, double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
+            regionReason = reason;
+            if (!regionPending) {
+                this.minX = minX;
+                this.minY = minY;
+                this.minZ = minZ;
+                this.maxX = maxX;
+                this.maxY = maxY;
+                this.maxZ = maxZ;
+                regionPending = true;
+                return;
+            }
+
+            this.minX = Math.min(this.minX, minX);
+            this.minY = Math.min(this.minY, minY);
+            this.minZ = Math.min(this.minZ, minZ);
+            this.maxX = Math.max(this.maxX, maxX);
+            this.maxY = Math.max(this.maxY, maxY);
+            this.maxZ = Math.max(this.maxZ, maxZ);
+        }
+
+        int flushRegion() {
+            regionPending = false;
+            return invalidateRegion(minX, minY, minZ, maxX, maxY, maxZ);
+        }
+
+        int invalidateRegion(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
+            return refreshRegion(minX, minY, minZ, maxX, maxY, maxZ, false);
+        }
+
+        private int refreshRegion(double minX, double minY, double minZ, double maxX, double maxY, double maxZ, boolean motion) {
+            int changed = 0;
+            for (int index = 0; index < targets.length; index++) {
+                Vec3 target = targets[index];
+                if (!RangeSampleQueue.intersects(origin.x, origin.y, origin.z, target.x, target.y, target.z, RANGE_DEPENDENCY_PADDING, minX, minY, minZ, maxX, maxY, maxZ)) continue;
+                if (motion) {
+                    if (queue.refresh(index)) changed++;
+                } else {
+                    boolean invalidated = queue.invalidate(index);
+                    if (invalidated || samples[index] != SAMPLE_PENDING) changed++;
+                    samples[index] = SAMPLE_PENDING;
+                }
+            }
+            if (!motion && changed != 0) for (int direction = 0; direction < RANGE_SEGMENTS; direction++) refreshEnvelope(direction);
+            return changed;
+        }
+
+        private int refreshShip(ShipPose ship, boolean motion) {
+            var bounds = ship.bounds();
+            return refreshRegion(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ(), motion);
+        }
+
+        int refreshShips(RangeScene updated, double tolerance) {
+            int changed = 0;
+            for (ShipPose old : scene.ships()) {
+                ShipPose match = null;
+                for (ShipPose current : updated.ships()) {
+                    if (current.ship() == old.ship()) {
+                        match = current;
+                        break;
+                    }
+                }
+                if (match != null && old.matches(match, tolerance)) continue;
+                changed += refreshShip(old, match != null);
+                if (match != null) changed += refreshShip(match, true);
+            }
+            for (ShipPose current : updated.ships()) {
+                boolean found = false;
+                for (ShipPose old : scene.ships()) {
+                    if (old.ship() == current.ship()) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) changed += refreshShip(current, false);
+            }
+            scene = new RangeScene(origin, updated.materials(), updated.reflection(), updated.bounces(), updated.paths(), updated.ships());
+            return changed;
+        }
     }
 
     private static float boundaryDistance(FrequencySignalPathDetail.Result path, double sourceAmplitude, double minimumAmplitude) {
@@ -709,7 +939,7 @@ public final class FrequencySignalVisualization {
         public RangeReply {
             if (distances.length != 0 && distances.length != RANGE_SEGMENTS) throw new IllegalArgumentException("Invalid range sample count");
             if (samples.length != 0 && samples.length != RANGE_SEGMENTS * RANGE_SAMPLES) throw new IllegalArgumentException("Invalid multipath sample count");
-            for (byte sample : samples) if (sample < SAMPLE_PENDING || sample > SAMPLE_UNKNOWN) throw new IllegalArgumentException("Invalid range sample");
+            for (byte sample : samples) if (sample < SAMPLE_PENDING || sample > (SAMPLE_UNKNOWN | SAMPLE_REFRESHING) || sample == SAMPLE_REFRESHING || finished && (sample & SAMPLE_REFRESHING) != 0) throw new IllegalArgumentException("Invalid range sample");
             distances = distances.clone();
             samples = samples.clone();
         }

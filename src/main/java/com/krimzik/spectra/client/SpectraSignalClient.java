@@ -110,7 +110,7 @@ public final class SpectraSignalClient {
         refreshTicks = 0;
         responseAge = 0;
         message(String.format(Locale.ROOT, "Range view for transmitter %s at minimum received amplitude %.5g (horizontal, max %d m; multipath samples every 8 m).", rangeTransmitter.toShortString(), minimumAmplitude, FrequencySignalVisualization.RANGE));
-        message("Multipath coverage samples: green = received, red = below threshold, gray = unknown. Blue = outer sampled envelope; dimmed coverage = previous completed scan while refreshing.");
+        message("Multipath coverage samples: green = received, red = below threshold, gray = unknown. Blue = outer sampled envelope; dimmed samples = older readings being refreshed.");
         return 1;
     }
 
@@ -138,8 +138,10 @@ public final class SpectraSignalClient {
             int below = 0;
             int unknown = 0;
             int pending = 0;
+            int refreshing = 0;
             for (byte sample : rangeSnapshot.samples()) {
-                switch (sample) {
+                if ((sample & FrequencySignalVisualization.SAMPLE_REFRESHING) != 0) refreshing++;
+                switch (sample & ~FrequencySignalVisualization.SAMPLE_REFRESHING) {
                     case FrequencySignalVisualization.SAMPLE_ABOVE -> above++;
                     case FrequencySignalVisualization.SAMPLE_BELOW -> below++;
                     case FrequencySignalVisualization.SAMPLE_UNKNOWN -> unknown++;
@@ -147,7 +149,7 @@ public final class SpectraSignalClient {
                 }
             }
             int directions = rangeSnapshot.envelopeDirections();
-            message(String.format(Locale.ROOT, "Range scan %s | boundary directions %d/%d | above %d | below %d | unknown %d | pending %d", rangeSnapshot.finished() ? "complete" : "in progress", directions, FrequencySignalVisualization.RANGE_SEGMENTS, above, below, unknown, pending));
+            message(String.format(Locale.ROOT, "Range scan %s | boundary directions %d/%d | above %d | below %d | unknown %d | pending %d | refreshing %d", rangeSnapshot.finished() ? "complete" : "in progress", directions, FrequencySignalVisualization.RANGE_SEGMENTS, above, below, unknown, pending, refreshing));
             if (directions == 0) message("No positive range boundary measured yet. Check signal amplitude, minimum amplitude and loaded geometry.");
             return 1;
         }
@@ -492,7 +494,7 @@ public final class SpectraSignalClient {
 
     private static void renderRange(RenderLevelStageEvent event, Minecraft mc) {
         boolean refreshing = rangeSnapshot == null || !rangeSnapshot.finished();
-        RangeReply visible = completedRangeSnapshot != null && refreshing ? completedRangeSnapshot : rangeSnapshot;
+        RangeReply visible = rangeSnapshot == null || refreshing && rangeSnapshot.samples().length == 0 && completedRangeSnapshot != null ? completedRangeSnapshot : rangeSnapshot;
         if (visible == null || rangeTransmitter == null || visible.distances().length != FrequencySignalVisualization.RANGE_SEGMENTS) {
             return;
         }
@@ -518,19 +520,20 @@ public final class SpectraSignalClient {
             float[] below = {1.0f, 0.3f, 0.2f};
             float[] unknown = {0.6f, 0.6f, 0.6f};
             for (int index = 0; index < samples.length; index++) {
-                byte sample = samples[index];
+                int sample = samples[index] & ~FrequencySignalVisualization.SAMPLE_REFRESHING;
                 if (sample == FrequencySignalVisualization.SAMPLE_PENDING) continue;
+                float sampleBrightness = (samples[index] & FrequencySignalVisualization.SAMPLE_REFRESHING) != 0 ? 0.55f : brightness;
                 double angle = (Math.PI * 2.0 * (index % count)) / count;
                 double distance = FrequencySignalVisualization.rangeSampleDistance(index / count);
                 Vec3 point = center.add(Math.cos(angle) * distance, 0.0, Math.sin(angle) * distance);
                 float[] sampleColor = sample == FrequencySignalVisualization.SAMPLE_ABOVE ? above
                         : sample == FrequencySignalVisualization.SAMPLE_BELOW ? below : unknown;
                 double size = sample == FrequencySignalVisualization.SAMPLE_ABOVE ? 0.45 : 0.2;
-                line(pose, consumer, point.add(0, -size, 0), point.add(0, size, 0), sampleColor, 0.8f * brightness, 0.8f * brightness);
+                line(pose, consumer, point.add(0, -size, 0), point.add(0, size, 0), sampleColor, 0.8f * sampleBrightness, 0.8f * sampleBrightness);
             }
         }
 
-        renderEnvelope(pose, consumer, center, visible, color, brightness);
+        renderEnvelope(pose, consumer, center, visible, color, refreshing ? 0.55f : brightness);
 
         pose.popPose();
         buffers.endBatch(RenderType.lines());

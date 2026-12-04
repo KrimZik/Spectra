@@ -147,6 +147,24 @@ class FrequencySignalVisualizationTest {
     }
 
     @Test
+    void rollingRangeReplyDistinguishesRefreshingSamples() {
+        float[] distances = new float[FrequencySignalVisualization.RANGE_SEGMENTS];
+        byte[] samples = new byte[FrequencySignalVisualization.RANGE_SEGMENTS * FrequencySignalVisualization.RANGE_SAMPLES];
+        samples[0] = FrequencySignalVisualization.SAMPLE_ABOVE | FrequencySignalVisualization.SAMPLE_REFRESHING;
+        samples[1] = FrequencySignalVisualization.SAMPLE_BELOW | FrequencySignalVisualization.SAMPLE_REFRESHING;
+        samples[2] = FrequencySignalVisualization.SAMPLE_UNKNOWN | FrequencySignalVisualization.SAMPLE_REFRESHING;
+        samples[3] = FrequencySignalVisualization.SAMPLE_ABOVE;
+        var reply = new FrequencySignalVisualization.RangeReply(BlockPos.ZERO, FrequencySignalVisualization.OK, distances, Vec3.ZERO, 0.01, samples, false);
+        assertFalse(reply.finished());
+        assertEquals(FrequencySignalVisualization.SAMPLE_ABOVE, reply.samples()[0] & ~FrequencySignalVisualization.SAMPLE_REFRESHING);
+        assertEquals(FrequencySignalVisualization.SAMPLE_REFRESHING, reply.samples()[1] & FrequencySignalVisualization.SAMPLE_REFRESHING);
+        assertEquals(0, reply.samples()[3] & FrequencySignalVisualization.SAMPLE_REFRESHING);
+        assertThrows(IllegalArgumentException.class, () -> new FrequencySignalVisualization.RangeReply(BlockPos.ZERO, FrequencySignalVisualization.OK, distances, Vec3.ZERO, 0.01, samples, true));
+        samples[4] = FrequencySignalVisualization.SAMPLE_REFRESHING;
+        assertThrows(IllegalArgumentException.class, () -> new FrequencySignalVisualization.RangeReply(BlockPos.ZERO, FrequencySignalVisualization.OK, distances, Vec3.ZERO, 0.01, samples, false));
+    }
+
+    @Test
     void partialRangeReplyExposesMeasuredEnvelopeWithoutWaitingForCompletion() {
         float[] distances = new float[FrequencySignalVisualization.RANGE_SEGMENTS];
         Arrays.fill(distances, -1.0f);

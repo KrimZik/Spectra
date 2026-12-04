@@ -34,6 +34,7 @@ import java.util.*;
 import java.util.concurrent.atomic.*;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.DoubleConsumer;
 import java.util.function.Function;
 
 public final class FrequencyEngine {
@@ -2513,6 +2514,66 @@ public final class FrequencyEngine {
                 activeQueries--;
             }
         }
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public boolean scheduleVisualRangeSample(FrequencySignal signal, Vec3 from, Vec3 to, double searchRange, BooleanSupplier obsolete, DoubleConsumer callback) {
+        checkRunning();
+        double distance = from.distanceTo(to);
+        double delay = FrequencyPropagation.travelTimeSeconds(distance, signal.propagationSpeed());
+        double amplitude = FrequencyPropagation.amplitudeAtDistance(signal.amplitude(), distance);
+        int maxPaths = FrequencyMaterialConfig.maxPropagationPaths();
+        WaveReceptionReflection.Capture capture;
+        activeQueries++;
+        try {
+            pathAttenuation.beginReceptionChunkBatch();
+            try {
+                var ships = pathAttenuation.waveReceiverCandidates(to, searchRange);
+                if (amplitude != 0.0) amplitude *= pathAttenuation.factorForDirectWaveReception(from, to, ships, signal.frequencyHz(), receptionWave);
+                var input = new FrequencySableReceptionSnapshot.BatchInput(to, List.of(from), ships);
+                var bounds = WaveReceptionReflection.bounds(level, List.of(input));
+                if (bounds == null || !Double.isFinite(amplitude)) {
+                    callback.accept(Double.NaN);
+                    return true;
+                }
+
+                if (visualReflectionGeometry == null) visualReflectionGeometry = new WaveMaterialGeometryCache();
+                capture = WaveReceptionReflection.capture(level, visualReflectionGeometry, bounds, reflectionResolver);
+            } finally {
+                pathAttenuation.endReceptionChunkBatch();
+            }
+        } finally {
+            activeQueries--;
+        }
+
+        if (capture == null) {
+            callback.accept(Double.NaN);
+            return true;
+        }
+
+        double direct = amplitude;
+        var server = level.getServer();
+        Runnable task = () -> {
+            double result = Double.NaN;
+            try {
+                if (!obsolete.getAsBoolean()) {
+                    var surfaces = capture.preparedSurfaces();
+                    if (surfaces != null && !obsolete.getAsBoolean()) result = capture.evaluate(surfaces, from, to, signal, signal.amplitude(), direct, delay, maxPaths).amplitude();
+                }
+            } catch (RuntimeException ignored) {
+            } finally {
+                double received = result;
+                if (server.isSameThread()) callback.accept(received);
+                else server.execute(() -> callback.accept(received));
+            }
+        };
+
+        if (FrequencyMaterialConfig.workerThreads() == 0) {
+            task.run();
+            return true;
+        }
+
+        return FrequencyApi.workers(server).execute(task);
     }
 
     FrequencyDopplerReception dopplerReception(FrequencyEmitter emitter, FrequencyReceiver receiver) {
