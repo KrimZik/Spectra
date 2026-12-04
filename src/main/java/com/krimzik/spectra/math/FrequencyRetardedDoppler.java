@@ -58,6 +58,7 @@ public final class FrequencyRetardedDoppler {
                     converged = true;
                     break;
                 }
+
                 double ux = Math.fma(-sourceAx, tau, vx);
                 double uy = Math.fma(-sourceAy, tau, vy);
                 double uz = Math.fma(-sourceAz, tau, vz);
@@ -65,6 +66,7 @@ public final class FrequencyRetardedDoppler {
                 if (!Double.isFinite(slope) || slope >= 0.0) {
                     throw new IllegalArgumentException("No stable subsonic retarded-time root");
                 }
+
                 double next = tau - error / slope;
                 tau = next > 0.0 && Double.isFinite(next) ? next : tau * 0.5;
             }
@@ -93,6 +95,7 @@ public final class FrequencyRetardedDoppler {
         if (!(received > 0.0) || !Double.isFinite(received)) {
             throw new IllegalArgumentException("Invalid received frequency");
         }
+
         return new Result(received, tau);
     }
 }

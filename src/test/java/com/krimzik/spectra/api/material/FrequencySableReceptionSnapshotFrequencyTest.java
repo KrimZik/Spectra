@@ -55,15 +55,13 @@ class FrequencySableReceptionSnapshotFrequencyTest {
     }
 
     private void stoneChunk() {
-        PalettedContainer<BlockState> states = new PalettedContainer<>(
-                Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(), PalettedContainer.Strategy.SECTION_STATES);
+        PalettedContainer<BlockState> states = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(), PalettedContainer.Strategy.SECTION_STATES);
         states.set(1, 0, 0, Blocks.STONE.defaultBlockState());
 
         LevelChunkSection section = mock(LevelChunkSection.class, withSettings().extraInterfaces(FrequencyMaterialSectionAccess.class));
         when(section.getStates()).thenReturn(states);
         when(section.hasOnlyAir()).thenReturn(false);
-        when(section.getBlockState(anyInt(), anyInt(), anyInt())).thenAnswer(call ->
-                states.get(call.getArgument(0), call.getArgument(1), call.getArgument(2)));
+        when(section.getBlockState(anyInt(), anyInt(), anyInt())).thenAnswer(call -> states.get(call.getArgument(0), call.getArgument(1), call.getArgument(2)));
 
         FrequencyMaterialSectionAccess access = (FrequencyMaterialSectionAccess) section;
         when(access.spectra$materialSummary()).thenAnswer(call -> FrequencyMaterialSectionCache.create(section));
@@ -90,8 +88,7 @@ class FrequencySableReceptionSnapshotFrequencyTest {
 
         Vec3 emitter = new Vec3(0.5, 64.5, 0.5);
         Vec3 receiver = new Vec3(2.5, 64.5, 0.5);
-        FrequencySableReceptionSnapshot snapshot = FrequencySableReceptionSnapshot.capture(
-                level, receiver, List.of(emitter), List.of());
+        FrequencySableReceptionSnapshot snapshot = FrequencySableReceptionSnapshot.capture(level, receiver, List.of(emitter), List.of());
 
         double low = FrequencyMaterialRules.amplitudeFactor(1.5);
         double high = FrequencyMaterialRules.amplitudeFactor(6.0);
@@ -115,8 +112,7 @@ class FrequencySableReceptionSnapshotFrequencyTest {
 
         Vec3 emitter = new Vec3(0.5, 64.5, 0.5);
         Vec3 receiver = new Vec3(2.5, 64.5, 0.5);
-        FrequencySableReceptionSnapshot snapshot = FrequencySableReceptionSnapshot.capture(
-                level, receiver, Collections.nCopies(256, emitter), List.of());
+        FrequencySableReceptionSnapshot snapshot = FrequencySableReceptionSnapshot.capture(level, receiver, Collections.nCopies(256, emitter), List.of());
 
         double expected = FrequencyMaterialRules.amplitudeFactor(1.5);
         FrequencySableReceptionSnapshot.beginStageProfiling();
@@ -133,4 +129,31 @@ class FrequencySableReceptionSnapshotFrequencyTest {
         assertTrue(summary.contains("stride=256 samples=1 shipHits=0 noShip=1"));
     }
 
+    @Test
+    void reflectedStageSamplingPreservesSuppliedDistanceExactly() {
+        stoneChunk();
+        Vec3 emitter = new Vec3(0.5, 64.5, 0.5);
+        Vec3 receiver = new Vec3(2.5, 64.5, 0.5);
+        var snapshot = FrequencySableReceptionSnapshot.capture(level, receiver, Collections.nCopies(256, emitter), List.of());
+        var resolver = new MinecraftWaveMediumResolver(new com.krimzik.spectra.propagation.WaveMedium(343.0, 1.0, 0.0), Map.of(FrequencyMaterialClassifier.STONE, new com.krimzik.spectra.propagation.WaveMedium(3000.0, 3.0, 0.0)), List.of());
+        var wave = new MinecraftCombinedWavePath(new MinecraftMaterialPropagation(level), resolver);
+        double distance = 2.125;
+        double frequency = 915_000_000.0;
+        double expected = snapshot.factor(0, frequency, true, wave, distance);
+        assertTrue(Double.isFinite(expected));
+        assertTrue(expected != snapshot.factor(0, frequency, true, wave, emitter.distanceTo(receiver)));
+        assertEquals(Double.doubleToLongBits(expected), Double.doubleToLongBits(snapshot.sampleFactor(0, frequency, true, wave, distance).factor()));
+        var traversal = FrequencyMaterialAttenuation.sampleSnapshotPath(() -> snapshot.factor(0, frequency, true, wave, distance));
+        assertEquals(Double.doubleToLongBits(expected), Double.doubleToLongBits(traversal.factor()));
+        FrequencySableReceptionSnapshot.beginStageProfiling();
+        String summary;
+        try {
+            for (int i = 0; i < 256; i++) {
+                assertEquals(Double.doubleToLongBits(expected), Double.doubleToLongBits(snapshot.factor(i, frequency, true, wave, distance)));
+            }
+        } finally {
+            summary = FrequencySableReceptionSnapshot.endStageProfiling();
+        }
+        assertTrue(summary.contains("stride=256 samples=1 shipHits=0 noShip=1"));
+    }
 }

@@ -55,4 +55,25 @@ class WaveReflectionCoverageTest {
         assertNull(select(List.of(), b -> true));
         assertNull(select(List.of(new FrequencySableReceptionSnapshot.BatchInput(new Vec3(0, 0, 0), List.of(), List.of())), b -> true));
     }
+
+    @Test
+    void sessionPreservesPerReceiverCoverageAndCachesAvailability() {
+        var points = List.of(new Vec3(0.5, 64.5, 0.5), new Vec3(10.5, 66.5, 10.5));
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.function.Predicate<WaveMaterialGeometryCache.Bounds> available = b -> b.minZ() >= -4;
+        var session = new WaveReflectionCoverage.Session(-64, 320, b -> {
+            calls.incrementAndGet();
+            return available.test(b);
+        });
+        for (int i = 0; i < 100; i++) {
+            var input = new FrequencySableReceptionSnapshot.BatchInput(new Vec3(i * 0.25, 64.5, 1.5), points, List.of());
+            var expected = select(List.of(input), available);
+            assertEquals(expected, session.select(input));
+            int before = calls.get();
+            assertEquals(expected, session.select(input));
+            assertEquals(before, calls.get());
+        }
+        var unavailable = new FrequencySableReceptionSnapshot.BatchInput(new Vec3(0, 320, 0), points, List.of());
+        assertNull(session.select(unavailable));
+    }
 }

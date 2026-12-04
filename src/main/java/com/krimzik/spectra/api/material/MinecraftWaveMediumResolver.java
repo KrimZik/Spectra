@@ -31,11 +31,9 @@ public final class MinecraftWaveMediumResolver implements WaveMediumResolver<Blo
     private final List<Rule> tags;
     private final Map<ResourceLocation, WaveMedium> materials;
 
-    private record CacheState(long revision, ConcurrentHashMap<BlockState, WaveMedium> states,
-                              ConcurrentHashMap<ResourceLocation, WaveMedium> materials) {}
+    private record CacheState(long revision, ConcurrentHashMap<BlockState, WaveMedium> states, ConcurrentHashMap<ResourceLocation, WaveMedium> materials) {}
 
-    private volatile CacheState cacheState = new CacheState(FrequencyMaterialRules.revision(),
-            new ConcurrentHashMap<>(), new ConcurrentHashMap<>());
+    private volatile CacheState cacheState = new CacheState(FrequencyMaterialRules.revision(), new ConcurrentHashMap<>(), new ConcurrentHashMap<>());
 
     public MinecraftWaveMediumResolver(WaveMedium fallback, List<Rule> rules) {
         this(fallback, Map.of(), rules);

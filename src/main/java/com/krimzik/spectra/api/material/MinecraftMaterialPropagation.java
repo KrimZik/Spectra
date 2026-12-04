@@ -32,6 +32,7 @@ public final class MinecraftMaterialPropagation implements PathAttenuation<Vec3>
         if (candidates != null && candidates.isEmpty()) {
             return world;
         }
+
         double ships = candidates == null ? FrequencySableMaterialAttenuation.factor(level, start, end) : FrequencySableMaterialAttenuation.factorForSublevels(level, start, end, candidates);
 
         return world * ships;

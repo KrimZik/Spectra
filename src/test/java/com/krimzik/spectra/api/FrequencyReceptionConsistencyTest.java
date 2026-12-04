@@ -184,8 +184,7 @@ class FrequencyReceptionConsistencyTest {
     void zeroAmplitudePreservesReceptionWithoutMaterialTraversal() {
         Fixture f = fixture(0.0);
 
-        try (MockedStatic<FrequencySpace> space = mockStatic(FrequencySpace.class);
-             MockedStatic<FrequencySableMaterialAttenuation> sable = mockStatic(FrequencySableMaterialAttenuation.class)) {
+        try (MockedStatic<FrequencySpace> space = mockStatic(FrequencySpace.class); MockedStatic<FrequencySableMaterialAttenuation> sable = mockStatic(FrequencySableMaterialAttenuation.class)) {
 
             space.when(() -> FrequencySpace.worldPosition(eq(f.level()), any(Vec3.class))).thenAnswer(call -> call.getArgument(1));
             FrequencyMaterialAttenuation.setEnabled(true);

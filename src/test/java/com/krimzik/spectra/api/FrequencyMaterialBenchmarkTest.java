@@ -183,8 +183,7 @@ class FrequencyMaterialBenchmarkTest {
         FrequencySignal signal = new FrequencySignal(440.0, 1.0, 0.0, 343.0);
         Receiver receiver = new Receiver(END, 440.0, 0.0);
 
-        try (MockedStatic<FrequencySpace> space = mockStatic(FrequencySpace.class);
-        MockedStatic<FrequencySableMaterialAttenuation> sable = mockStatic(FrequencySableMaterialAttenuation.class)) {
+        try (MockedStatic<FrequencySpace> space = mockStatic(FrequencySpace.class); MockedStatic<FrequencySableMaterialAttenuation> sable = mockStatic(FrequencySableMaterialAttenuation.class)) {
             space.when(() -> FrequencySpace.worldPosition(eq(world.level), any(Vec3.class))).thenAnswer(call -> call.getArgument(1));
             sable.when(() -> FrequencySableMaterialAttenuation.factor(eq(world.level), any(Vec3.class), any(Vec3.class))).thenReturn(1.0);
 

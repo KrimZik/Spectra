@@ -279,21 +279,17 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
             TestReceiver receiver = new TestReceiver(440.0, 0.0);
             engine.registerReceiver(receiver);
 
-            engine.receiveInRange(
-                    receiver,
-                    1.0,
-                    (emitter, signal, distance, amplitude, travelTime, receivedPhase) -> {
-                        callbacks.incrementAndGet();
+            engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime, receivedPhase) -> {
+                callbacks.incrementAndGet();
 
-                        if (emitter == removed) {
-                            removedCallbacks.incrementAndGet();
-                        }
+                if (emitter == removed) {
+                    removedCallbacks.incrementAndGet();
+                }
 
-                        if (emitter == replacement) {
-                            replacementCallbacks.incrementAndGet();
-                        }
-                    }
-            );
+                if (emitter == replacement) {
+                    replacementCallbacks.incrementAndGet();
+                }
+            });
         }
 
         submitFirstWorkerBatch();
@@ -772,14 +768,13 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         AtomicInteger callbacks = new AtomicInteger();
         AtomicInteger staleResults = new AtomicInteger();
 
-        engine.receiveInRange(receiver, 1.0,
-                (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {
-                    if (Thread.currentThread() != serverThread || Math.abs(distanceSquared) > 1.0e-12) {
-                        staleResults.incrementAndGet();
-                    }
+        engine.receiveInRange(receiver, 1.0, (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {
+            if (Thread.currentThread() != serverThread || Math.abs(distanceSquared) > 1.0e-12) {
+                staleResults.incrementAndGet();
+            }
 
-                    callbacks.incrementAndGet();
-                });
+            callbacks.incrementAndGet();
+        });
 
         submitFirstWorkerBatch();
         position.set(new Vec3(0.25, 0.0, 0.0));
@@ -807,14 +802,13 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         for (int i = 0; i < 2; i++) {
             int requestIndex = i;
 
-            engine.receiveInRange(receiver, 1.0,
-                    (emitter, signal, distance, amplitude, travelTime, receivedPhase) -> {
-                        if (Thread.currentThread() != serverThread || callbacks.get() / 1024 != requestIndex) {
-                            orderViolations.incrementAndGet();
-                        }
+            engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime, receivedPhase) -> {
+                if (Thread.currentThread() != serverThread || callbacks.get() / 1024 != requestIndex) {
+                    orderViolations.incrementAndGet();
+                }
 
-                        callbacks.incrementAndGet();
-                    });
+                callbacks.incrementAndGet();
+            });
         }
 
         assertEquals(2, engine.pendingReceptionBatchCount());
@@ -852,23 +846,21 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         AtomicInteger secondCallbacks = new AtomicInteger();
         AtomicInteger orderViolations = new AtomicInteger();
 
-        engine.receiveInRange(receiver, 1.0,
-                (emitter, signal, distance, amplitude, travelTime, receivedPhase) -> {
-                    if (Thread.currentThread() != serverThread || secondCallbacks.get() != 0) {
-                        orderViolations.incrementAndGet();
-                    }
+        engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime, receivedPhase) -> {
+            if (Thread.currentThread() != serverThread || secondCallbacks.get() != 0) {
+                orderViolations.incrementAndGet();
+            }
 
-                    firstCallbacks.incrementAndGet();
-                });
+            firstCallbacks.incrementAndGet();
+        });
 
-        engine.receiveInRange(receiver, 1.0,
-                (emitter, signal, distance, amplitude, travelTime, receivedPhase) -> {
-                    if (Thread.currentThread() != serverThread || firstCallbacks.get() != 1024) {
-                        orderViolations.incrementAndGet();
-                    }
+        engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime, receivedPhase) -> {
+            if (Thread.currentThread() != serverThread || firstCallbacks.get() != 1024) {
+                orderViolations.incrementAndGet();
+            }
 
-                    secondCallbacks.incrementAndGet();
-                });
+            secondCallbacks.incrementAndGet();
+        });
 
         assertEquals(2, engine.pendingReceptionBatchCount());
 
@@ -910,6 +902,12 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
                 assertTrue(Double.isFinite(batch.travelTimeSeconds(i)));
             }
 
+            double expectedPower = 0.0;
+            for (int i = 0; i < batch.size(); i++) {
+                double amplitude = batch.receivedAmplitude(i);
+                expectedPower += amplitude * amplitude;
+            }
+            assertEquals(expectedPower, batch.quality().totalPower(), 0.0);
             calls.incrementAndGet();
             signals.addAndGet(batch.size());
         });
@@ -918,6 +916,7 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
 
         assertEquals(1, calls.get());
         assertEquals(1024, signals.get());
+        assertTrue(engine.receptionMainBreakdown().viewCount() >= 1L);
     }
 
     @Test
@@ -1081,6 +1080,42 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         drain();
 
         assertEquals(25, batches.get());
-        assertTrue(engine.sharedEmitterFrameSummary().contains("receivers=25"));
+        String summary = engine.sharedEmitterFrameSummary();
+        String[] frame = summary.split("[= ]");
+        long sharedReceivers = Long.parseLong(frame[1]);
+        long sharedPaths = Long.parseLong(frame[3]);
+        assertTrue(sharedReceivers > 0, summary);
+        assertEquals(sharedReceivers * 1024L, sharedPaths, summary);
+    }
+
+    @Test
+    void repeatedlyInvalidatedHeavyReflectionDoesNotRunSynchronously() throws Exception {
+        requireWorkers();
+        registerEmitters(1024);
+        TestReceiver receiver = new TestReceiver(440.0, 0.0);
+        engine.registerReceiver(receiver);
+        AtomicInteger callbacks = new AtomicInteger();
+        try (MockedStatic<FrequencyMaterialConfig> config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS)) {
+            config.when(FrequencyMaterialConfig::reflectionEnabled).thenReturn(true);
+            config.when(FrequencyMaterialConfig::maxReflectionBounces).thenReturn(3);
+            config.when(FrequencyMaterialConfig::maxPropagationPaths).thenReturn(8);
+            engine.receiveInRange(receiver, 1.0, (emitter, signal, distance, amplitude, travelTime, phase) -> callbacks.incrementAndGet());
+            int invalidated = 0;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (engine.pendingReceptionBatchCount() != 0 && System.nanoTime() < deadline) {
+                simulatedGameTick.incrementAndGet();
+                engine.processCompletedReceptionBatches();
+                if (engine.submittedReceptionBatchCount() > invalidated) {
+                    invalidated = engine.submittedReceptionBatchCount();
+                    engine.onChunkUnload(Long.MIN_VALUE);
+                }
+                Thread.sleep(1);
+            }
+            assertEquals(0, engine.pendingReceptionBatchCount(), engine.receptionDebugState());
+            assertEquals(3, invalidated);
+            assertEquals(1, engine.exhaustedReflectionRequests());
+            assertEquals(0, callbacks.get());
+            assertEquals(0.0, engine.receptionTimings().synchronousMs());
+        }
     }
 }

@@ -110,11 +110,12 @@ public final class SpectraSignalClient {
         refreshTicks = 0;
         responseAge = 0;
         message(String.format(Locale.ROOT, "Range view for transmitter %s at minimum received amplitude %.5g (horizontal, max %d m; multipath samples every 8 m).", rangeTransmitter.toShortString(), minimumAmplitude, FrequencySignalVisualization.RANGE));
-        message("Multipath coverage samples: green = received, red = below threshold, gray = unknown. Blue = outer sampled envelope (updates while scanning); dim blue = previous completed scan.");
+        message("Multipath coverage samples: green = received, red = below threshold, gray = unknown. Blue = outer sampled envelope; dimmed coverage = previous completed scan while refreshing.");
         return 1;
     }
 
     private static int stop() {
+        if (enabled && Minecraft.getInstance().getConnection() != null) PacketDistributor.sendToServer(new FrequencySignalVisualization.StopQuery());
         enabled = false;
         selectedLevel = null;
         receiver = null;
@@ -130,7 +131,7 @@ public final class SpectraSignalClient {
     private static int info() {
         if (enabled && rangeMode) {
             if (rangeSnapshot == null) {
-                message("Waiting for range samples.");
+                message(completedRangeSnapshot == null ? "Waiting for range samples." : "Refreshing range; displaying previous completed scan.");
                 return 0;
             }
             int above = 0;
@@ -178,7 +179,7 @@ public final class SpectraSignalClient {
             var view = trace.pathView();
             message(String.format(Locale.ROOT, "Current path sample: direct %.5g | combined %.5g | %d reflected arrivals%s", view.directAmplitude(), view.combinedAmplitude(), view.reflections().size(), view.completeWithinSearch() ? "" : " | reflection geometry unavailable"));
             for (var reflected : view.reflections()) {
-                message(String.format(Locale.ROOT, "Reflection at (%.2f, %.2f, %.2f): amplitude %.5g | %.6f MHz | delay %.5g s | phase %.3f rad", reflected.bounce().x, reflected.bounce().y, reflected.bounce().z, reflected.amplitude(), reflected.frequencyHz() * 1.0e-6, reflected.delaySeconds(), reflected.phaseRadians()));
+                message(String.format(Locale.ROOT, "Reflection (%d bounces): amplitude %.5g | %.6f MHz | delay %.5g s | phase %.3f rad", reflected.bounces().size(), reflected.amplitude(), reflected.frequencyHz() * 1.0e-6, reflected.delaySeconds(), reflected.phaseRadians()));
             }
         }
         if (trace.spans().isEmpty()) {
@@ -290,13 +291,18 @@ public final class SpectraSignalClient {
         }
 
         responseAge = 0;
+        if (reply.error() == FrequencySignalVisualization.INVALIDATED) {
+            if (reply.minimumAmplitude() != minimumRangeAmplitude) return;
+            rangeSnapshot = null;
+            refreshTicks = 0;
+            return;
+        }
         if (reply.error() != FrequencySignalVisualization.OK) {
             stop();
             return;
         }
 
         if (reply.minimumAmplitude() != minimumRangeAmplitude) return;
-        if (completedRangeSnapshot != null && !completedRangeSnapshot.origin().equals(reply.origin())) completedRangeSnapshot = null;
         rangeSnapshot = reply;
         if (reply.finished()) completedRangeSnapshot = reply;
     }
@@ -307,6 +313,11 @@ public final class SpectraSignalClient {
         }
 
         responseAge = 0;
+        if (reply.error() == FrequencySignalVisualization.INVALIDATED) {
+            snapshot = null;
+            refreshTicks = 0;
+            return;
+        }
         if (reply.error() != FrequencySignalVisualization.OK) {
             snapshot = null;
             if (reply.error() == FrequencySignalVisualization.LIMIT_EXCEEDED) {
@@ -445,17 +456,34 @@ public final class SpectraSignalClient {
         if (view == null) return;
         float[] reflectedColor = {0.85f, 0.35f, 1.0f};
         for (var arrival : view.reflections()) {
-            Vec3 from = view.transmitter(), bounce = arrival.bounce(), to = view.receiver();
+            Vec3 from = view.transmitter(), to = view.receiver();
             float fade = Math.max(0.25f, brightness(arrival.amplitude(), Math.max(trace.sourceAmplitude(), arrival.amplitude())));
-            line(pose, consumer, from, bounce, reflectedColor, fade, fade);
-            line(pose, consumer, bounce, to, reflectedColor, fade, fade);
-            double side = 0.11;
-            LevelRenderer.renderLineBox(pose, consumer, new AABB(bounce.x - side, bounce.y - side, bounce.z - side, bounce.x + side, bounce.y + side, bounce.z + side), reflectedColor[0], reflectedColor[1], reflectedColor[2], 1.0f);
-            double first = from.distanceTo(bounce), second = bounce.distanceTo(to);
-            double total = first + second;
+            double total = 0.0;
+            Vec3 previous = from;
+            for (Vec3 bounce : arrival.bounces()) {
+                line(pose, consumer, previous, bounce, reflectedColor, fade, fade);
+                double side = 0.11;
+                LevelRenderer.renderLineBox(pose, consumer, new AABB(bounce.x - side, bounce.y - side, bounce.z - side, bounce.x + side, bounce.y + side, bounce.z + side), reflectedColor[0], reflectedColor[1], reflectedColor[2], 1.0f);
+                total += previous.distanceTo(bounce);
+                previous = bounce;
+            }
+            line(pose, consumer, previous, to, reflectedColor, fade, fade);
+            total += previous.distanceTo(to);
             if (total > 0.0) {
                 double distance = ((time * 0.55) % 1.0 + 1.0) % 1.0 * total;
-                Vec3 point = distance < first ? from.lerp(bounce, distance / first) : second > 0.0 ? bounce.lerp(to, (distance - first) / second) : bounce;
+                Vec3 point = to;
+                previous = from;
+                for (int i = 0; i <= arrival.bounces().size(); i++) {
+                    Vec3 next = i == arrival.bounces().size() ? to : arrival.bounces().get(i);
+                    double length = previous.distanceTo(next);
+                    if (length > 0.0 && distance <= length) {
+                        point = previous.lerp(next, distance / length);
+                        break;
+                    }
+
+                    distance -= length;
+                    previous = next;
+                }
                 double size = 0.065;
                 LevelRenderer.renderLineBox(pose, consumer, new AABB(point.x - size, point.y - size, point.z - size, point.x + size, point.y + size, point.z + size), reflectedColor[0] * fade, reflectedColor[1] * fade, reflectedColor[2] * fade, 1.0f);
             }
@@ -463,9 +491,12 @@ public final class SpectraSignalClient {
     }
 
     private static void renderRange(RenderLevelStageEvent event, Minecraft mc) {
-        if (rangeSnapshot == null || rangeTransmitter == null || rangeSnapshot.distances().length != FrequencySignalVisualization.RANGE_SEGMENTS) {
+        boolean refreshing = rangeSnapshot == null || !rangeSnapshot.finished();
+        RangeReply visible = completedRangeSnapshot != null && refreshing ? completedRangeSnapshot : rangeSnapshot;
+        if (visible == null || rangeTransmitter == null || visible.distances().length != FrequencySignalVisualization.RANGE_SEGMENTS) {
             return;
         }
+
         PoseStack pose = event.getPoseStack();
         if (pose == null) return;
         Endpoint source = endpoint(mc.level, rangeTransmitter, event.getPartialTick().getGameTimeDeltaPartialTick(false));
@@ -477,10 +508,11 @@ public final class SpectraSignalClient {
         pose.pushPose();
         pose.translate(-camera.x, -camera.y, -camera.z);
         renderMarker(pose, consumer, source, color);
-        float[] distances = rangeSnapshot.distances();
+        float brightness = refreshing && visible == completedRangeSnapshot ? 0.55f : 1.0f;
+        float[] distances = visible.distances();
         int count = distances.length;
-        Vec3 center = rangeSnapshot.samples().length == 0 ? source.world() : rangeSnapshot.origin();
-        byte[] samples = rangeSnapshot.samples();
+        Vec3 center = visible.origin();
+        byte[] samples = visible.samples();
         if (samples.length != 0) {
             float[] above = {0.2f, 0.9f, 0.5f};
             float[] below = {1.0f, 0.3f, 0.2f};
@@ -494,13 +526,11 @@ public final class SpectraSignalClient {
                 float[] sampleColor = sample == FrequencySignalVisualization.SAMPLE_ABOVE ? above
                         : sample == FrequencySignalVisualization.SAMPLE_BELOW ? below : unknown;
                 double size = sample == FrequencySignalVisualization.SAMPLE_ABOVE ? 0.45 : 0.2;
-                line(pose, consumer, point.add(0, -size, 0), point.add(0, size, 0), sampleColor, 0.8f, 0.8f);
+                line(pose, consumer, point.add(0, -size, 0), point.add(0, size, 0), sampleColor, 0.8f * brightness, 0.8f * brightness);
             }
         }
-        if (!rangeSnapshot.finished() && completedRangeSnapshot != null && completedRangeSnapshot.origin().equals(rangeSnapshot.origin())) {
-            renderEnvelope(pose, consumer, center, completedRangeSnapshot, color, 0.45f);
-        }
-        renderEnvelope(pose, consumer, center, rangeSnapshot, color, 1.0f);
+
+        renderEnvelope(pose, consumer, center, visible, color, brightness);
 
         pose.popPose();
         buffers.endBatch(RenderType.lines());

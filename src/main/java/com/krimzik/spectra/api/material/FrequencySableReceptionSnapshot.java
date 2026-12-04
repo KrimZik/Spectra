@@ -278,6 +278,7 @@ public final class FrequencySableReceptionSnapshot {
     private final List<Vec3> emitters;
     private final AtomicReferenceArray<List<Span>> deferredPaths;
     private final int samplingOffset;
+    private final boolean materialShipDependency;
 
     private FrequencySableReceptionSnapshot(FrequencyMaterialWorldSnapshot world, Vec3 receiver, List<Ship> ships, List<List<Span>> paths, List<Vec3> emitters) {
         this(world, receiver, ships, paths, emitters, false);
@@ -290,6 +291,11 @@ public final class FrequencySableReceptionSnapshot {
         this.paths = List.copyOf(paths);
         this.emitters = List.copyOf(emitters);
         this.deferredPaths = deferred ? new AtomicReferenceArray<>(emitters.size()) : null;
+        boolean dependency = deferred;
+        for (List<Span> path : paths) {
+            if (!path.isEmpty()) { dependency = true; break; }
+        }
+        this.materialShipDependency = dependency;
         long positionBits = Double.doubleToLongBits(receiver.x) ^ Long.rotateLeft(Double.doubleToLongBits(receiver.y), 17)
                 ^ Long.rotateLeft(Double.doubleToLongBits(receiver.z), 31);
         this.samplingOffset = (int) (positionBits ^ (positionBits >>> 32)) & 255;
@@ -643,7 +649,7 @@ public final class FrequencySableReceptionSnapshot {
         return sampleFactor(index, frequencyHz, reflection, wave, Double.NaN);
     }
 
-    private WorkerSample sampleFactor(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave, double distanceMeters) {
+    public WorkerSample sampleFactor(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave, double distanceMeters) {
         SampleTimings timings = new SampleTimings();
 
         long started = System.nanoTime();
@@ -688,7 +694,7 @@ public final class FrequencySableReceptionSnapshot {
 
         if (spans.isEmpty()) {
             if (reflection) {
-                return timings == null ? wave.factorSnapshot(world, start, receiver, frequencyHz, distanceMeters) : wave.factorSnapshotProfiled(world, start, receiver, frequencyHz, timings);
+                return timings == null ? wave.factorSnapshot(world, start, receiver, frequencyHz, distanceMeters) : wave.factorSnapshotProfiled(world, start, receiver, frequencyHz, distanceMeters, timings);
             }
 
             long started = timings == null ? 0L : System.nanoTime();
@@ -774,6 +780,36 @@ public final class FrequencySableReceptionSnapshot {
 
     public boolean hasCapturedShips() {
         return !ships.isEmpty();
+    }
+
+    public boolean hasMaterialShipDependencies() {
+        return materialShipDependency;
+    }
+
+    public boolean noCurrentShipIntersections(List<? extends SubLevelAccess> candidates) {
+        if (materialShipDependency) return false;
+        if (candidates == null || candidates.isEmpty()) return true;
+        double minX = receiver.x, minY = receiver.y, minZ = receiver.z;
+        double maxX = minX, maxY = minY, maxZ = minZ;
+        for (Vec3 emitter : emitters) {
+            minX = Math.min(minX, emitter.x); minY = Math.min(minY, emitter.y); minZ = Math.min(minZ, emitter.z);
+            maxX = Math.max(maxX, emitter.x); maxY = Math.max(maxY, emitter.y); maxZ = Math.max(maxZ, emitter.z);
+        }
+        for (SubLevelAccess candidate : candidates) {
+            BoundingBox3dc bounds = candidate.boundingBox();
+            if (bounds == null || !(bounds.maxX() < minX || bounds.minX() > maxX || bounds.maxY() < minY || bounds.minY() > maxY || bounds.maxZ() < minZ || bounds.minZ() > maxZ)) return false;
+        }
+        return true;
+    }
+
+    public boolean stationaryShipDependenciesCurrent(List<? extends SubLevelAccess> candidates) {
+        if (noCurrentShipIntersections(candidates)) return true;
+        if (candidates == null || candidates.size() != ships.size()) return false;
+        for (int i = 0; i < ships.size(); i++) {
+            Ship ship = ships.get(i);
+            if (ship.source() != candidates.get(i) || ship.source() instanceof SubLevel sublevel && sublevel.isRemoved() || !ship.current()) return false;
+        }
+        return true;
     }
 
     public boolean capturedStateStillCurrent() {

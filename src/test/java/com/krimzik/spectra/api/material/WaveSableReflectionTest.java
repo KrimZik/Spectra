@@ -84,4 +84,38 @@ class WaveSableReflectionTest {
         assertEquals(expected.amplitude(), actual.amplitude(), 1e-12);
         assertEquals(expected.power(), actual.power(), 1e-12);
     }
+
+    @Test
+    void stationaryMotionRequiresZeroTranslationAndVelocityGradient() {
+        var zero = new WavePathGeometry.Point(0, 0, 0);
+        assertTrue(WaveReceptionReflection.MotionField.fromSamples(zero, zero, zero, zero, zero).stationary());
+        assertFalse(WaveReceptionReflection.MotionField.fromSamples(zero, X, X, X, X).stationary());
+        assertFalse(WaveReceptionReflection.MotionField.fromSamples(zero, zero, Y, zero, zero).stationary());
+        var tiny = new WavePathGeometry.Point(0, 0, Math.nextUp(0.0));
+        assertFalse(WaveReceptionReflection.MotionField.fromSamples(zero, zero, zero, tiny, zero).stationary());
+    }
+
+    @Test
+    void localGroupsPreserveTransformsOrderAndExactPoseReuse() {
+        var a = new WavePathSolver.Surface(new WavePathGeometry.Point(0, 0, 0), X, Y, Z, .5, .5, .75, true);
+        var b = new WavePathSolver.Surface(new WavePathGeometry.Point(0, 1, 0), X, Y, Z, .5, .5, .5, true);
+        var c = new WavePathSolver.Surface(new WavePathGeometry.Point(2, 0, 0), X, Y, Z, .5, .5, .9, true);
+        var local = new WaveReceptionReflection.LocalGeometry(List.of(a, c, b));
+        var stats = new WaveMaterialGeometryCache.ShipPreparationStats();
+        var pose = new Pose3d();
+        pose.rotationPoint().set(3, 2, 1);
+        pose.scale().set(2, 3, 4);
+        for (int i = 0; i < 8; i++) {
+            pose.position().set(10 + i, 70, -50);
+            pose.orientation().rotationY(i * .17);
+            var transformed = local.transform(pose);
+            assertEquals(List.of(List.of(WaveReceptionReflection.transformSurface(a, pose), WaveReceptionReflection.transformSurface(b, pose)), List.of(WaveReceptionReflection.transformSurface(c, pose))), transformed);
+            var prepared = local.prepared(i, pose, 10, stats);
+            assertEquals(13, prepared.endIndex());
+            assertTrue(prepared == local.prepared(i, pose, 10, stats));
+            assertFalse(prepared == local.prepared(i, pose, 11, stats));
+        }
+        assertEquals(16L, stats.shipPlaneBuilds.sum());
+        assertEquals(8L, stats.shipPlaneHits.sum());
+    }
 }

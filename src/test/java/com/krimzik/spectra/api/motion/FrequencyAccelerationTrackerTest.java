@@ -142,38 +142,15 @@ class FrequencyAccelerationTrackerTest {
         var tracker = new FrequencyAccelerationTracker();
         UUID ship = UUID.randomUUID();
 
-        assertNull(tracker.observe(
-                motion(0, 0, 0), 100,
-                Level.OVERWORLD, ship, TRACKED, true
-        ));
+        assertNull(tracker.observe(motion(0, 0, 0), 100, Level.OVERWORLD, ship, TRACKED, true));
 
-        assertEquals(20.0, tracker.observe(
-                motion(1, 0, 0), 101,
-                Level.OVERWORLD, ship, TRACKED, true
-        ).ax(), 1.0e-12);
+        assertEquals(20.0, tracker.observe(motion(1, 0, 0), 101, Level.OVERWORLD, ship, TRACKED, true).ax(), 1.0e-12);
+        assertNull(tracker.observe(motion(20, 0, 0), 102, Level.OVERWORLD, null, WORLD, true));
 
-        // Entity leaves the Sable ship.
-        assertNull(tracker.observe(
-                motion(20, 0, 0), 102,
-                Level.OVERWORLD, null, WORLD, true
-        ));
+        assertEquals(20.0, tracker.observe(motion(21, 0, 0), 103, Level.OVERWORLD, null, WORLD, true).ax(), 1.0e-12);
+        assertNull(tracker.observe(motion(40, 0, 0), 104, Level.OVERWORLD, ship, TRACKED, true));
 
-        // World motion establishes its own history.
-        assertEquals(20.0, tracker.observe(
-                motion(21, 0, 0), 103,
-                Level.OVERWORLD, null, WORLD, true
-        ).ax(), 1.0e-12);
-
-        // Entity returns to the same ship.
-        assertNull(tracker.observe(
-                motion(40, 0, 0), 104,
-                Level.OVERWORLD, ship, TRACKED, true
-        ));
-
-        assertEquals(20.0, tracker.observe(
-                motion(41, 0, 0), 105,
-                Level.OVERWORLD, ship, TRACKED, true
-        ).ax(), 1.0e-12);
+        assertEquals(20.0, tracker.observe(motion(41, 0, 0), 105, Level.OVERWORLD, ship, TRACKED, true).ax(), 1.0e-12);
     }
 
     @Test

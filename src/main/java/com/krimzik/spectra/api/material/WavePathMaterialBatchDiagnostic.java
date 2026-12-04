@@ -61,6 +61,7 @@ public final class WavePathMaterialBatchDiagnostic {
             source.sendFailure(Component.literal("A wave material benchmark is already running."));
             return 0;
         }
+
         boolean started = false;
         try {
             if (!FrequencyMaterialAttenuation.enabled()) {
@@ -81,20 +82,14 @@ public final class WavePathMaterialBatchDiagnostic {
             var snapshot = entry.snapshot();
             long captureEnded = System.nanoTime();
             int maxPaths = FrequencyMaterialConfig.maxPropagationPaths();
-            LOGGER.info(String.format(Locale.ROOT,
-                    "[SPECTRA-WAVE-MATERIAL] CAPTURE tx=%d rx=%d spread=%.2f maxPaths=%d cache=%s captureMainMs=%.3f geometryMainMs=0.000 totalCaptureMainMs=%.3f reusedSections=%d refreshedSections=%d loadedOnly=true sable=false",
-                    size, size, spread, maxPaths, access.reason(), (captureEnded - captureStarted) * 1.0e-6,
-                    (System.nanoTime() - mainStarted) * 1.0e-6, access.reusedSections(), access.refreshedSections()));
+            LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] CAPTURE tx=%d rx=%d spread=%.2f maxPaths=%d cache=%s captureMainMs=%.3f geometryMainMs=0.000 totalCaptureMainMs=%.3f reusedSections=%d refreshedSections=%d loadedOnly=true sable=false", size, size, spread, maxPaths, access.reason(), (captureEnded - captureStarted) * 1.0e-6, (System.nanoTime() - mainStarted) * 1.0e-6, access.reusedSections(), access.refreshedSections()));
             LOGGER.info("[SPECTRA-WAVE-MATERIAL] CAPTURE_PROFILE cache={} {}", access.reason(), captureProfile.summary());
             Thread.ofPlatform().daemon().name("spectra-wave-material-benchmark").start(() -> {
                 try {
                     long geometryStarted = System.nanoTime();
                     var geometry = entry.prepare();
                     var prepared = geometry.surfaces();
-                    LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] GEOMETRY cache=%s geometryWorkerMs=%.3f planes=%d surfaces=%d interfaces=%d missingGeometryCells=%d cells=%d reusedGeometryCells=%d refreshedGeometryCells=%d",
-                            access.reason(), (System.nanoTime() - geometryStarted) * 1.0e-6, prepared.planeCount(), geometry.surfaceCount(), geometry.interfaces(), geometry.missingCells(), geometry.cells(),
-                            access.hit() ? geometry.cells() : geometry.grid().reusedCells(),
-                            access.hit() ? 0 : geometry.cells() - geometry.grid().reusedCells()));
+                    LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-WAVE-MATERIAL] GEOMETRY cache=%s geometryWorkerMs=%.3f planes=%d surfaces=%d interfaces=%d missingGeometryCells=%d cells=%d reusedGeometryCells=%d refreshedGeometryCells=%d", access.reason(), (System.nanoTime() - geometryStarted) * 1.0e-6, prepared.planeCount(), geometry.surfaceCount(), geometry.interfaces(), geometry.missingCells(), geometry.cells(), access.hit() ? geometry.cells() : geometry.grid().reusedCells(), access.hit() ? 0 : geometry.cells() - geometry.grid().reusedCells()));
                     var tx = points(size, x + 0.5, origin.y + 0.5, z + 0.5, spread, 193L);
                     var rx = points(size, x + 0.5, origin.y + 0.5, z + 0.5, spread, 397L);
                     long proofStarted = System.nanoTime();
@@ -185,24 +180,6 @@ public final class WavePathMaterialBatchDiagnostic {
     }
 
     private static WavePathSolver.PathTransmission transmission(FrequencyMaterialWorldSnapshot snapshot) {
-        var frequencyLoss = FrequencyMaterialRules.frequencyLossLookup(FREQUENCY);
-        return new WavePathSolver.PathTransmission() {
-            @Override
-            public double factor(WavePathGeometry.Point from, WavePathGeometry.Point to) {
-                return factor(from, to, Double.NaN);
-            }
-
-            @Override
-            public double factor(WavePathGeometry.Point from, WavePathGeometry.Point to, double distance) {
-                return FrequencyMaterialAttenuation.waveAmplitudeFactor(FrequencyMaterialAttenuation.snapshotWaveLossDb(snapshot,
-                        from.x(), from.y(), from.z(), to.x(), to.y(), to.z(), distance, frequencyLoss, false));
-            }
-
-            @Override
-            public double reflectedFactor(WavePathGeometry.Point from, double bounceX, double bounceY, double bounceZ, WavePathGeometry.Point to, double firstDistance, double secondDistance) {
-                return FrequencyMaterialAttenuation.factorSnapshotWavePath(snapshot, from.x(), from.y(), from.z(), bounceX, bounceY, bounceZ,
-                        to.x(), to.y(), to.z(), firstDistance, secondDistance, frequencyLoss, false);
-            }
-        };
+        return new SnapshotWaveTransmission(snapshot, FREQUENCY, null);
     }
 }

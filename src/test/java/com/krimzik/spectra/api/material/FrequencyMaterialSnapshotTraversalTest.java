@@ -929,6 +929,34 @@ class FrequencyMaterialSnapshotTraversalTest {
     }
 
     @Test
+    void unrelatedShipsAreNotMaterialDependenciesButNewIntersectionsPreventRevalidation() {
+        chunk(0, 0, states());
+        var start = new Vec3(0.5, 64.5, 0.5);
+        var end = new Vec3(8.5, 64.5, 0.5);
+        var bounds = new BoundingBox3d(4.0, 64.0, 5.0, 6.0, 65.0, 6.0);
+        SubLevelAccess ship = mock(SubLevelAccess.class);
+        when(ship.logicalPose()).thenReturn(new Pose3d());
+        when(ship.boundingBox()).thenReturn(bounds);
+        var input = new FrequencySableReceptionSnapshot.BatchInput(end, List.of(start), List.of(ship));
+        var sparse = FrequencySableReceptionSnapshot.captureBatch(level, List.of(input)).getFirst();
+        var dense = FrequencySableReceptionSnapshot.captureBatch(level, List.of(input), new FrequencySableReceptionSnapshot.CaptureTimings(), start, start).getFirst();
+        for (var snapshot : List.of(sparse, dense)) {
+            assertTrue(snapshot.hasCapturedShips());
+            assertFalse(snapshot.hasMaterialShipDependencies());
+            assertTrue(snapshot.noCurrentShipIntersections(List.of(ship)));
+        }
+        bounds.set(4.0, 64.0, 6.0, 6.0, 65.0, 7.0);
+        assertTrue(sparse.noCurrentShipIntersections(List.of(ship)));
+        assertTrue(dense.noCurrentShipIntersections(List.of(ship)));
+        bounds.set(4.0, 64.0, 0.0, 6.0, 65.0, 1.0);
+        assertFalse(sparse.noCurrentShipIntersections(List.of(ship)));
+        assertFalse(dense.noCurrentShipIntersections(List.of(ship)));
+        var dependent = FrequencySableReceptionSnapshot.captureBatch(level, List.of(input), new FrequencySableReceptionSnapshot.CaptureTimings(), start, start).getFirst();
+        assertTrue(dependent.hasMaterialShipDependencies());
+        assertFalse(dependent.noCurrentShipIntersections(List.of()));
+    }
+
+    @Test
     void deferredDenseShipPathsMatchExactSnapshotOffThread() throws Exception {
         PalettedContainer<BlockState> states = states();
         states.set(5, 0, 0, Blocks.IRON_BLOCK.defaultBlockState());
@@ -1144,5 +1172,37 @@ class FrequencyMaterialSnapshotTraversalTest {
         double reused = wave.factorSnapshot(snapshot, start, end, 915_000_000.0, Math.sqrt(start.distanceToSqr(end)));
 
         assertEquals(original, reused, 1.0e-12);
+    }
+
+    @Test
+    void coordinateMaterialTraversalMatchesVectorTraversal() {
+        var states = states();
+        states.set(1, 0, 0, Blocks.STONE.defaultBlockState());
+        states.set(2, 0, 0, Blocks.GLASS.defaultBlockState());
+        states.set(3, 0, 0, Blocks.IRON_BLOCK.defaultBlockState());
+        chunk(0, 0, states);
+        Vec3 start = new Vec3(0.5, 64.5, 0.5), end = new Vec3(5.5, 64.75, 0.75);
+        var snapshot = FrequencyMaterialWorldSnapshot.builder(level).includePath(start, end).build();
+        record Span(ResourceLocation material, double from, double to, int axes, double loss) {}
+        class Collector implements FrequencyMaterialAttenuation.MaterialSegmentConsumer {
+            final List<Span> spans = new ArrayList<>();
+            @Override public void accept(ResourceLocation material, double from, double to, int axes) {
+                throw new AssertionError("Missing material loss");
+            }
+            @Override public void acceptWithLoss(ResourceLocation material, double from, double to, int axes, double loss) {
+                spans.add(new Span(material, from, to, axes, loss));
+            }
+        }
+        for (boolean relative : new boolean[]{false, true}) for (boolean reverse : new boolean[]{false, true}) {
+            Vec3 a = reverse ? end : start, b = reverse ? start : end;
+            var expected = new Collector();
+            var actual = new Collector();
+            double old = relative ? FrequencyMaterialAttenuation.factorSnapshotRelativeToAirWithMaterials(snapshot, a, b, expected)
+                    : FrequencyMaterialAttenuation.factorSnapshotWithMaterials(snapshot, a, b, expected);
+            double now = FrequencyMaterialAttenuation.factorSnapshotWithMaterials(snapshot, a.x, a.y, a.z, b.x, b.y, b.z, relative, actual);
+            assertEquals(Double.doubleToLongBits(old), Double.doubleToLongBits(now));
+            assertFalse(expected.spans.isEmpty());
+            assertEquals(expected.spans, actual.spans);
+        }
     }
 }

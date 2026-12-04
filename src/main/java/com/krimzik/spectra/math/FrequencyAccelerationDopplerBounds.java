@@ -20,7 +20,6 @@ public final class FrequencyAccelerationDopplerBounds {
         return FrequencyDopplerBounds.candidateRange(tunedFrequencyHz, toleranceHz, minPropagationSpeed, maxEmissionSpeed, maxReceiverSpeed);
     }
 
-
     static double maxTravelTimeSeconds(double minPropagationSpeed, double rangeMeters, double maxCurrentEmitterSpeed, double maxEmitterAcceleration) {
         validateMotionBounds(minPropagationSpeed, rangeMeters, maxCurrentEmitterSpeed, maxEmitterAcceleration, 0.0);
 
@@ -42,17 +41,12 @@ public final class FrequencyAccelerationDopplerBounds {
         if (!Double.isFinite(t)) {
             throw new IllegalArgumentException("Unbounded travel time");
         }
+
         return t;
     }
 
     private static void validateMotionBounds(double minPropagationSpeed, double rangeMeters, double maxCurrentEmitterSpeed, double maxEmitterAcceleration, double maxReceiverSpeed) {
-        if (!Double.isFinite(minPropagationSpeed) || minPropagationSpeed <= 0.0
-                || !Double.isFinite(rangeMeters) || rangeMeters < 0.0
-                || !Double.isFinite(maxCurrentEmitterSpeed) || maxCurrentEmitterSpeed < 0.0
-                || !Double.isFinite(maxEmitterAcceleration) || maxEmitterAcceleration < 0.0
-                || !Double.isFinite(maxReceiverSpeed) || maxReceiverSpeed < 0.0
-                || maxCurrentEmitterSpeed >= minPropagationSpeed
-                || maxReceiverSpeed >= minPropagationSpeed) {
+        if (!Double.isFinite(minPropagationSpeed) || minPropagationSpeed <= 0.0 || !Double.isFinite(rangeMeters) || rangeMeters < 0.0 || !Double.isFinite(maxCurrentEmitterSpeed) || maxCurrentEmitterSpeed < 0.0 || !Double.isFinite(maxEmitterAcceleration) || maxEmitterAcceleration < 0.0 || !Double.isFinite(maxReceiverSpeed) || maxReceiverSpeed < 0.0 || maxCurrentEmitterSpeed >= minPropagationSpeed || maxReceiverSpeed >= minPropagationSpeed) {
             throw new IllegalArgumentException("Invalid retarded Doppler motion envelope");
         }
     }

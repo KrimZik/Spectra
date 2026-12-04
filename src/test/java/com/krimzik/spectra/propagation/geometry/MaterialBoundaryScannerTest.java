@@ -13,16 +13,11 @@ class MaterialBoundaryScannerTest {
         List<String> transitions = new ArrayList<>();
         List<Double> fractions = new ArrayList<>();
 
-        int count = MaterialBoundaryScanner.scan(
-                0.5, 0.5, 0.5,
-                4.5, 0.5, 0.5,
-                (x, y, z) -> x == 1 || x == 2 ? "stone" : "air",
-                (from, to, fraction, axes) -> {
-                    transitions.add(from + ":" + to);
-                    fractions.add(fraction);
-                    assertEquals(MaterialBoundaryScanner.X_AXIS, axes);
-                }
-        );
+        int count = MaterialBoundaryScanner.scan(0.5, 0.5, 0.5, 4.5, 0.5, 0.5, (x, y, z) -> x == 1 || x == 2 ? "stone" : "air", (from, to, fraction, axes) -> {
+            transitions.add(from + ":" + to);
+            fractions.add(fraction);
+            assertEquals(MaterialBoundaryScanner.X_AXIS, axes);
+        });
 
         assertEquals(2, count);
         assertEquals(List.of("air:stone", "stone:air"), transitions);

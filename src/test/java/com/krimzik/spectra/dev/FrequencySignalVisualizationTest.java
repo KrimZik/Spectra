@@ -1,10 +1,17 @@
 package com.krimzik.spectra.dev;
 
 import com.krimzik.spectra.api.FrequencySpace;
+import com.krimzik.spectra.api.FrequencySignal;
+import com.krimzik.spectra.api.material.FrequencyMaterialClassifier;
+import com.krimzik.spectra.api.material.FrequencyMaterialRules;
+import dev.ryanhcode.sable.companion.SubLevelAccess;
+import dev.ryanhcode.sable.companion.math.BoundingBox3d;
+import dev.ryanhcode.sable.companion.math.Pose3d;
 import com.krimzik.spectra.api.material.FrequencySignalPathDetail;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import org.mockito.MockedStatic;
 import org.junit.jupiter.api.Test;
@@ -22,6 +29,94 @@ class FrequencySignalVisualizationTest {
     private static FrequencySignalVisualization.Trace trace(BlockPos pos) {
         var span = new FrequencySignalPathDetail.Span(0.0, 1.0, ResourceLocation.fromNamespaceAndPath("spectra", "air"), 0.0, 0.0, 1.0);
         return new FrequencySignalVisualization.Trace(pos, 1.0, 915_000_000.0, 20_000.0, 0.5, 0.2, 5.0, 15.0, FrequencySignalVisualization.Status.RECEIVABLE, 0.0, 1.0, 0.2, 0, true, false, List.of(span), null);
+    }
+
+    @Test
+    void blockChangesIncludeReflectionPaddingAndShipBounds() {
+        Vec3 center = new Vec3(0.5, 64.5, 0.5);
+        assertTrue(FrequencySignalVisualization.affectsView(center, 270.5, 64.5, 0.5, 270.5, 64.5, 0.5));
+        assertTrue(FrequencySignalVisualization.affectsView(center, 280.0, 64.0, 0.0, 400.0, 70.0, 20.0));
+        assertFalse(FrequencySignalVisualization.affectsView(center, 300.0, 64.0, 0.0, 400.0, 70.0, 20.0));
+        assertFalse(FrequencySignalVisualization.affectsView(center, 0.0, 400.0, 0.0, 20.0, 410.0, 20.0));
+    }
+
+    @Test
+    void invalidationRejectsOldCallbacksAndCoalescesEdits() {
+        var view = new FrequencySignalVisualization.ViewWatch(null, null, BlockPos.ZERO, false, 0.0);
+        long revision = view.revision;
+        assertTrue(view.accepts(revision));
+        view.invalidate("block-change");
+        assertFalse(view.accepts(revision));
+        long invalidated = view.revision;
+        view.invalidate("chunk-load");
+        assertEquals(invalidated, view.revision);
+        assertEquals("block-change", view.rebuildReason);
+        view.dirty = false;
+        assertFalse(view.accepts(revision));
+        assertTrue(view.accepts(invalidated));
+        view.invalidate("block-change");
+        assertFalse(view.accepts(invalidated));
+    }
+
+    @Test
+    void completedRangeIsReusedUntilSceneChanges() {
+        var view = new FrequencySignalVisualization.ViewWatch(null, null, BlockPos.ZERO, true, 0.01);
+        var scene = new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, 1, 4, List.of());
+        var reply = new FrequencySignalVisualization.RangeReply(BlockPos.ZERO, FrequencySignalVisualization.OK, new float[FrequencySignalVisualization.RANGE_SEGMENTS], Vec3.ZERO, 0.01, new byte[0], true);
+        assertNull(view.reusableRange(scene));
+        view.completedRange = reply;
+        view.completedScene = scene;
+        assertSame(reply, view.reusableRange(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, 1, 4, List.of())));
+        assertNull(view.reusableRange(new FrequencySignalVisualization.RangeScene(new Vec3(1, 0, 0), true, true, 1, 4, List.of())));
+        assertNull(view.reusableRange(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, 2, 4, List.of())));
+        assertNull(view.reusableRange(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, false, true, 1, 4, List.of())));
+        view.invalidate("block-change");
+        assertNull(view.reusableRange(scene));
+        view.dirty = false;
+        assertNull(view.reusableRange(scene));
+    }
+
+    @Test
+    void cachedRangeIgnoresNumericalPoseJitterButDetectsRealMovement() {
+        var ship = mock(SubLevelAccess.class);
+        var pose = new Pose3d();
+        var bounds = new BoundingBox3d(0, 0, 0, 4, 4, 4);
+        var first = new FrequencySignalVisualization.ShipPose(ship, bounds, FrequencySignalVisualization.plotCorners(pose, 0, 0, 0, 3, 3, 3));
+        pose.position().set(0.00001, 0, 0);
+        var jitter = new FrequencySignalVisualization.ShipPose(ship, bounds, FrequencySignalVisualization.plotCorners(pose, 0, 0, 0, 3, 3, 3));
+        double tolerance = FrequencySignalVisualization.rangePoseTolerance(new FrequencySignal(915_000_127.0, 1.0, 0.0, 299_792_458.0));
+        assertTrue(first.matches(jitter, tolerance));
+        pose.position().set(0.02, 0, 0);
+        var moved = new FrequencySignalVisualization.ShipPose(ship, bounds, FrequencySignalVisualization.plotCorners(pose, 0, 0, 0, 3, 3, 3));
+        assertFalse(first.matches(moved, tolerance));
+        pose.position().set(0, 0, 0);
+        pose.orientation().rotationY(0.01);
+        var rotated = new FrequencySignalVisualization.ShipPose(ship, bounds, FrequencySignalVisualization.plotCorners(pose, 0, 0, 0, 3, 3, 3));
+        assertFalse(first.matches(rotated, tolerance));
+        var scene = new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, 1, 4, List.of(first));
+        assertNull(scene.changeReason(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, 1, 4, List.of(jitter)), tolerance));
+        assertEquals("ship-motion", scene.changeReason(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, 1, 4, List.of(moved)), tolerance));
+        assertEquals("ship-set-change", scene.changeReason(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, 1, 4, List.of()), tolerance));
+    }
+
+    @Test
+    void plotChangesOnlyIntersectOwnedPlotAndBoundaryHalo() {
+        assertTrue(FrequencySignalVisualization.plotIntersects(32_000_000, 32_000_000, 32_000_015, 32_000_015, 32_000_016, 32_000_000, 32_000_031, 32_000_015));
+        assertFalse(FrequencySignalVisualization.plotIntersects(32_000_000, 32_000_000, 32_000_015, 32_000_015, 32_000_032, 32_000_000, 32_000_047, 32_000_015));
+    }
+
+    @Test
+    void identicalMaterialStateChangesDoNotRequireRangeRebuild() {
+        BlockState previous = mock(BlockState.class);
+        BlockState state = mock(BlockState.class);
+        try (var classifier = mockStatic(FrequencyMaterialClassifier.class); var rules = mockStatic(FrequencyMaterialRules.class)) {
+            classifier.when(() -> FrequencyMaterialClassifier.classify(previous)).thenReturn(FrequencyMaterialClassifier.STONE);
+            classifier.when(() -> FrequencyMaterialClassifier.classify(state)).thenReturn(FrequencyMaterialClassifier.STONE);
+            rules.when(() -> FrequencyMaterialRules.decibelsPerMeter(previous)).thenReturn(3.0);
+            rules.when(() -> FrequencyMaterialRules.decibelsPerMeter(state)).thenReturn(3.0, 4.0);
+            assertTrue(FrequencySignalVisualization.samePropagationMaterial(previous, state));
+            assertFalse(FrequencySignalVisualization.samePropagationMaterial(previous, state));
+        }
     }
 
     @Test

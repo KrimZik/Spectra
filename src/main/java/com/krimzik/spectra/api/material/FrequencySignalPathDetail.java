@@ -43,6 +43,7 @@ public final class FrequencySignalPathDetail {
         if (!(distance >= 0.0) || !Double.isFinite(distance) || !Double.isFinite(sourceAmplitude) || sourceAmplitude < 0.0 || !Double.isFinite(frequencyHz) || frequencyHz <= 0.0) {
             throw new IllegalArgumentException("Invalid signal path");
         }
+
         Collector collector = new Collector(resolver, frequencyHz, distance, FrequencyMaterialAttenuation.enabled(), FrequencyMaterialConfig.reflectionEnabled());
         boolean complete = propagation.forEachCombinedMaterialLossSegment(transmitter, receiver, ships, collector);
         return collector.finish(complete, sourceAmplitude);
@@ -95,6 +96,7 @@ public final class FrequencySignalPathDetail {
                 invalid = true;
                 return;
             }
+
             started = true;
             lastEnd = end;
 
@@ -144,6 +146,7 @@ public final class FrequencySignalPathDetail {
             if (!valid) {
                 return new Result(List.of(), Double.NaN, Double.NaN, Double.NaN, changes, false, limited);
             }
+
             double predicted = FrequencySignalStrengthCurve.amplitudeAt(sourceAmplitude, distance, 1.0, 0.0, lossDb, 0.0, transmission);
             return new Result(spans, lossDb, transmission, predicted, changes, true, limited);
         }

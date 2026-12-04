@@ -32,11 +32,7 @@ class FrequencyAccelerationDopplerEngineTest {
     private static final FrequencyMotionSnapshot RECEIVER =
             new FrequencyMotionSnapshot(100, 0, 0, 0, 0, 0);
 
-    private record Setup(
-            MinecraftServer server,
-            ServerLevel level,
-            FrequencyEngine engine
-    ) {}
+    private record Setup(MinecraftServer server, ServerLevel level, FrequencyEngine engine) {}
 
     private static Setup setup() {
         MinecraftServer server = mock(MinecraftServer.class);
@@ -50,25 +46,17 @@ class FrequencyAccelerationDopplerEngineTest {
         return new Setup(server, level, new FrequencyEngine(level));
     }
 
-    private static FrequencyEmitter emitter(
-            ServerLevel level,
-            FrequencyMotionSnapshot motion
-    ) {
+    private static FrequencyEmitter emitter(ServerLevel level, FrequencyMotionSnapshot motion) {
         FrequencyEmitter emitter = mock(FrequencyEmitter.class);
 
         when(emitter.isEmitting()).thenReturn(true);
-        when(emitter.signal()).thenReturn(
-                new FrequencySignal(F, 1.0, 0.0, C)
-        );
+        when(emitter.signal()).thenReturn(new FrequencySignal(F, 1.0, 0.0, C));
         when(emitter.motionSnapshot(level)).thenReturn(motion);
 
         return emitter;
     }
 
-    private static FrequencyReceiver receiver(
-            ServerLevel level,
-            double tunedFrequency
-    ) {
+    private static FrequencyReceiver receiver(ServerLevel level, double tunedFrequency) {
         FrequencyReceiver receiver = mock(FrequencyReceiver.class);
 
         when(receiver.tunedFrequencyHz()).thenReturn(tunedFrequency);
@@ -95,15 +83,12 @@ class FrequencyAccelerationDopplerEngineTest {
         assertEquals(0, originalMatches[0]);
         int[] acceleratedMatches = {0};
 
-        setup.engine().forEachAccelerationDopplerMatchingInRange(
-                receiver, 100.0, C, 0.5, 10.0, 0.0,
-                (source, signal, distance, hz) -> {
-                    acceleratedMatches[0]++;
-                    assertSame(emitter, source);
-                    assertEquals(shifted, hz, 1.0e-9);
-                    assertEquals(10000.0, distance, 1.0e-9);
-                }
-        );
+        setup.engine().forEachAccelerationDopplerMatchingInRange(receiver, 100.0, C, 0.5, 10.0, 0.0, (source, signal, distance, hz) -> {
+            acceleratedMatches[0]++;
+            assertSame(emitter, source);
+            assertEquals(shifted, hz, 1.0e-9);
+            assertEquals(10000.0, distance, 1.0e-9);
+        });
 
         assertEquals(1, acceleratedMatches[0]);
     }
@@ -117,13 +102,10 @@ class FrequencyAccelerationDopplerEngineTest {
         FrequencyReceiver receiver = receiver(setup.level(), shifted);
         int[] matches = {0};
 
-        setup.engine().forEachAccelerationDopplerMatchingInRange(
-                receiver, 100.0, C, 0.5, 10.0, 0.0,
-                (source, signal, distance, hz) -> {
-                    matches[0]++;
-                    assertEquals(shifted, hz, 1.0e-9);
-                }
-        );
+        setup.engine().forEachAccelerationDopplerMatchingInRange(receiver, 100.0, C, 0.5, 10.0, 0.0, (source, signal, distance, hz) -> {
+            matches[0]++;
+            assertEquals(shifted, hz, 1.0e-9);
+        });
 
         assertEquals(1, matches[0]);
     }
@@ -136,13 +118,10 @@ class FrequencyAccelerationDopplerEngineTest {
         FrequencyReceiver receiver = receiver(setup.level(), shifted);
         int[] matches = {0};
 
-        setup.engine().forEachAccelerationDopplerMatchingInRange(
-                receiver, 100.0, C, 0.5, 0.0, 0.0,
-                (source, signal, distance, hz) -> {
-                    matches[0]++;
-                    assertEquals(shifted, hz, 1.0e-9);
-                }
-        );
+        setup.engine().forEachAccelerationDopplerMatchingInRange(receiver, 100.0, C, 0.5, 0.0, 0.0, (source, signal, distance, hz) -> {
+            matches[0]++;
+            assertEquals(shifted, hz, 1.0e-9);
+        });
 
         assertEquals(1, matches[0]);
     }
@@ -151,9 +130,7 @@ class FrequencyAccelerationDopplerEngineTest {
     void engineFrameTransitionDropsPreviousAcceleration() {
         Setup setup = setup();
 
-        FrequencyEmitter emitter = emitter(
-                setup.level(), SOURCE_NOW
-        );
+        FrequencyEmitter emitter = emitter(setup.level(), SOURCE_NOW);
 
         var registration = setup.engine().register(emitter);
         UUID ship = UUID.randomUUID();
@@ -168,14 +145,11 @@ class FrequencyAccelerationDopplerEngineTest {
 
         int[] matches = {0};
 
-        setup.engine().forEachAccelerationDopplerMatchingInRange(
-                receiver, 100.0, C, 1.0, 10.0, 0.0,
-                (source, signal, distance, hz) -> {
-                    matches[0]++;
-                    assertSame(emitter, source);
-                    assertEquals(originalHz, hz, 1.0e-9);
-                }
-        );
+        setup.engine().forEachAccelerationDopplerMatchingInRange(receiver, 100.0, C, 1.0, 10.0, 0.0, (source, signal, distance, hz) -> {
+            matches[0]++;
+            assertSame(emitter, source);
+            assertEquals(originalHz, hz, 1.0e-9);
+        });
 
         assertEquals(1, matches[0]);
         registration.close();
@@ -200,14 +174,11 @@ class FrequencyAccelerationDopplerEngineTest {
 
         int[] matches = {0};
 
-        setup.engine().forEachAccelerationDopplerMatchingInRange(
-                receiver, 100.0, C, 1.0, 10.0, 0.0,
-                (source, signal, distance, hz) -> {
-                    matches[0]++;
-                    assertSame(emitter, source);
-                    assertEquals(originalHz, hz, 1.0e-9);
-                }
-        );
+        setup.engine().forEachAccelerationDopplerMatchingInRange(receiver, 100.0, C, 1.0, 10.0, 0.0, (source, signal, distance, hz) -> {
+            matches[0]++;
+            assertSame(emitter, source);
+            assertEquals(originalHz, hz, 1.0e-9);
+        });
 
         assertEquals(1, matches[0]);
         secondRegistration.close();

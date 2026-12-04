@@ -9,7 +9,6 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.IntToDoubleFunction;
 
 final class FrequencyWorkerPool {
     private final MinecraftServer server;
@@ -19,6 +18,12 @@ final class FrequencyWorkerPool {
 
     FrequencyWorkerPool(MinecraftServer server) {
         this.server = Objects.requireNonNull(server);
+    }
+
+    void start() {
+        if (!server.isSameThread()) throw new IllegalStateException("Spectra workers must be started from the server thread");
+        int threads = FrequencyMaterialConfig.workerThreads();
+        if (threads > 0) configure(threads);
     }
 
     boolean execute(Runnable task) {
@@ -44,14 +49,6 @@ final class FrequencyWorkerPool {
         }
     }
 
-    FrequencyParallelBatch.Job submitBatch(int count, IntToDoubleFunction calculation) {
-        if (!server.isSameThread()) {
-            throw new IllegalStateException("Spectra batches must be submitted from the server thread");
-        }
-
-        return FrequencyParallelBatch.submit(count, FrequencyMaterialConfig.workerThreads(), calculation, this::execute);
-    }
-
     void shutdown() {
         if (executor != null) {
             executor.shutdown();
@@ -64,21 +61,13 @@ final class FrequencyWorkerPool {
         if (executor == null) {
             int capacity = Math.max(16, Math.min(512, threads * 4));
 
-            executor = new ThreadPoolExecutor(
-                    threads,
-                    threads,
-                    30L,
-                    TimeUnit.SECONDS,
-                    new ArrayBlockingQueue<>(capacity),
-                    task -> {
-                        Thread worker = new Thread(task, "Spectra-Worker-" + nextThreadId.getAndIncrement());
-                        worker.setDaemon(true);
-                        return worker;
-                    },
-                    new ThreadPoolExecutor.AbortPolicy()
-            );
+            executor = new ThreadPoolExecutor(threads, threads, 30L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(capacity), task -> {
+                Thread worker = new Thread(task, "Spectra-Worker-" + nextThreadId.getAndIncrement());
+                worker.setDaemon(true);
+                return worker;
+            }, new ThreadPoolExecutor.AbortPolicy());
 
-            executor.allowCoreThreadTimeOut(true);
+            executor.prestartAllCoreThreads();
             configuredThreads = threads;
             return;
         }
@@ -86,6 +75,7 @@ final class FrequencyWorkerPool {
         if (threads > configuredThreads) {
             executor.setMaximumPoolSize(threads);
             executor.setCorePoolSize(threads);
+            executor.prestartAllCoreThreads();
         } else if (threads < configuredThreads) {
             executor.setCorePoolSize(threads);
             executor.setMaximumPoolSize(threads);

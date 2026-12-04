@@ -5,6 +5,8 @@ import com.krimzik.spectra.api.TRx.FrequencyReceiver;
 import com.krimzik.spectra.api.consumers.FrequencyMatchConsumer;
 import com.krimzik.spectra.api.consumers.FrequencyReceptionConsumer;
 import com.krimzik.spectra.api.material.*;
+import com.krimzik.spectra.api.registration.FrequencyRegistration;
+import com.krimzik.spectra.math.StationaryReflectionCache;
 import com.krimzik.spectra.propagation.WaveMedium;
 import com.krimzik.spectra.propagation.geometry.SegmentAabbClip;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
@@ -52,10 +54,26 @@ public final class SpectraProfileCommand {
         final int receivers;
         final boolean stageProfiling;
         Receiver[] receiverSamples;
+        java.util.List<FrequencyReceptionBatch> validationBatches;
+        String productionOrder = "auto";
+        int repeatRound = 1;
+        boolean awaitingRound;
+        Emitter[] emitterSamples;
+        FrequencyRegistration[] emitterRegistrations, receiverRegistrations;
+        double previousMainMs, previousWorkerMs, previousCpuMs;
+        StationaryReflectionCache.Stats previousCache;
+        FrequencyEngine.ReceptionRoundTiming previousRoundTiming;
+        FrequencyEngine.ReceptionWakeupDiagnostics previousWakeups;
+        FrequencyEngine.ReceptionMainBreakdown previousMainBreakdown;
+
+        boolean repeated() { return productionOrder.startsWith("auto_repeat"); }
+        boolean shipMotionStress() { return productionOrder.startsWith("auto_repeat_ship_motion"); }
+        int repeatLimit() { return shipMotionStress() ? 40 : 3; }
 
         long callbacks;
         long immediateCallbacks;
         long lastCallbackNanos;
+        long lastCallbackTick;
         long submitNanos;
         long completionNanos;
         long startedNanos;
@@ -113,44 +131,47 @@ public final class SpectraProfileCommand {
                         .then(Commands.literal("threaded_batch")
                                 .executes(context -> profileThreaded(context.getSource(), 1200, 2, true))
                                 .then(Commands.argument("emitters", IntegerArgumentType.integer(1024, 20000))
-                                        .executes(context -> profileThreaded(
-                                                context.getSource(),
-                                                IntegerArgumentType.getInteger(context, "emitters"),
-                                                2,
-                                                true
-                                        ))
+                                        .executes(context -> profileThreaded(context.getSource(), IntegerArgumentType.getInteger(context, "emitters"), 2, true))
                                         .then(Commands.argument("receivers", IntegerArgumentType.integer(1, 3000))
-                                                .executes(context -> profileThreaded(
-                                                        context.getSource(),
-                                                        IntegerArgumentType.getInteger(context, "emitters"),
-                                                        IntegerArgumentType.getInteger(context, "receivers"),
-                                                        true
-                                                )))))
+                                                .executes(context -> profileThreaded(context.getSource(), IntegerArgumentType.getInteger(context, "emitters"), IntegerArgumentType.getInteger(context, "receivers"), true)))))
                         .then(Commands.literal("threaded_batch_raw")
                                 .then(Commands.argument("emitters", IntegerArgumentType.integer(1024, 20000))
                                         .then(Commands.argument("receivers", IntegerArgumentType.integer(1, 3000))
-                                                .executes(context -> profileThreaded(
-                                                        context.getSource(),
-                                                        IntegerArgumentType.getInteger(context, "emitters"),
-                                                        IntegerArgumentType.getInteger(context, "receivers"),
-                                                        true,
-                                                        false
-                                                )))))
+                                                .executes(context -> profileThreaded(context.getSource(), IntegerArgumentType.getInteger(context, "emitters"), IntegerArgumentType.getInteger(context, "receivers"), true, false)))))
                         .then(Commands.literal("threaded_batch_stages")
                                 .then(Commands.argument("emitters", IntegerArgumentType.integer(1024, 20000))
                                         .then(Commands.argument("receivers", IntegerArgumentType.integer(1, 3000))
-                                                .executes(context -> profileThreaded(
-                                                        context.getSource(),
-                                                        IntegerArgumentType.getInteger(context, "emitters"),
-                                                        IntegerArgumentType.getInteger(context, "receivers"),
-                                                        true,
-                                                        false,
-                                                        true
-                                                ))))));
+                                                .executes(context -> profileThreaded(context.getSource(), IntegerArgumentType.getInteger(context, "emitters"), IntegerArgumentType.getInteger(context, "receivers"), true, false, true))))));
+        event.getDispatcher().register(Commands.literal("spectra_profile_production_reflections")
+                .requires(source -> source.hasPermission(2))
+                .then(productionReflectionOrder("auto", false))
+                .then(productionReflectionOrder("auto_flat_groups", false))
+                .then(productionReflectionOrder("auto_no_groups", false))
+                .then(productionReflectionOrder("receiver_major", true))
+                .then(productionReflectionOrder("auto_repeat", false))
+                .then(productionReflectionOrder("auto_repeat_uncached", false))
+                .then(productionReflectionOrder("auto_repeat_mixed", false))
+                .then(productionReflectionOrder("auto_repeat_moving", false))
+                .then(productionReflectionOrder("auto_repeat_ship_motion", false))
+                .then(productionReflectionOrder("auto_repeat_ship_motion_no_cancel", false))
+                .then(productionReflectionOrder("auto_repeat_frequency", false))
+                .then(productionReflectionOrder("auto_repeat_frequency_selected_only", false))
+                .then(productionReflectionOrder("auto_repeat_mixed_uncached", false))
+                .then(productionReflectionOrder("auto_repeat_moving_uncached", false))
+                .then(productionReflectionOrder("auto_repeat_frequency_uncached", false)));
         event.getDispatcher().register(
                 Commands.literal("spectra_profile_material_lookup")
                         .requires(source -> source.hasPermission(2))
                         .executes(context -> profileMaterialLookups(context.getSource())));
+    }
+
+    private static com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> productionReflectionOrder(String name, boolean receiverMajor) {
+        return Commands.literal(name)
+                .executes(context -> profileThreaded(context.getSource(), 128, 128, true, false, false, true, receiverMajor, name))
+                .then(Commands.argument("size", IntegerArgumentType.integer(2, 512))
+                        .executes(context -> profileThreaded(context.getSource(), IntegerArgumentType.getInteger(context, "size"), IntegerArgumentType.getInteger(context, "size"), true, false, false, true, receiverMajor, name))
+                        .then(Commands.literal("stages")
+                                .executes(context -> profileThreaded(context.getSource(), IntegerArgumentType.getInteger(context, "size"), IntegerArgumentType.getInteger(context, "size"), true, false, true, true, receiverMajor, name))));
     }
 
     private static int profile(CommandSourceStack source, int count, int nearPercent) {
@@ -352,14 +373,7 @@ public final class SpectraProfileCommand {
 
             Runnable sableQueryOnly = () -> {
                 for (Vec3 emitterWorld : paths) {
-                    BoundingBox3d bounds = new BoundingBox3d(
-                            Math.min(emitterWorld.x, receiverWorld.x),
-                            Math.min(emitterWorld.y, receiverWorld.y),
-                            Math.min(emitterWorld.z, receiverWorld.z),
-                            Math.max(emitterWorld.x, receiverWorld.x),
-                            Math.max(emitterWorld.y, receiverWorld.y),
-                            Math.max(emitterWorld.z, receiverWorld.z)
-                    );
+                    BoundingBox3d bounds = new BoundingBox3d(Math.min(emitterWorld.x, receiverWorld.x), Math.min(emitterWorld.y, receiverWorld.y), Math.min(emitterWorld.z, receiverWorld.z), Math.max(emitterWorld.x, receiverWorld.x), Math.max(emitterWorld.y, receiverWorld.y), Math.max(emitterWorld.z, receiverWorld.z));
 
                     int matches = 0;
                     for (var sublevel : SableCompanion.INSTANCE.getAllIntersecting(level, bounds)) {
@@ -491,6 +505,14 @@ public final class SpectraProfileCommand {
     }
 
     private static int profileThreaded(CommandSourceStack source, int emitterCount, int receiverCount, boolean batched, boolean sampled, boolean stageProfiling) {
+        return profileThreaded(source, emitterCount, receiverCount, batched, sampled, stageProfiling, false, false);
+    }
+
+    private static int profileThreaded(CommandSourceStack source, int emitterCount, int receiverCount, boolean batched, boolean sampled, boolean stageProfiling, boolean compact, boolean receiverMajor) {
+        return profileThreaded(source, emitterCount, receiverCount, batched, sampled, stageProfiling, compact, receiverMajor, receiverMajor ? "receiver_major" : "auto");
+    }
+
+    private static int profileThreaded(CommandSourceStack source, int emitterCount, int receiverCount, boolean batched, boolean sampled, boolean stageProfiling, boolean compact, boolean receiverMajor, String productionOrder) {
         if (activeThreadedProfile != null) {
             source.sendFailure(Component.literal("A threaded reception profile is already running"));
             return 0;
@@ -506,6 +528,21 @@ public final class SpectraProfileCommand {
         }
 
         ThreadedProfile profile = new ThreadedProfile(level, engine, emitterCount, receiverCount, stageProfiling);
+        if (compact) {
+            if (stageProfiling) engine.enableReceptionReflectionStageProfiling();
+            profile.validationBatches = new java.util.ArrayList<>(receiverCount);
+            profile.productionOrder = productionOrder;
+            if (profile.repeated()) {
+                profile.emitterSamples = new Emitter[emitterCount];
+                profile.emitterRegistrations = new FrequencyRegistration[emitterCount];
+                profile.receiverRegistrations = new FrequencyRegistration[receiverCount];
+                engine.useStationaryReflectionCacheForDiagnostic(!productionOrder.endsWith("_uncached"));
+                engine.useReflectionGeometryTraceForDiagnostic(!productionOrder.endsWith("_selected_only"));
+                engine.useMotionExpiryForDiagnostic(!productionOrder.endsWith("_no_cancel"));
+            }
+            engine.useReceiverGroupsForDiagnostic(!productionOrder.equals("auto_no_groups"), !productionOrder.equals("auto_flat_groups"));
+            if (receiverMajor) engine.useReceiverMajorForDiagnostic();
+        }
 
         try {
             if (stageProfiling) {
@@ -513,11 +550,19 @@ public final class SpectraProfileCommand {
             }
 
             Vec3 origin = source.getPosition();
-            FrequencySignal signal = new FrequencySignal(FREQUENCY, 1.0, 0.0, 343.0);
+            FrequencySignal signal = new FrequencySignal(FREQUENCY, 1.0, 0.0, compact ? 299_792_458.0 : 343.0);
+            var txRandom = compact ? new java.util.Random(193L) : null;
+            var rxRandom = compact ? new java.util.Random(397L) : null;
+            if (compact) origin = new Vec3(Math.floor(origin.x) + 0.5, origin.y + 0.5, Math.floor(origin.z) + 0.5);
 
             for (int i = 0; i < emitterCount; i++) {
-                Vec3 position = origin.add(i % 21 - 10, (i / 441) % 21 - 10, (i / 21) % 21 - 10);
-                engine.registerChunkBound(net.minecraft.core.BlockPos.containing(position), new Emitter(position, signal));
+                Vec3 position = compact ? compactPoint(origin, txRandom) : origin.add(i % 21 - 10, (i / 441) % 21 - 10, (i / 21) % 21 - 10);
+                var emitter = new Emitter(position, signal);
+                var registration = engine.registerChunkBound(net.minecraft.core.BlockPos.containing(position), emitter);
+                if (profile.repeated()) {
+                    profile.emitterSamples[i] = emitter;
+                    profile.emitterRegistrations[i] = registration;
+                }
             }
 
             Receiver[] receivers = new Receiver[receiverCount];
@@ -526,46 +571,17 @@ public final class SpectraProfileCommand {
                 double x = receiverCount > 32 ? i % 32 - 15.5 : (i % 8 - 3.5) * 3.0;
                 double z = receiverCount > 32 ? i / 32 - 15.5 : (i / 8 - 1.5) * 3.0;
 
-                receivers[i] = new Receiver(origin.add(x, 0.0, z), FREQUENCY, 0.0);
-                engine.registerReceiver(receivers[i]);
+                receivers[i] = new Receiver(compact ? compactPoint(origin, rxRandom) : origin.add(x, 0.0, z), FREQUENCY, 0.0);
+                var registration = engine.registerReceiver(receivers[i]);
+                if (profile.repeated()) profile.receiverRegistrations[i] = registration;
             }
 
             profile.receiverSamples = receivers;
 
-            ThreadMXBean memory = memoryBean();
-            long threadId = Thread.currentThread().threadId();
-            long beforeSubmit = memory == null ? -1L : memory.getThreadAllocatedBytes(threadId);
-
-            profile.startedNanos = System.nanoTime();
-            profile.startedTick = level.getGameTime();
-
-            for (Receiver receiver : receivers) {
-                if (batched) {
-                    engine.receiveInRange(receiver, RANGE, batch -> {
-                        if (Thread.currentThread() != profile.serverThread) {
-                            profile.offThread = true;
-                        }
-
-                        profile.callbacks += batch.size();
-                        profile.lastCallbackNanos = System.nanoTime();
-                    });
-                } else {
-                    engine.receiveInRange(receiver, RANGE, (emitter, current, distance, amplitude, travelTime, receivedPhase) -> {
-                        if (Thread.currentThread() != profile.serverThread) {
-                            profile.offThread = true;
-                        }
-
-                        profile.callbacks++;
-                    });
-                }
-            }
-
-            profile.submitNanos = System.nanoTime() - profile.startedNanos;
-            profile.submitAllocated = memory == null ? -1L : memory.getThreadAllocatedBytes(threadId) - beforeSubmit;
-            profile.immediateCallbacks = profile.callbacks;
-            profile.queued = engine.pendingReceptionBatchCount();
+            submitProfileRound(profile, batched);
 
             LOGGER.info("[SPECTRA-PROFILE] THREADED_MODE batched={} sampled={} stageProfiling={}", batched, sampled, stageProfiling);
+            if (compact) LOGGER.info("[SPECTRA-PROFILE] PRODUCTION_REFLECTIONS order={} maxBounces={} maxPaths={} spread=2.0", productionOrder, FrequencyMaterialConfig.maxReflectionBounces(), FrequencyMaterialConfig.maxPropagationPaths());
             LOGGER.info("[SPECTRA-PROFILE] THREADED_DECISION reason={} materials={} reflection={} workers={}", engine.lastReceptionDecision(), FrequencyMaterialAttenuation.enabled(), FrequencyMaterialConfig.reflectionEnabled(), FrequencyMaterialConfig.workerThreads());
 
             if (profile.queued == 0) {
@@ -590,6 +606,121 @@ public final class SpectraProfileCommand {
         }
     }
 
+    private static void submitProfileRound(ThreadedProfile profile, boolean batched) {
+        var engine = profile.engine;
+        if (profile.repeated()) {
+            profile.previousMainMs = engine.receptionMainProcessingMs();
+            profile.previousWorkerMs = engine.receptionTimings().workerThreadRunMs();
+            profile.previousCpuMs = engine.receptionWorkerCpuMs();
+            profile.previousCache = engine.stationaryReflectionCacheStats();
+            profile.previousRoundTiming = engine.receptionRoundTiming();
+            profile.previousWakeups = engine.receptionWakeupDiagnostics();
+            profile.previousMainBreakdown = engine.receptionMainBreakdown();
+            engine.beginReceptionRoundTiming();
+        }
+        profile.callbacks = profile.immediateCallbacks = profile.lastCallbackNanos = profile.completionNanos = 0;
+        profile.offThread = false;
+        profile.lastCallbackTick = Long.MIN_VALUE;
+        if (profile.validationBatches != null) profile.validationBatches.clear();
+        ThreadMXBean memory = memoryBean();
+        long threadId = Thread.currentThread().threadId();
+        long beforeSubmit = memory == null ? -1L : memory.getThreadAllocatedBytes(threadId);
+        profile.startedNanos = System.nanoTime();
+        profile.startedTick = profile.level.getGameTime();
+        for (Receiver receiver : profile.receiverSamples) {
+            if (batched) {
+                engine.receiveInRange(receiver, RANGE, batch -> {
+                    if (Thread.currentThread() != profile.serverThread) profile.offThread = true;
+                    profile.callbacks += batch.size();
+                    if (profile.validationBatches != null) profile.validationBatches.add(batch);
+                    profile.lastCallbackNanos = System.nanoTime();
+                    if (Thread.currentThread() == profile.serverThread) profile.lastCallbackTick = profile.level.getGameTime();
+                });
+            } else {
+                engine.receiveInRange(receiver, RANGE, (emitter, current, distance, amplitude, travelTime, receivedPhase) -> {
+                    if (Thread.currentThread() != profile.serverThread) profile.offThread = true;
+                    profile.callbacks++;
+                });
+            }
+        }
+        profile.submitNanos = System.nanoTime() - profile.startedNanos;
+        profile.submitAllocated = memory == null ? -1L : memory.getThreadAllocatedBytes(threadId) - beforeSubmit;
+        profile.immediateCallbacks = profile.callbacks;
+        profile.queued = engine.pendingReceptionBatchCount();
+    }
+
+    private static Vec3 relocated(Vec3 position) {
+        double x = position.x + (Math.floor(position.x) + 0.5 - position.x) * 0.125;
+        return new Vec3(x, position.y, position.z);
+    }
+
+    private static void prepareRepeatedRound(ThreadedProfile profile) {
+        String mode = profile.productionOrder.replace("_uncached", "").replace("_selected_only", "");
+        boolean mixed = mode.equals("auto_repeat_mixed");
+        boolean moving = mode.equals("auto_repeat_moving");
+        boolean frequency = mode.equals("auto_repeat_frequency");
+        if (!mixed && !moving && !frequency) return;
+        double carrier = frequency && profile.repeatRound == 2 ? 2_400_000_000.0 : FREQUENCY;
+        for (int i = 0; i < profile.emitterSamples.length; i++) {
+            if (mixed && (i & 1) == 0) continue;
+            var previous = profile.emitterSamples[i];
+            var position = frequency ? previous.position() : relocated(previous.position());
+            var signal = frequency ? new FrequencySignal(carrier, previous.signal().amplitude(), previous.signal().phaseRadians(), previous.signal().propagationSpeed()) : previous.signal();
+            profile.emitterRegistrations[i].close();
+            var next = new Emitter(position, signal);
+            profile.emitterSamples[i] = next;
+            profile.emitterRegistrations[i] = profile.engine.registerChunkBound(net.minecraft.core.BlockPos.containing(position), next);
+        }
+        for (int i = 0; i < profile.receiverSamples.length; i++) {
+            if (mixed && (i & 1) == 0) continue;
+            var previous = profile.receiverSamples[i];
+            var next = new Receiver(frequency ? previous.position() : relocated(previous.position()), carrier, previous.toleranceHz());
+            profile.receiverRegistrations[i].close();
+            profile.receiverSamples[i] = next;
+            profile.receiverRegistrations[i] = profile.engine.registerReceiver(next);
+        }
+    }
+
+    private static void finishRepeatedRound(ThreadedProfile profile, boolean timedOut) {
+        var engine = profile.engine;
+        double wallMs = (profile.lastCallbackNanos == 0L || timedOut ? System.nanoTime() - profile.startedNanos : profile.lastCallbackNanos - profile.startedNanos) * 1.0e-6;
+        double workerMs = engine.receptionTimings().workerThreadRunMs() - profile.previousWorkerMs;
+        double cpuMs = engine.receptionWorkerCpuMs() - (Double.isNaN(profile.previousCpuMs) ? 0.0 : profile.previousCpuMs);
+        double mainMs = profile.submitNanos * 1.0e-6 + engine.receptionMainProcessingMs() - profile.previousMainMs;
+        var cache = engine.stationaryReflectionCacheStats().since(profile.previousCache);
+        long[] expected = {0};
+        for (Receiver receiver : profile.receiverSamples)
+            engine.forEachMatchingInRange(receiver, RANGE, (emitter, signal, distanceSquared) -> expected[0]++);
+        if (profile.callbacks != expected[0]) wallMs = (System.nanoTime() - profile.startedNanos) * 1.0e-6;
+        LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] PRODUCTION_REPEAT order=%s round=%d status=%s expectedCallbacks=%d actualCallbacks=%d offThread=%s wallMs=%.3f workerMs=%.3f cpuMs=%.3f mainMs=%.3f %s", profile.productionOrder, profile.repeatRound, timedOut ? "TIMEOUT" : profile.callbacks == expected[0] ? "COMPLETE" : "INCOMPLETE", expected[0], profile.callbacks, profile.offThread, wallMs, workerMs, cpuMs, mainMs, cache.summary()));
+        LOGGER.info("[SPECTRA-PROFILE] SHIP_GEOMETRY_PREPARATION cumulative=true {}", engine.shipReflectionGeometrySummary());
+        var timing = engine.receptionRoundTiming();
+        long workerDone = engine.receptionLastWorkerCompletionNanos();
+        LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] PRODUCTION_REPEAT_TIMING order=%s round=%d submitMs=%.3f firstProcessMs=%.3f firstDispatchMs=%.3f lastDispatchMs=%.3f lastWorkerDoneMs=%.3f workerToCallbackMs=%.3f submissionWakeups=%d completionWakeups=%d ageTicks=%d", profile.productionOrder, profile.repeatRound, profile.submitNanos * 1.0e-6, relativeMs(profile.startedNanos, timing.firstProcessNanos()), relativeMs(profile.startedNanos, timing.firstDispatchNanos()), relativeMs(profile.startedNanos, timing.lastDispatchNanos()), relativeMs(profile.startedNanos, workerDone), workerDone >= profile.startedNanos ? relativeMs(workerDone, profile.lastCallbackNanos) : Double.NaN, timing.submissionWakeups() - profile.previousRoundTiming.submissionWakeups(), timing.completionWakeups() - profile.previousRoundTiming.completionWakeups(), profile.lastCallbackTick == Long.MIN_VALUE ? -1L : profile.lastCallbackTick - profile.startedTick));
+        LOGGER.info("[SPECTRA-PROFILE] RECEPTION_WAKEUPS {}", engine.receptionWakeupDiagnostics().since(profile.previousWakeups).summary());
+        LOGGER.info("[SPECTRA-PROFILE] RECEPTION_MAIN_BREAKDOWN {}", engine.receptionMainBreakdown().since(profile.previousMainBreakdown).summary());
+        LOGGER.info("[SPECTRA-PROFILE] RECEPTION_RETRY_LIMIT exhaustedReflectionRequests={}", engine.exhaustedReflectionRequests());
+        LOGGER.info("[SPECTRA-PROFILE] RECEPTION_MOTION_CANCELLATION cumulative=true {}", engine.receptionMotionExpirySummary());
+        logProductionFingerprint(profile);
+        if (!timedOut && !profile.offThread && (profile.shipMotionStress() || profile.callbacks == expected[0]) && profile.repeatRound < profile.repeatLimit()) {
+            profile.repeatRound++;
+            profile.awaitingRound = true;
+            activeThreadedProfile = profile;
+            return;
+        }
+
+        activeThreadedProfile = null;
+        if (profile.stageProfiling) {
+            LOGGER.info("[SPECTRA-PROFILE] PRODUCTION_REFLECTION_STAGES cumulative=true {}", engine.receptionReflectionStageSummary());
+            LOGGER.info("[SPECTRA-PROFILE] WORKER_PATH_STAGES {}", FrequencySableReceptionSnapshot.endStageProfiling());
+        }
+        engine.shutdown();
+    }
+
+    private static double relativeMs(long start, long end) {
+        return end >= start && end != 0L ? (end - start) * 1.0e-6 : Double.NaN;
+    }
+
     @SubscribeEvent
     public static void onThreadedProfileTick(LevelTickEvent.Post event) {
         ThreadedProfile profile = activeThreadedProfile;
@@ -601,6 +732,12 @@ public final class SpectraProfileCommand {
         long start = System.nanoTime();
 
         try {
+            if (profile.awaitingRound) {
+                profile.awaitingRound = false;
+                prepareRepeatedRound(profile);
+                submitProfileRound(profile, true);
+                start = System.nanoTime();
+            }
             profile.engine.processCompletedReceptionBatches();
             profile.completionNanos += System.nanoTime() - start;
 
@@ -619,9 +756,41 @@ public final class SpectraProfileCommand {
         }
     }
 
+    private static Vec3 compactPoint(Vec3 origin, java.util.Random random) {
+        return origin.add((2.0 * random.nextDouble() - 1.0) * 2.0, (2.0 * random.nextDouble() - 1.0) * 0.4, (2.0 * random.nextDouble() - 1.0) * 2.0);
+    }
+
+    private static long mixFingerprint(long value) {
+        value = (value ^ (value >>> 30)) * 0xbf58476d1ce4e5b9L;
+        value = (value ^ (value >>> 27)) * 0x94d049bb133111ebL;
+        return value ^ (value >>> 31);
+    }
+
+    private static void logProductionFingerprint(ThreadedProfile profile) {
+        long sum = 0L, xor = 0L, invalid = 0L;
+        for (var batch : profile.validationBatches) {
+            long receiver = mixFingerprint(batch.capturedReceiverPosition().hashCode());
+            for (int i = 0; i < batch.size(); i++) {
+                double amplitude = batch.receivedAmplitude(i), delay = batch.travelTimeSeconds(i), phase = batch.receivedPhaseRadians(i);
+                if (!Double.isFinite(amplitude) || !Double.isFinite(delay) || !Double.isFinite(phase)) invalid++;
+                long pair = receiver ^ mixFingerprint(batch.emitter(i).position().hashCode());
+                long hash = mixFingerprint(pair ^ mixFingerprint(Double.doubleToLongBits(amplitude)) ^ Long.rotateLeft(mixFingerprint(Double.doubleToLongBits(delay)), 17) ^ Long.rotateLeft(mixFingerprint(Double.doubleToLongBits(phase)), 39));
+                sum += hash;
+                xor ^= hash;
+            }
+        }
+        if (profile.repeated()) LOGGER.info("[SPECTRA-PROFILE] PRODUCTION_RESULT order={} round={} callbacks={} invalid={} fingerprintSum={} fingerprintXor={}", profile.productionOrder, profile.repeatRound, profile.callbacks, invalid, Long.toUnsignedString(sum, 16), Long.toUnsignedString(xor, 16));
+        else LOGGER.info("[SPECTRA-PROFILE] PRODUCTION_RESULT order={} callbacks={} invalid={} fingerprintSum={} fingerprintXor={}", profile.productionOrder, profile.callbacks, invalid, Long.toUnsignedString(sum, 16), Long.toUnsignedString(xor, 16));
+    }
+
     private static void finishThreadedProfile(ThreadedProfile profile, boolean timedOut) {
         if (activeThreadedProfile == profile) {
             activeThreadedProfile = null;
+        }
+
+        if (profile.repeated()) {
+            finishRepeatedRound(profile, timedOut);
+            return;
         }
 
         try {
@@ -644,7 +813,8 @@ public final class SpectraProfileCommand {
                 profile.engine.forEachMatchingInRange(receiver, RANGE, (emitter, signal, distanceSquared) -> expectedCallbacks[0]++);
             }
 
-            LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] THREADED_RECEPTION status=%s emitters=%d receivers=%d threads=%d queued=%d immediateCallbacks=%d expectedCallbacks=%d actualCallbacks=%d offThread=%s submitMainMs=%.3f completionMainMs=%.3f totalMainMs=%.3f wallMs=%.3f detectionWallMs=%.3f submitAllocated=%d B", timedOut ? "TIMEOUT" : "COMPLETE", profile.emitters, profile.receivers, FrequencyMaterialConfig.workerThreads(), profile.queued, profile.immediateCallbacks, expectedCallbacks[0], profile.callbacks, profile.offThread, submitMs, completionMs, mainMs, wallMs, detectionWallMs, profile.submitAllocated));
+            if (profile.callbacks != expectedCallbacks[0]) wallMs = detectionWallMs;
+            LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] THREADED_RECEPTION status=%s emitters=%d receivers=%d threads=%d queued=%d immediateCallbacks=%d expectedCallbacks=%d actualCallbacks=%d offThread=%s submitMainMs=%.3f completionMainMs=%.3f totalMainMs=%.3f wallMs=%.3f detectionWallMs=%.3f submitAllocated=%d B", timedOut ? "TIMEOUT" : profile.callbacks == expectedCallbacks[0] ? "COMPLETE" : "INCOMPLETE", profile.emitters, profile.receivers, FrequencyMaterialConfig.workerThreads(), profile.queued, profile.immediateCallbacks, expectedCallbacks[0], profile.callbacks, profile.offThread, submitMs, completionMs, mainMs, wallMs, detectionWallMs, profile.submitAllocated));
             LOGGER.info("[SPECTRA-PROFILE] MAIN_THREAD_ACCOUNTING tickEventMs={} allReceptionProcessingMs={}", String.format(Locale.ROOT, "%.3f", tickEventMs), String.format(Locale.ROOT, "%.3f", completionMs));
             LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] FINAL_DELIVERY lastWorkerDoneMs=%.3f lastCallbackMs=%.3f workerToLastCallbackMs=%.3f", lastWorkerDoneMs, lastCallbackMs, workerToCallbackMs));
             LOGGER.info("[SPECTRA-PROFILE] SHARED_RECEPTION submittedBatches={} inFlightBatches={} peakInFlightBatches={} outstandingRequests={}", profile.engine.submittedReceptionBatchCount(), profile.engine.inFlightReceptionBatchCount(), profile.engine.peakInFlightReceptionBatchCount(), profile.engine.pendingReceptionBatchCount());
@@ -664,14 +834,24 @@ public final class SpectraProfileCommand {
             LOGGER.info("[SPECTRA-PROFILE] SNAPSHOT_PATH_SAMPLES {}", profile.engine.receptionPathSamplesSummary());
             LOGGER.info("[SPECTRA-PROFILE] WORKER_SAMPLES {}", profile.engine.receptionWorkerSamplesSummary());
             LOGGER.info("[SPECTRA-PROFILE] WORKER_PIPELINE {}", profile.engine.receptionWorkerPipelineSummary());
+            LOGGER.info("[SPECTRA-PROFILE] PRODUCTION_REFLECTION_ORDER {}", profile.engine.receptionOrderSummary());
+            LOGGER.info("[SPECTRA-PROFILE] RECEPTION_INVALIDATIONS {}", profile.engine.receptionInvalidationSummary());
+            LOGGER.info("[SPECTRA-PROFILE] PRODUCTION_REFLECTION_CACHE {}", profile.engine.receptionReflectionCacheSummary());
+            LOGGER.info("[SPECTRA-PROFILE] STATIONARY_REFLECTION_CACHE {}", profile.engine.stationaryReflectionCacheStats().summary());
+            LOGGER.info("[SPECTRA-PROFILE] SHIP_GEOMETRY_PREPARATION cumulative=true {}", profile.engine.shipReflectionGeometrySummary());
+            if (profile.validationBatches != null && profile.stageProfiling) LOGGER.info("[SPECTRA-PROFILE] PRODUCTION_REFLECTION_STAGES {}", profile.engine.receptionReflectionStageSummary());
+            if (profile.validationBatches != null) logProductionFingerprint(profile);
             LOGGER.info("[SPECTRA-PROFILE] WORKER_QUEUE_DIAGNOSTICS {}", profile.engine.receptionWorkerDiagnostics());
             if (profile.stageProfiling) {
                 LOGGER.info("[SPECTRA-PROFILE] WORKER_PATH_STAGES {}", FrequencySableReceptionSnapshot.endStageProfiling());
             }
 
+            LOGGER.info("[SPECTRA-PROFILE] RECEPTION_WAKEUPS {}", profile.engine.receptionWakeupDiagnostics().summary());
             var scheduler = profile.engine.receptionSchedulerDiagnostics();
             LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] RECEPTION_SCHEDULER headBlockedTicks=%d readyBehindHeadTicks=%d peakReadyBehindHead=%d overBudgetTicks=%d worstTickPrepareMs=%.3f worstTickSnapshotMs=%.3f worstTickValidationMs=%.3f worstTickDeliveryMs=%.3f worstTickSyncMs=%.3f worstTickOtherMs=%.3f maxSingleValidationMs=%.3f maxSingleDeliveryMs=%.3f maxSingleSyncMs=%.3f", scheduler.headBlockedTicks(), scheduler.readyBehindHeadTicks(), scheduler.peakReadyBehindHead(), scheduler.overBudgetTicks(), scheduler.worstTickPrepareMs(), scheduler.worstTickSnapshotMs(), scheduler.worstTickValidationMs(), scheduler.worstTickDeliveryMs(), scheduler.worstTickSyncMs(), scheduler.worstTickOtherMs(), scheduler.maxSingleValidationMs(), scheduler.maxSingleDeliveryMs(), scheduler.maxSingleSyncMs()));
 
+            LOGGER.info("[SPECTRA-PROFILE] RECEPTION_RETRY_LIMIT exhaustedReflectionRequests={}", profile.engine.exhaustedReflectionRequests());
+            LOGGER.info("[SPECTRA-PROFILE] RECEPTION_MOTION_CANCELLATION cumulative=true {}", profile.engine.receptionMotionExpirySummary());
             var freshness = profile.engine.receptionFreshnessDiagnostics();
             LOGGER.info(String.format(Locale.ROOT, "[SPECTRA-PROFILE] RECEPTION_FRESHNESS deliveredQueries=%d avgCaptureToDeliveryMs=%.3f maxCaptureToDeliveryMs=%.3f avgAgeTicks=%.3f maxAgeTicks=%d supersededRequests=%d staleRetries=%d", freshness.deliveredQueries(), freshness.averageCaptureToDeliveryMs(), freshness.maxCaptureToDeliveryMs(), freshness.averageAgeTicks(), freshness.maxAgeTicks(), freshness.supersededRequests(), freshness.staleRetries()));
 

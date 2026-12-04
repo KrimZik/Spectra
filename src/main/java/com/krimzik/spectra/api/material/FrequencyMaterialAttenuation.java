@@ -245,13 +245,11 @@ public final class FrequencyMaterialAttenuation {
     }
 
     static double factorSnapshotFrequency(FrequencyMaterialWorldSnapshot snapshot, Vec3 start, Vec3 end, double frequencyHz, double distanceMeters) {
-        return scanSnapshot(snapshot, start.x, start.y, start.z, end.x, end.y, end.z, false, null,
-                distanceMeters, FrequencyMaterialRules.frequencyLossLookup(frequencyHz));
+        return scanSnapshot(snapshot, start.x, start.y, start.z, end.x, end.y, end.z, false, null, distanceMeters, FrequencyMaterialRules.frequencyLossLookup(frequencyHz));
     }
 
     static double factorSnapshotFrequency(FrequencyMaterialWorldSnapshot snapshot, double startX, double startY, double startZ, double endX, double endY, double endZ, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss) {
-        return scanSnapshot(snapshot, startX, startY, startZ, endX, endY, endZ,
-                false, null, Double.NaN, frequencyLoss);
+        return scanSnapshot(snapshot, startX, startY, startZ, endX, endY, endZ, false, null, Double.NaN, frequencyLoss);
     }
 
     static double snapshotWaveLossDb(FrequencyMaterialWorldSnapshot snapshot, double startX, double startY, double startZ, double endX, double endY, double endZ, double distance, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss) {
@@ -271,8 +269,7 @@ public final class FrequencyMaterialAttenuation {
     }
 
     static double factorSnapshotWavePath(FrequencyMaterialWorldSnapshot snapshot, double startX, double startY, double startZ, double bendX, double bendY, double bendZ, double endX, double endY, double endZ, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss) {
-        return factorSnapshotWavePath(snapshot, startX, startY, startZ, bendX, bendY, bendZ,
-                endX, endY, endZ, Double.NaN, Double.NaN, frequencyLoss);
+        return factorSnapshotWavePath(snapshot, startX, startY, startZ, bendX, bendY, bendZ, endX, endY, endZ, Double.NaN, Double.NaN, frequencyLoss);
     }
 
     static double factorSnapshotWavePath(FrequencyMaterialWorldSnapshot snapshot, double startX, double startY, double startZ, double bendX, double bendY, double bendZ, double endX, double endY, double endZ, double firstDistance, double secondDistance, FrequencyMaterialRules.FrequencyLossLookup frequencyLoss) {
@@ -293,14 +290,6 @@ public final class FrequencyMaterialAttenuation {
         return scanSnapshot(snapshot, start.x, start.y, start.z, end.x, end.y, end.z, true, null, Double.NaN, FrequencyMaterialRules.frequencyLossLookup(frequencyHz));
     }
 
-    static double factorSnapshotRelativeToAir(FrequencyMaterialWorldSnapshot snapshot, Vec3 start, Vec3 end) {
-        Objects.requireNonNull(snapshot);
-        Objects.requireNonNull(start);
-        Objects.requireNonNull(end);
-
-        return scanSnapshot(snapshot, start.x, start.y, start.z, end.x, end.y, end.z, true, null);
-    }
-
     static double factorSnapshotRelativeToAirWithMaterials(FrequencyMaterialWorldSnapshot snapshot, Vec3 start, Vec3 end, MaterialSegmentConsumer consumer) {
         Objects.requireNonNull(snapshot);
         Objects.requireNonNull(start);
@@ -317,6 +306,12 @@ public final class FrequencyMaterialAttenuation {
         Objects.requireNonNull(consumer);
 
         return scanSnapshot(snapshot, start.x, start.y, start.z, end.x, end.y, end.z, false, consumer);
+    }
+
+    static double factorSnapshotWithMaterials(FrequencyMaterialWorldSnapshot snapshot, double startX, double startY, double startZ, double endX, double endY, double endZ, boolean relativeToAir, MaterialSegmentConsumer consumer) {
+        Objects.requireNonNull(snapshot);
+        Objects.requireNonNull(consumer);
+        return scanSnapshot(snapshot, startX, startY, startZ, endX, endY, endZ, relativeToAir, consumer);
     }
 
     static double factorWithTraceAndMaterials(ServerLevel level, Vec3 start, Vec3 end, FrequencyMaterialPathCache.Trace trace, MaterialSegmentConsumer consumer) {
@@ -466,6 +461,7 @@ public final class FrequencyMaterialAttenuation {
                     } else {
                         chunk = world.chunk(chunkX, chunkZ);
                     }
+
                     chunkAvailable = chunk.loaded();
 
                     section = null;
@@ -568,8 +564,7 @@ public final class FrequencyMaterialAttenuation {
                     if (t == 0.0 && (endVoxelX >> 4) == chunkX && (endVoxelY >> 4) == cachedSectionY && (endVoxelZ >> 4) == chunkZ) {
                         double sectionLoss = uniformSectionLoss;
 
-                        if (Double.isFinite(sectionLoss) && (!needsMaterial || uniformSectionMaterial != null)
-                                && (frequencyLoss == null || uniformSectionProfileIndex >= 0)) {
+                        if (Double.isFinite(sectionLoss) && (!needsMaterial || uniformSectionMaterial != null) && (frequencyLoss == null || uniformSectionProfileIndex >= 0)) {
                             if (stats != null) {
                                 stats.sameSectionPaths++;
                             }

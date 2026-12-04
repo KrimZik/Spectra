@@ -12,8 +12,7 @@ public final class WavePathGeometry {
         }
 
         public double distanceTo(Point other) {
-            return Math.sqrt(Math.fma(x - other.x, x - other.x,
-                    Math.fma(y - other.y, y - other.y, (z - other.z) * (z - other.z))));
+            return Math.sqrt(Math.fma(x - other.x, x - other.x, Math.fma(y - other.y, y - other.y, (z - other.z) * (z - other.z))));
         }
     }
 
@@ -80,6 +79,7 @@ public final class WavePathGeometry {
         if (cosine < 0.0) {
             throw new IllegalArgumentException("Normal must point into second medium");
         }
+
         double ratio = speedAfter / speedBefore;
         double tx = ratio * (ix - cosine * nx);
         double ty = ratio * (iy - cosine * ny);
@@ -102,6 +102,7 @@ public final class WavePathGeometry {
         if (v <= -0.78) {
             return 0.0;
         }
+
         double shifted = v - 0.1;
         return Math.max(0.0, 6.9 + 20.0 * Math.log10(Math.sqrt(shifted * shifted + 1.0) + shifted));
     }

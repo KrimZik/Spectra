@@ -3,6 +3,7 @@ package com.krimzik.spectra.api;
 import com.krimzik.spectra.api.TRx.FrequencyEmitter;
 import com.krimzik.spectra.api.TRx.FrequencyReceiver;
 import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
+import com.krimzik.spectra.api.material.WaveReceptionReflection;
 import com.krimzik.spectra.math.FrequencyMath;
 import com.krimzik.spectra.math.WavePathGeometry;
 import com.krimzik.spectra.math.WavePathSolver;
@@ -13,6 +14,8 @@ import java.util.List;
 import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
 
 class FrequencySpectralReceptionTest {
     private static final FrequencyMotionSnapshot TX = new FrequencyMotionSnapshot(0, 0, 0, 0, 0, 0);
@@ -100,5 +103,29 @@ class FrequencySpectralReceptionTest {
         assertEquals(1, result.paths());
         assertEquals(List.of(-1.0), accepted);
         assertEquals(0.8 / 10.0, result.amplitude(), 1e-12);
+    }
+    @Test
+    void stationarySpectralPathsUseOneGainAndSkipFullyRejectedCarrier() {
+        var still = new FrequencyMotionSnapshot(10, 0, 0, 0, 0, 0);
+        var surfaces = WavePathSolver.prepareSurfaces(List.of(new WavePathSolver.Surface(new WavePathGeometry.Point(0, 1, 0), new WavePathGeometry.Point(0, 1, 0), new WavePathGeometry.Point(1, 0, 0), new WavePathGeometry.Point(0, 0, 1), 4, 4, 0.8)));
+        var capture = mock(WaveReceptionReflection.Capture.class);
+        when(capture.supportsStationarySpectralComponents(surfaces, TX, still)).thenReturn(true);
+        doAnswer(invocation -> {
+            WaveReceptionReflection.Capture.SpectralComponent consumer = invocation.getArgument(5);
+            consumer.accept(SIGNAL.frequencyHz(), 0.1, 0.05, 0.3);
+            return null;
+        }).when(capture).forEachStationarySpectralComponent(eq(surfaces), eq(TX), eq(still), eq(SIGNAL), eq(8), any());
+        var expected = new FrequencySpectralReception.Builder(SIGNAL, 123, 1010, 0, 20, 8);
+        double gain = expected.gain(SIGNAL.frequencyHz());
+        expected.add(SIGNAL.frequencyHz(), 0.2, DELAY, SIGNAL.phaseRadians());
+        expected.add(SIGNAL.frequencyHz(), 0.1, 0.05, 0.3);
+        var actual = FrequencySpectralReception.evaluate(SIGNAL, 123, TX, still, 1010, 0, 20, 0.2, DELAY, capture, surfaces, 8);
+        assertEquals(expected.finish(gain), actual);
+        clearInvocations(capture);
+        var rejected = FrequencySpectralReception.evaluate(SIGNAL, 123, TX, still, 1200, 0, 20, 0.2, DELAY, capture, surfaces, 8);
+        assertFalse(rejected.matched());
+        assertEquals(0.0, rejected.amplitude(), 0.0);
+        assertTrue(rejected.components().isEmpty());
+        verify(capture, never()).forEachStationarySpectralComponent(any(), any(), any(), any(), anyInt(), any());
     }
 }

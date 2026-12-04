@@ -147,10 +147,7 @@ class FrequencyMaterialDataTest {
         assertEquals(2.5, FrequencyMaterialRules.decibelsPerMeter(Blocks.STONE.defaultBlockState()));
         assertEquals(2.5, FrequencyMaterialRules.decibelsPerMeter(Blocks.GLASS.defaultBlockState()));
 
-        var resolver = new MinecraftWaveMediumResolver(
-                new WaveMedium(300.0, 1.0, 0.5),
-                List.of()
-        );
+        var resolver = new MinecraftWaveMediumResolver(new WaveMedium(300.0, 1.0, 0.5), List.of());
 
         WaveMedium medium = resolver.resolve(Blocks.STONE.defaultBlockState(), 100.0);
 
@@ -175,10 +172,7 @@ class FrequencyMaterialDataTest {
                 profiler
         );
 
-        assertEquals(
-                ResourceLocation.parse("mymod:unknown"),
-                FrequencyMaterialClassifier.classify(Blocks.GLASS.defaultBlockState())
-        );
+        assertEquals(ResourceLocation.parse("mymod:unknown"), FrequencyMaterialClassifier.classify(Blocks.GLASS.defaultBlockState()));
 
         assertEquals(0.5, FrequencyMaterialRules.decibelsPerMeter(Blocks.GLASS.defaultBlockState()));
 
@@ -212,10 +206,7 @@ class FrequencyMaterialDataTest {
                 profiler
         );
 
-        assertEquals(
-                ResourceLocation.parse("mymod:rubber"),
-                FrequencyMaterialClassifier.classify(Blocks.STONE.defaultBlockState())
-        );
+        assertEquals(ResourceLocation.parse("mymod:rubber"), FrequencyMaterialClassifier.classify(Blocks.STONE.defaultBlockState()));
 
         assertEquals(9.0, FrequencyMaterialRules.decibelsPerMeter(Blocks.STONE.defaultBlockState()));
     }
@@ -261,7 +252,6 @@ class FrequencyMaterialDataTest {
 
         assertEquals(7.0, FrequencyMaterialRules.decibelsPerMeter(Blocks.STONE.defaultBlockState()));
     }
-
 
     @Test
     void frequencyScalingPreservesBaseMaterialLoss() {

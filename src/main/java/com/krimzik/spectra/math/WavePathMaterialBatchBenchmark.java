@@ -168,13 +168,11 @@ public final class WavePathMaterialBatchBenchmark {
             var mismatches = new java.util.concurrent.atomic.LongAdder();
             var output = new WavePathSolver.BatchOutput(Math.multiplyExact(tx.length, rx.length), true);
             long started = System.nanoTime();
-            var tasks = WavePathBatchExecution.tasks(surfaces, inputs, rx, maxPaths, workers,
-                    (accelerateReflection ? accelerated : transmission)::get, zeroDirectLoss,
-                    (i, j, real, imaginary, power, paths) -> {
-                        int k = i * rx.length + j;
-                        output.real[k] = real; output.imaginary[k] = imaginary;
-                        output.power[k] = power; output.paths[k] = paths;
-                    });
+            var tasks = WavePathBatchExecution.tasks(surfaces, inputs, rx, maxPaths, workers, (accelerateReflection ? accelerated : transmission)::get, zeroDirectLoss, (i, j, real, imaginary, power, paths) -> {
+                int k = i * rx.length + j;
+                output.real[k] = real; output.imaginary[k] = imaginary;
+                output.power[k] = power; output.paths[k] = paths;
+            });
             for (var future : executor.invokeAll(tasks)) future.get();
             double elapsed = (System.nanoTime() - started) * 1.0e-6;
             for (int i = 0; i < tx.length; i++) for (int j = 0; j < rx.length; j++) {
@@ -288,8 +286,7 @@ public final class WavePathMaterialBatchBenchmark {
         final WavePathGeometry.Point[] receivers;
         final WavePathSolver.BatchOutput[] outputs;
         final WavePathSolver.PreparedBatch reusable;
-        Tile(WavePathGeometry.Point[] tx, int first, int end, WavePathGeometry.Point[] rx, double frequency, double speed,
-             WavePathSolver.BatchOutput[] outputs, WavePathSolver.PreparedBatch reusable) {
+        Tile(WavePathGeometry.Point[] tx, int first, int end, WavePathGeometry.Point[] rx, double frequency, double speed, WavePathSolver.BatchOutput[] outputs, WavePathSolver.PreparedBatch reusable) {
             sources = new WavePathSolver.BatchSource[end - first];
             for (int i = first; i < end; i++) sources[i - first] = new WavePathSolver.BatchSource(tx[i], frequency, speed, 1.0, 0.0);
             receivers = rx;
@@ -297,8 +294,7 @@ public final class WavePathMaterialBatchBenchmark {
             this.reusable = reusable;
         }
 
-        Tile(WavePathSolver.BatchSource[] sources, WavePathGeometry.Point[] receivers,
-             WavePathSolver.BatchOutput[] outputs, WavePathSolver.PreparedBatch reusable) {
+        Tile(WavePathSolver.BatchSource[] sources, WavePathGeometry.Point[] receivers, WavePathSolver.BatchOutput[] outputs, WavePathSolver.PreparedBatch reusable) {
             this.sources = sources;
             this.receivers = receivers;
             this.outputs = outputs;

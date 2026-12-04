@@ -83,6 +83,7 @@ public final class FrequencyReceptionBatch {
                 }
             }
         }
+
         visibleSlots = slots;
         quality = new FrequencyReceptionQuality(this, capturedNoisePower);
     }
@@ -173,6 +174,7 @@ public final class FrequencyReceptionBatch {
             if (!Double.isFinite(delay) || delay < 0.0) return Double.NaN;
             return FrequencyMath.sampleSineAtTick(signal.frequencyHz(), amplitude, signal.phaseRadians(), tick, delay);
         }
+
         double phase = receivedPhaseRadians(index);
         if (!Double.isFinite(phase)) return Double.NaN;
         return FrequencyMath.sampleSineAtTick(signal.frequencyHz(), amplitude, phase, tick, 0.0);
@@ -189,6 +191,7 @@ public final class FrequencyReceptionBatch {
             if (!Double.isFinite(delay) || delay < 0.0) return Double.NaN;
             return amplitude * Math.sin(FrequencyMath.phaseAtTime(signal.frequencyHz(), timeSeconds, signal.phaseRadians(), delay));
         }
+
         double phase = receivedPhaseRadians(index);
         if (!Double.isFinite(phase)) return Double.NaN;
         return amplitude * Math.sin(FrequencyMath.phaseAtTime(signal.frequencyHz(), timeSeconds, phase, 0.0));

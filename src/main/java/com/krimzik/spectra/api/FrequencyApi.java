@@ -13,6 +13,7 @@ import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.event.AddReloadListenerEvent;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.entity.EntityTeleportEvent;
@@ -36,6 +37,7 @@ public final class FrequencyApi {
         NeoForge.EVENT_BUS.addListener((AddReloadListenerEvent event) -> event.addListener(new FrequencyMaterialData()));
         NeoForge.EVENT_BUS.addListener(FrequencyApi::onChunkUnload);
         NeoForge.EVENT_BUS.addListener(FrequencyApi::onLevelUnload);
+        NeoForge.EVENT_BUS.addListener(FrequencyApi::onServerStarted);
         NeoForge.EVENT_BUS.addListener(FrequencyApi::onServerStopped);
         NeoForge.EVENT_BUS.addListener(FrequencyApi::onEntityTeleport);
         NeoForge.EVENT_BUS.addListener(FrequencyApi::onEntityLeaveLevel);
@@ -178,6 +180,10 @@ public final class FrequencyApi {
         if (!(event.getLevel() instanceof ServerLevel level)) return;
         FrequencyEngine engine = ENGINES.remove(level);
         if (engine != null) engine.shutdown();
+    }
+
+    private static void onServerStarted(ServerStartedEvent event) {
+        workers(event.getServer()).start();
     }
 
     private static void onServerStopped(ServerStoppedEvent event) {

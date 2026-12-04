@@ -124,6 +124,10 @@ class WaveMaterialGeometryCacheTest {
         var first = cache.acquire(level, 15, 65, 8, FREQUENCY);
         try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
             var original = executor.submit(first.entry()::prepare).get();
+            var originalPaths = executor.submit(() -> first.entry().stationaryPaths(original.surfaces(), endpoints[0], endpoints[0], FREQUENCY, 1.0, 8, 3)).get();
+            assertNotNull(originalPaths);
+            assertSame(originalPaths, executor.submit(() -> first.entry().stationaryPaths(original.surfaces(), endpoints[0], endpoints[0], FREQUENCY, 1.0, 8, 3)).get());
+            assertEquals(1L, cache.stationaryPathStats().hits());
             var originalProof = executor.submit(() -> first.entry().prove(endpoints, endpoints, false)).get();
             assertTrue(originalProof.proof().zeroDirectLoss());
             assertFalse(originalProof.hit());
@@ -135,6 +139,13 @@ class WaveMaterialGeometryCacheTest {
             var farPrepared = executor.submit(farChange.entry()::prepare).get();
             assertEquals(729, farPrepared.grid().reusedCells());
             assertSame(original.surfaces(), farPrepared.surfaces());
+            var farPaths = executor.submit(() -> farChange.entry().stationaryPaths(farPrepared.surfaces(), endpoints[0], endpoints[0], FREQUENCY, 1.0, 8, 3)).get();
+            assertNotNull(farPaths);
+            assertNotSame(first.entry(), farChange.entry());
+            assertEquals(0, originalPaths.size());
+            assertEquals(0, farPaths.size());
+            assertEquals(2L, cache.stationaryPathStats().misses());
+            assertEquals(1L, cache.stationaryPathStats().hits());
             assertTrue(executor.submit(() -> farChange.entry().prove(endpoints, endpoints, false)).get().hit());
             rightState.set(metal);
             assertFalse(cache.current(farChange.entry()));
@@ -197,8 +208,7 @@ class WaveMaterialGeometryCacheTest {
         var bounds = new WaveMaterialGeometryCache.Bounds(14, 65, 7, 17, 66, 9);
         var medium = new com.krimzik.spectra.propagation.WaveMedium(343.0, 1.0, 0.0);
         var resolver = new MinecraftWaveMediumResolver(medium, java.util.List.of());
-        var reflecting = new MinecraftWaveMediumResolver(medium, java.util.Map.of(
-                FrequencyMaterialClassifier.METAL, new com.krimzik.spectra.propagation.WaveMedium(343.0, 6.0, 0.0)), java.util.List.of());
+        var reflecting = new MinecraftWaveMediumResolver(medium, java.util.Map.of(FrequencyMaterialClassifier.METAL, new com.krimzik.spectra.propagation.WaveMedium(343.0, 6.0, 0.0)), java.util.List.of());
         var cache = new WaveMaterialGeometryCache();
         var first = cache.acquire(level, bounds, bounds, resolver, FREQUENCY);
         try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {

@@ -40,20 +40,13 @@ public class FrequencyMotionProviderTest {
         engine.register(emitter);
         AtomicInteger matches = new AtomicInteger();
 
-        engine.forEachDopplerMatchingInRange(
-                receiver,
-                200.0,
-                343.0,
-                40.0,
-                0.0,
-                (source, signal, distanceSquared, receivedHz) -> {
-                    assertSame(emitter, source);
-                    assertEquals(480.0, signal.frequencyHz());
-                    assertEquals(10000.0, distanceSquared);
-                    assertEquals(440.0, receivedHz, 0.001);
-                    matches.incrementAndGet();
-                }
-        );
+        engine.forEachDopplerMatchingInRange(receiver, 200.0, 343.0, 40.0, 0.0, (source, signal, distanceSquared, receivedHz) -> {
+            assertSame(emitter, source);
+            assertEquals(480.0, signal.frequencyHz());
+            assertEquals(10000.0, distanceSquared);
+            assertEquals(440.0, receivedHz, 0.001);
+            matches.incrementAndGet();
+        });
 
         assertEquals(1, matches.get());
         assertEquals(1, emitter.snapshotCalls);
@@ -68,10 +61,7 @@ public class FrequencyMotionProviderTest {
         engine.register(emitter);
         AtomicInteger matches = new AtomicInteger();
 
-        engine.forEachMatching(
-                receiver,
-                (source, signal) -> matches.incrementAndGet()
-        );
+        engine.forEachMatching(receiver, (source, signal) -> matches.incrementAndGet());
 
         assertEquals(1, matches.get());
         assertEquals(0, emitter.snapshotCalls);
@@ -92,14 +82,7 @@ public class FrequencyMotionProviderTest {
 
         AtomicInteger matches = new AtomicInteger();
 
-        engine.forEachDopplerMatchingInRange(
-                receiver,
-                200.0,
-                343.0,
-                40.0,
-                0.0,
-                (source, signal, distanceSquared, receivedHz) -> matches.incrementAndGet()
-        );
+        engine.forEachDopplerMatchingInRange(receiver, 200.0, 343.0, 40.0, 0.0, (source, signal, distanceSquared, receivedHz) -> matches.incrementAndGet());
 
         assertEquals(1, matches.get());
         assertEquals(1, matching.snapshotCalls);

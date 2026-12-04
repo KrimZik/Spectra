@@ -26,8 +26,7 @@ class MinecraftMaterialPropagationTest {
 
         FrequencyMaterialAttenuation.setEnabled(false);
 
-        try (MockedStatic<FrequencyMaterialAttenuation> material = mockStatic(FrequencyMaterialAttenuation.class, CALLS_REAL_METHODS);
-             MockedStatic<FrequencySableMaterialAttenuation> sable = mockStatic(FrequencySableMaterialAttenuation.class)) {
+        try (MockedStatic<FrequencyMaterialAttenuation> material = mockStatic(FrequencyMaterialAttenuation.class, CALLS_REAL_METHODS); MockedStatic<FrequencySableMaterialAttenuation> sable = mockStatic(FrequencySableMaterialAttenuation.class)) {
 
             assertEquals(1.0, propagation.factor(Vec3.ZERO, new Vec3(1.0, 1.0, 1.0)), 0.0);
             material.verify(() -> FrequencyMaterialAttenuation.factor(level, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0), never());
@@ -46,8 +45,7 @@ class MinecraftMaterialPropagationTest {
 
         FrequencyMaterialAttenuation.setEnabled(true);
 
-        try (MockedStatic<FrequencyMaterialAttenuation> material = mockStatic(FrequencyMaterialAttenuation.class, CALLS_REAL_METHODS);
-             MockedStatic<FrequencySableMaterialAttenuation> sable = mockStatic(FrequencySableMaterialAttenuation.class)) {
+        try (MockedStatic<FrequencyMaterialAttenuation> material = mockStatic(FrequencyMaterialAttenuation.class, CALLS_REAL_METHODS); MockedStatic<FrequencySableMaterialAttenuation> sable = mockStatic(FrequencySableMaterialAttenuation.class)) {
 
             material.when(() -> FrequencyMaterialAttenuation.factor(level, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0)).thenReturn(0.8);
             sable.when(() -> FrequencySableMaterialAttenuation.factor(level, start, end)).thenReturn(0.5);
@@ -60,7 +58,6 @@ class MinecraftMaterialPropagationTest {
             sable.verify(() -> FrequencySableMaterialAttenuation.factor(level, start, end), times(1));
         }
     }
-
 
     @Test
     void waveReceptionSkipsShipsThatDoNotIntersectTheRay() {

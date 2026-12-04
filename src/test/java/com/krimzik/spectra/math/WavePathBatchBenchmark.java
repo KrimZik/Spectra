@@ -295,6 +295,7 @@ public final class WavePathBatchBenchmark {
                     y = measure(executor, workers, size, true, input, surfaces, indexed, b);
                     x = measure(executor, workers, size, false, input, surfaces, prepared, a);
                 }
+
                 compare(a, b);
                 if (round >= 0) { before[round] = x.nanos; after[round] = y.nanos; ba[round] = x.bytes; aa[round] = y.bytes; bp[round] = basePrep; ap[round] = indexPrep; }
             }

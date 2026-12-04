@@ -24,29 +24,19 @@
   "spectra.configuration.reflectionEnabled": "Enable Reflection",
   "spectra.configuration.reflectionEnabled.tooltip": "Enable material boundary reflection effects and reflected paths when multipathing is enabled.",
   "spectra.configuration.maxReflectionBounces": "Maximum Reflection Bounces",
-  "spectra.configuration.maxReflectionBounces.tooltip": "Maximum consecutive bounces along a single path. Zero disables reflected paths. Only single-bounce reflections are currently supported.",
+  "spectra.configuration.maxReflectionBounces.tooltip": "Maximum consecutive bounces along a single path. Higher values increase CPU usage. Disable reflection to prevent bounces.",
 
   "spectra.configuration.multipathing": "Multipathing",
   "spectra.configuration.multipathing.tooltip": "Configure the number of propagation paths that can contribute to a received signal.",
   "spectra.configuration.multipathingEnabled": "Enable Multipathing",
   "spectra.configuration.multipathingEnabled.tooltip": "Combine the direct path with additional reflected paths. Disabling multipathing uses only the direct path.",
   "spectra.configuration.maxPropagationPaths": "Maximum Propagation Paths",
-  "spectra.configuration.maxPropagationPaths.tooltip": "Maximum paths per transmitter and receiver, including the direct path. One uses only the direct path. Higher values increase CPU usage.",
+  "spectra.configuration.maxPropagationPaths.tooltip": "Maximum paths per transmitter and receiver, including the direct path. Disable multipathing to use only the direct path. Higher values increase CPU usage.",
 
   "spectra.configuration.refractionEnabled": "Refraction",
   "spectra.configuration.refractionEnabled.tooltip": "Reserved for future refraction support.",
   "spectra.configuration.diffractionEnabled": "Diffraction",
   "spectra.configuration.diffractionEnabled.tooltip": "Reserved for future diffraction support.",
-
-  "spectra.configuration.reception": "Signal Reception",
-  "spectra.configuration.reception.tooltip": "Configure signal quality, interference and background noise.",
-
-  "spectra.configuration.receiverQualityEnabled": "Reception Quality",
-  "spectra.configuration.receiverQualityEnabled.tooltip": "Reserved. Reception quality is currently calculated regardless of this setting.",
-  "spectra.configuration.receiverNoisePower": "Background Noise",
-  "spectra.configuration.receiverNoisePower.tooltip": "Background noise power in squared amplitude units. Zero disables background noise.",
-  "spectra.configuration.receiverMinimumSinrDb": "Minimum SINR",
-  "spectra.configuration.receiverMinimumSinrDb.tooltip": "Reserved. Reception quality reports SINR, but this global threshold is not currently applied.",
 
   "spectra.configuration.performance": "Performance",
   "spectra.configuration.performance.tooltip": "Configure Spectra's processing resources.",

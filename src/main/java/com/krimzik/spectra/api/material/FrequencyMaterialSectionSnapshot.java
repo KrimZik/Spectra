@@ -44,8 +44,7 @@ public final class FrequencyMaterialSectionSnapshot {
     private final int sectionProfileIndex;
     private volatile MaterialGrid materialGrid;
 
-    private FrequencyMaterialSectionSnapshot(PalettedContainer<BlockState> states, IdentityHashMap<BlockState, Cell> cells, long materialRevision,
-                                             double sectionLoss, ResourceLocation sectionMaterial, int sectionProfileIndex) {
+    private FrequencyMaterialSectionSnapshot(PalettedContainer<BlockState> states, IdentityHashMap<BlockState, Cell> cells, long materialRevision, double sectionLoss, ResourceLocation sectionMaterial, int sectionProfileIndex) {
         this.states = states;
         this.cells = cells;
         this.materialRevision = materialRevision;
@@ -107,8 +106,7 @@ public final class FrequencyMaterialSectionSnapshot {
     private static Cell classify(BlockState state, FrequencyMaterialCaptureProfile profile) {
         long started = profile == null ? 0L : System.nanoTime();
         ResourceLocation material = FrequencyMaterialClassifier.classify(state);
-        Cell result = new Cell(FrequencyMaterialRules.decibelsPerMeter(state), material,
-                FrequencyMaterialRules.materialProfileIndex(material));
+        Cell result = new Cell(FrequencyMaterialRules.decibelsPerMeter(state), material, FrequencyMaterialRules.materialProfileIndex(material));
         if (profile != null) {
             profile.classifiedStates++;
             profile.classificationNanos += System.nanoTime() - started;

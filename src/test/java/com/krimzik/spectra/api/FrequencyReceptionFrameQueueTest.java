@@ -204,4 +204,59 @@ class FrequencyReceptionFrameQueueTest {
         }
     }
 
+    @Test
+    void idleQueueSkipsProcessingButRejectedSubmissionRemainsRetryable() throws Exception {
+        var executor = Executors.newSingleThreadExecutor();
+        var attempts = new AtomicInteger();
+        var failure = new AtomicReference<Throwable>();
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var published = new CountDownLatch(1);
+        var deliveries = new AtomicInteger();
+        var queue = new FrequencyReceptionFrameQueue(task -> {
+            if (attempts.incrementAndGet() == 1) return false;
+            executor.execute(task);
+            return true;
+        }, failure::set, published::countDown, 1, 8);
+        try {
+            assertFalse(queue.needsProcessing());
+            assertTrue(queue.offer(new FrequencyReceptionFrameQueue.Frame() {
+                public Object receiverKey() { return this; }
+                public boolean latestOnly() { return false; }
+                public long capturedTick() { return 0L; }
+                public double[] compute(BooleanSupplier obsolete) {
+                    started.countDown();
+                    try {
+                        if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Timed out");
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(exception);
+                    }
+                    return new double[]{42.0};
+                }
+                public int deliver(double[] values, int offset, long deadlineNanos) {
+                    assertArrayEquals(new double[]{42.0}, values);
+                    deliveries.incrementAndGet();
+                    return values.length;
+                }
+            }));
+            assertTrue(queue.needsProcessing());
+            queue.process(Long.MAX_VALUE);
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            assertFalse(queue.needsProcessing());
+            release.countDown();
+            assertTrue(published.await(5, TimeUnit.SECONDS));
+            assertTrue(queue.needsProcessing());
+            queue.process(Long.MAX_VALUE);
+            assertEquals(1, deliveries.get());
+            assertEquals(0, queue.pendingCount());
+            assertFalse(queue.needsProcessing());
+            assertNull(failure.get());
+        } finally {
+            release.countDown();
+            queue.shutdown();
+            executor.shutdownNow();
+        }
+    }
+
 }

@@ -572,17 +572,13 @@ class FrequencyEngineCoreRegressionTest extends FrequencyEngineFixture {
             engine.registerChunkBound(BlockPos.ZERO, nearby);
             int[] received = {0};
 
-            engine.forEachReceivedInRange(
-                    new TestReceiver(440.0, 0.0),
-                    5.0,
-                    (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {
-                        received[0]++;
-                        assertSame(nearby, emitter);
-                        assertEquals(25.0, distanceSquared, 0.0);
-                        assertEquals(0.4, amplitude, 1.0e-12);
-                        assertEquals(0.05, travelTime, 1.0e-12);
-                    }
-            );
+            engine.forEachReceivedInRange(new TestReceiver(440.0, 0.0), 5.0, (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {
+                received[0]++;
+                assertSame(nearby, emitter);
+                assertEquals(25.0, distanceSquared, 0.0);
+                assertEquals(0.4, amplitude, 1.0e-12);
+                assertEquals(0.05, travelTime, 1.0e-12);
+            });
 
             assertEquals(1, received[0]);
         } finally {
@@ -590,7 +586,6 @@ class FrequencyEngineCoreRegressionTest extends FrequencyEngineFixture {
             engine.shutdown();
         }
     }
-
 
     @Test
     void indexedAndLiveReceptionAgreeAcrossMovingAndZeroAmplitudeSignals() {

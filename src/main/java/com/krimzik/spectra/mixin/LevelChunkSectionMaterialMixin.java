@@ -58,30 +58,21 @@ public abstract class LevelChunkSectionMaterialMixin implements FrequencyMateria
         return snapshot != null && snapshot == spectra$snapshot && snapshot.currentRules();
     }
 
-    @Inject(
-            method = "setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/level/block/state/BlockState;",
-            at = @At("RETURN")
-    )
+    @Inject(method = "setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/level/block/state/BlockState;", at = @At("RETURN"))
 
     private void spectra$invalidate(int x, int y, int z, BlockState state, CallbackInfoReturnable<BlockState> callback) {
         spectra$cache = null;
         spectra$snapshot = null;
     }
 
-    @Inject(
-            method = "setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;",
-            at = @At("RETURN")
-    )
+    @Inject(method = "setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;", at = @At("RETURN"))
 
     private void spectra$invalidateLocked(int x, int y, int z, BlockState state, boolean lock, CallbackInfoReturnable<BlockState> callback) {
         spectra$cache = null;
         spectra$snapshot = null;
     }
 
-    @Inject(
-            method = "read(Lnet/minecraft/network/FriendlyByteBuf;)V",
-            at = @At("RETURN")
-    )
+    @Inject(method = "read(Lnet/minecraft/network/FriendlyByteBuf;)V", at = @At("RETURN"))
 
     private void spectra$invalidateRead(FriendlyByteBuf buffer, CallbackInfo callback) {
         spectra$cache = null;

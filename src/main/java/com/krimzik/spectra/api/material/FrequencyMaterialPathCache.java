@@ -502,8 +502,6 @@ final class FrequencyMaterialPathCache {
     }
 
     private static final class BoundaryGeometry {
-        private static final BoundaryGeometry EMPTY = new BoundaryGeometry(null, new ResourceLocation[0], new double[0], new byte[0]);
-
         private final ResourceLocation first;
         private final ResourceLocation[] materials;
         private final double[] fractions;

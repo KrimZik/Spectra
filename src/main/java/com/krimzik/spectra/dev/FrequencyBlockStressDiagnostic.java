@@ -100,6 +100,7 @@ public final class FrequencyBlockStressDiagnostic {
             player.sendSystemMessage(Component.literal("[FreqStress] No active run."));
             return 0;
         }
+
         player.sendSystemMessage(Component.literal(session.statusLine()));
         player.sendSystemMessage(Component.literal(session.timingLine()));
         if (session.threaded) player.sendSystemMessage(Component.literal(session.threadedLine()));
@@ -112,6 +113,7 @@ public final class FrequencyBlockStressDiagnostic {
             player.sendSystemMessage(Component.literal("[FreqStress] No active run."));
             return 0;
         }
+
         session.requestStop();
         player.sendSystemMessage(Component.literal("[FreqStress] Batched cleanup started; /freqstress status for progress."));
         return 1;
@@ -396,6 +398,7 @@ public final class FrequencyBlockStressDiagnostic {
             if (threaded) {
                 return String.format(Locale.ROOT, "[FreqStress] mode=%s phase=%s TX=%d RX=%d probes=%d pendingIndex=%d measured=%d/%d moved=%d cleanupRemaining=%d", fairness ? "fairness" : "threaded", state, registered, registered, THREADED_PROBES, pending, measuredTicks, MEASURE_TICKS, movedPairs, state == State.STOPPING ? closing + 1 : 0);
             }
+
             return String.format(Locale.ROOT, "[FreqStress] phase=%s TX=%d RX=%d fixed=%d moving=%d pending=%d measured=%d/%d misses=%d moved=%d cleanupRemaining=%d", state, registered, registered, Math.min(registered, FIXED), Math.max(0, registered - FIXED), pending, measuredTicks, MEASURE_TICKS, misses, movedPairs, state == State.STOPPING ? closing + 1 : 0);
         }
 

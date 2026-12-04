@@ -109,17 +109,7 @@ class FrequencyRetardedDopplerTest {
         double modelError = Math.abs(accelerated.receivedFrequencyHz() - reference.receivedHz());
         double travelError = Math.abs(accelerated.travelTimeSeconds() - reference.travelTimeSeconds());
 
-        System.out.printf(
-                Locale.ROOT,
-                "[FREQ-CIRCLE] omega=%.2f rad/s | " + "speed=%.2f m/s | accel=%.2f m/s² | " + "Exact=%.3f Hz | OriginalError=%.3f Hz | " + "ModelError=%.3f Hz | TravelError=%.6f us%n",
-                omega,
-                radius * omega,
-                radius * omega * omega,
-                reference.receivedHz(),
-                originalError,
-                modelError,
-                travelError * 1_000_000.0
-        );
+        System.out.printf(Locale.ROOT, "[FREQ-CIRCLE] omega=%.2f rad/s | " + "speed=%.2f m/s | accel=%.2f m/s² | " + "Exact=%.3f Hz | OriginalError=%.3f Hz | " + "ModelError=%.3f Hz | TravelError=%.6f us%n", omega, radius * omega, radius * omega * omega, reference.receivedHz(), originalError, modelError, travelError * 1_000_000.0);
 
         assertTrue(Double.isFinite(modelError));
         assertTrue(Double.isFinite(travelError));
@@ -254,27 +244,7 @@ class FrequencyRetardedDopplerTest {
                 double samplingDelta = Math.abs(sampled.receivedFrequencyHz() - exact.receivedFrequencyHz());
                 double addedError = sampledError - exactError;
 
-                System.out.printf(
-                        Locale.ROOT,
-                        "[FREQ-20HZ] c=%.0f | speed=%.1f | " +
-                                "omega=%.2f | ExactAccel=%.3f | " +
-                                "SampledAccel=%.3f | " +
-                                "OriginalError=%.6f Hz | " +
-                                "ExactAccelError=%.6f Hz | " +
-                                "TickAccelError=%.6f Hz | " +
-                                "SamplingDelta=%.6f Hz | " +
-                                "AddedError=%+.6f Hz%n",
-                        c,
-                        speed,
-                        omega,
-                        exactAcceleration,
-                        sampledAcceleration,
-                        originalError,
-                        exactError,
-                        sampledError,
-                        samplingDelta,
-                        addedError
-                );
+                System.out.printf(Locale.ROOT, "[FREQ-20HZ] c=%.0f | speed=%.1f | " + "omega=%.2f | ExactAccel=%.3f | " + "SampledAccel=%.3f | " + "OriginalError=%.6f Hz | " + "ExactAccelError=%.6f Hz | " + "TickAccelError=%.6f Hz | " + "SamplingDelta=%.6f Hz | " + "AddedError=%+.6f Hz%n", c, speed, omega, exactAcceleration, sampledAcceleration, originalError, exactError, sampledError, samplingDelta, addedError);
 
                 String scenario = String.format(Locale.ROOT, "c=%.0f, omega=%.2f", c, omega);
 
@@ -354,22 +324,7 @@ class FrequencyRetardedDopplerTest {
                 double secondError = Math.abs(second.receivedFrequencyHz() - reference.receivedHz());
                 double improvement = firstError - secondError;
 
-                System.out.printf(
-                        Locale.ROOT,
-                        "[FREQ-2ND] c=%.0f | omega=%.2f | " +
-                                "speed=%.1f | " +
-                                "ExactError=%.9f Hz | " +
-                                "FirstError=%.9f Hz | " +
-                                "SecondError=%.9f Hz | " +
-                                "Improvement=%+.9f Hz%n",
-                        c,
-                        omega,
-                        speed,
-                        exactError,
-                        firstError,
-                        secondError,
-                        improvement
-                );
+                System.out.printf(Locale.ROOT, "[FREQ-2ND] c=%.0f | omega=%.2f | " + "speed=%.1f | " + "ExactError=%.9f Hz | " + "FirstError=%.9f Hz | " + "SecondError=%.9f Hz | " + "Improvement=%+.9f Hz%n", c, omega, speed, exactError, firstError, secondError, improvement);
 
                 assertTrue(Double.isFinite(exactError));
                 assertTrue(Double.isFinite(firstError));

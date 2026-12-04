@@ -26,6 +26,7 @@ public final class FrequencyReceptionQuality {
         if (!Double.isFinite(noisePower) || noisePower < 0.0) {
             throw new IllegalArgumentException("Invalid receiver noise power");
         }
+
         this.noisePower = noisePower;
 
         double sum = 0.0;
@@ -88,8 +89,7 @@ public final class FrequencyReceptionQuality {
         double amplitude = batch.receivedAmplitude(index);
         double desiredPower = amplitude * amplitude;
         if (unknownPaths != 0 || !Double.isFinite(desiredPower)) {
-            return new Result(emitter, Double.isFinite(desiredPower) ? desiredPower : Double.NaN,
-                    Double.NaN, noisePower, Double.NaN, 0, unknownPaths);
+            return new Result(emitter, Double.isFinite(desiredPower) ? desiredPower : Double.NaN, Double.NaN, noisePower, Double.NaN, 0, unknownPaths);
         }
 
         double interferencePower = Math.max(0.0, totalPower - desiredPower);
@@ -105,6 +105,7 @@ public final class FrequencyReceptionQuality {
         } else {
             sinrDb = 10.0 * (Math.log10(desiredPower) - Math.log10(denominator));
         }
+
         return new Result(emitter, desiredPower, interferencePower, noisePower, sinrDb, interfering, 0);
     }
 
@@ -112,8 +113,6 @@ public final class FrequencyReceptionQuality {
         if (strongestIndex >= 0) {
             return result(strongestIndex);
         }
-        return new Result(null, 0.0, unknownPaths == 0 ? totalPower : Double.NaN,
-                noisePower, unknownPaths == 0 ? Double.NEGATIVE_INFINITY : Double.NaN,
-                positiveSignals, unknownPaths);
+        return new Result(null, 0.0, unknownPaths == 0 ? totalPower : Double.NaN, noisePower, unknownPaths == 0 ? Double.NEGATIVE_INFINITY : Double.NaN, positiveSignals, unknownPaths);
     }
 }

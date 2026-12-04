@@ -142,19 +142,13 @@ class FrequencySableMaterialAttenuationTest {
     void shipSegmentsUseOriginalWorldPathFractions() {
         List<double[]> metalSegments = new ArrayList<>();
 
-        double result = FrequencySableMaterialAttenuation.factorForSublevelsWithMaterials(
-                level,
-                new Vec3(-0.5, 64.5, 0.5),
-                new Vec3(3.5, 64.5, 0.5),
-                List.of(sublevel),
-                (ship, materialId, from, to, axes) -> {
-                    assertSame(sublevel, ship);
+        double result = FrequencySableMaterialAttenuation.factorForSublevelsWithMaterials(level, new Vec3(-0.5, 64.5, 0.5), new Vec3(3.5, 64.5, 0.5), List.of(sublevel), (ship, materialId, from, to, axes) -> {
+            assertSame(sublevel, ship);
 
-                    if (FrequencyMaterialClassifier.METAL.equals(materialId)) {
-                        metalSegments.add(new double[]{from, to});
-                    }
-                }
-        );
+            if (FrequencyMaterialClassifier.METAL.equals(materialId)) {
+                metalSegments.add(new double[]{from, to});
+            }
+        });
 
         assertEquals(FrequencyMaterialRules.amplitudeFactor(6.0), result, 1.0e-12);
         assertEquals(1, metalSegments.size());

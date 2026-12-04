@@ -184,33 +184,13 @@ final class FrequencySpatialIndex<T> {
             double maxY = Math.floor((y + radiusMeters) / CELL_METERS);
             double maxZ = Math.floor((z + radiusMeters) / CELL_METERS);
 
-            if (!fitsCellCoordinate(minX) || !fitsCellCoordinate(minY) || !fitsCellCoordinate(minZ) || !fitsCellCoordinate(maxX) || !fitsCellCoordinate(maxY) || !fitsCellCoordinate(maxZ)) {
+            if (scansAllCells(minX, minY, minZ, maxX, maxY, maxZ)) {
                 scanAll(x, y, z, radiusMeters, consumer);
                 return;
             }
 
-            int x0 = (int) minX;
-            int y0 = (int) minY;
-            int z0 = (int) minZ;
-
-            int x1 = (int) maxX;
-            int y1 = (int) maxY;
-            int z1 = (int) maxZ;
-
-            long nx = (long) x1 - x0 + 1;
-            long ny = (long) y1 - y0 + 1;
-            long nz = (long) z1 - z0 + 1;
-
-            if (nx > MAX_ENUMERATED_CELLS || ny > MAX_ENUMERATED_CELLS || nz > MAX_ENUMERATED_CELLS) {
-                scanAll(x, y, z, radiusMeters, consumer);
-                return;
-            }
-
-            long cellCount = nx * ny * nz;
-            if (cellCount > MAX_ENUMERATED_CELLS || cellCount * 2 >= entries.size()) {
-                scanAll(x, y, z, radiusMeters, consumer);
-                return;
-            }
+            int x0 = (int) minX, y0 = (int) minY, z0 = (int) minZ;
+            int x1 = (int) maxX, y1 = (int) maxY, z1 = (int) maxZ;
 
             Cell lookup = new Cell(0, 0, 0);
             for (long cx = x0; cx <= x1; cx++) {
@@ -236,6 +216,20 @@ final class FrequencySpatialIndex<T> {
         } finally {
             activeQueries--;
         }
+    }
+
+    boolean scansAll(double x, double y, double z, double radius) {
+        return scansAllCells(Math.floor((x - radius) / CELL_METERS), Math.floor((y - radius) / CELL_METERS), Math.floor((z - radius) / CELL_METERS), Math.floor((x + radius) / CELL_METERS), Math.floor((y + radius) / CELL_METERS), Math.floor((z + radius) / CELL_METERS));
+    }
+
+    private boolean scansAllCells(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
+        if (!fitsCellCoordinate(minX) || !fitsCellCoordinate(minY) || !fitsCellCoordinate(minZ) || !fitsCellCoordinate(maxX) || !fitsCellCoordinate(maxY) || !fitsCellCoordinate(maxZ)) return true;
+        long nx = (long) (int) maxX - (int) minX + 1;
+        long ny = (long) (int) maxY - (int) minY + 1;
+        long nz = (long) (int) maxZ - (int) minZ + 1;
+        if (nx > MAX_ENUMERATED_CELLS || ny > MAX_ENUMERATED_CELLS || nz > MAX_ENUMERATED_CELLS) return true;
+        long cellCount = nx * ny * nz;
+        return cellCount > MAX_ENUMERATED_CELLS || cellCount * 2 >= entries.size();
     }
 
     private void scanAll(double x, double y, double z, double radiusMeters, Consumer<? super T> consumer) {

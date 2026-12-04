@@ -64,15 +64,10 @@ class WaveBoundaryAccumulatorTest {
     void scannerFeedsExistingBoundaryPhysics() {
         var path = new WaveBoundaryAccumulator();
 
-        int count = MaterialBoundaryScanner.scan(
-                0.5, 0.5, 0.5,
-                3.5, 0.5, 0.5,
-                (x, y, z) -> x == 1 || x == 2 ? STONE : AIR,
-                (from, to, fraction, axes) -> {
-                    assertEquals(MaterialBoundaryScanner.X_AXIS, axes);
-                    path.crossNormal(from, to, true);
-                }
-        );
+        int count = MaterialBoundaryScanner.scan(0.5, 0.5, 0.5, 3.5, 0.5, 0.5, (x, y, z) -> x == 1 || x == 2 ? STONE : AIR, (from, to, fraction, axes) -> {
+            assertEquals(MaterialBoundaryScanner.X_AXIS, axes);
+            path.crossNormal(from, to, true);
+        });
 
         assertEquals(2, count);
         assertEquals(2, path.boundaryCount());

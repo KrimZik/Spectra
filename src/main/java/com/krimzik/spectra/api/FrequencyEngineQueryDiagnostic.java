@@ -106,8 +106,7 @@ public final class FrequencyEngineQueryDiagnostic {
     private static String locationType(Entity entity) {
         SableCompanion companion = SableCompanion.INSTANCE;
 
-        if (companion.getContaining(
-                entity.level(), entity.position()) != null) {
+        if (companion.getContaining(entity.level(), entity.position()) != null) {
             return "PLOT";
         }
 
@@ -137,14 +136,7 @@ public final class FrequencyEngineQueryDiagnostic {
 
             DistanceCheck distanceCheck = verifyEachDistance(engine, receiver, level, receiverPos);
 
-            player.sendSystemMessage(Component.literal(String.format(
-                    Locale.ROOT,
-                    "[FreqQuery] N=%d Checked=%d Failures=%d MaxError=%.3e",
-                    count,
-                    distanceCheck.checked(),
-                    distanceCheck.failures(),
-                    distanceCheck.maxError()
-            )));
+            player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[FreqQuery] N=%d Checked=%d Failures=%d MaxError=%.3e", count, distanceCheck.checked(), distanceCheck.failures(), distanceCheck.maxError())));
 
             if (distanceCheck.checked() != count || distanceCheck.failures() != 0) {
                 player.sendSystemMessage(Component.literal("[FreqQuery] Per-emitter distance verification failed."));
@@ -177,25 +169,11 @@ public final class FrequencyEngineQueryDiagnostic {
             double directReception = timings[Mode.DIRECT_RECEPTION.ordinal()];
             double window = timings[Mode.FINITE_WINDOW.ordinal()];
 
-            player.sendSystemMessage(Component.literal(String.format(
-                    Locale.ROOT,
-                    "[FreqQuery] N=%d Lookup=%.2f us | Spatial=%.2f us | Reception=%.2f us",
-                    count, lookup, spatial, reception
-            )));
+            player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[FreqQuery] N=%d Lookup=%.2f us | Spatial=%.2f us | Reception=%.2f us", count, lookup, spatial, reception)));
 
-            player.sendSystemMessage(Component.literal(String.format(
-                    Locale.ROOT,
-                    "[FreqQuery] N=%d DirectSpatial=%.2f us | DirectReception=%.2f us | Window=%.2f us",
-                    count, directSpatial, directReception, window
-            )));
+            player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[FreqQuery] N=%d DirectSpatial=%.2f us | DirectReception=%.2f us | Window=%.2f us", count, directSpatial, directReception, window)));
 
-            player.sendSystemMessage(Component.literal(String.format(
-                    Locale.ROOT,
-                    "[FreqQuery] N=%d Verified=true | SpatialSpeedup=%.2fx | ReceptionSpeedup=%.2fx",
-                    count,
-                    spatial > 0.0 ? directSpatial / spatial : Double.NaN,
-                    reception > 0.0 ? directReception / reception : Double.NaN
-            )));
+            player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[FreqQuery] N=%d Verified=true | SpatialSpeedup=%.2fx | ReceptionSpeedup=%.2fx", count, spatial > 0.0 ? directSpatial / spatial : Double.NaN, reception > 0.0 ? directReception / reception : Double.NaN)));
         } finally {
             engine.shutdown();
         }
@@ -255,64 +233,46 @@ public final class FrequencyEngineQueryDiagnostic {
         result.reset();
 
         switch (mode) {
-            case LOOKUP -> engine.forEachMatching(
-                    receiver,
-                    (emitter, signal) -> {
-                        result.sum += signal.amplitude();
-                        result.count++;
-                    }
-            );
+            case LOOKUP -> engine.forEachMatching(receiver, (emitter, signal) -> {
+                result.sum += signal.amplitude();
+                result.count++;
+            });
 
-            case CACHED_DISTANCE -> engine.forEachMatchingInRange(
-                    receiver,
-                    RANGE,
-                    (emitter, signal, distanceSquared) -> {
-                        result.sum += distanceSquared;
-                        result.count++;
-                    }
-            );
+            case CACHED_DISTANCE -> engine.forEachMatchingInRange(receiver, RANGE, (emitter, signal, distanceSquared) -> {
+                result.sum += distanceSquared;
+                result.count++;
+            });
 
-            case DIRECT_DISTANCE -> engine.forEachMatching(
-                    receiver,
-                    (emitter, signal) -> {
-                        double distanceSquared = FrequencySpace.distanceSquaredMeters(level, emitter.position(), receiverPos);
+            case DIRECT_DISTANCE -> engine.forEachMatching(receiver, (emitter, signal) -> {
+                double distanceSquared = FrequencySpace.distanceSquaredMeters(level, emitter.position(), receiverPos);
 
-                        if (!(distanceSquared <= RANGE_SQUARED)) {
-                            return;
-                        }
+                if (!(distanceSquared <= RANGE_SQUARED)) {
+                    return;
+                }
 
-                        result.sum += distanceSquared;
-                        result.count++;
-                    }
-            );
+                result.sum += distanceSquared;
+                result.count++;
+            });
 
-            case CACHED_RECEPTION -> engine.forEachReceivedInRange(
-                    receiver,
-                    RANGE,
-                    (emitter, signal, distanceSquared,
-                     amplitude, travelTime, receivedPhase) -> {
-                        result.sum += amplitude + travelTime;
-                        result.count++;
-                    }
-            );
+            case CACHED_RECEPTION -> engine.forEachReceivedInRange(receiver, RANGE, (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {
+                result.sum += amplitude + travelTime;
+                result.count++;
+            });
 
-            case DIRECT_RECEPTION -> engine.forEachMatching(
-                    receiver,
-                    (emitter, signal) -> {
-                        double distanceSquared = FrequencySpace.distanceSquaredMeters(level, emitter.position(), receiverPos);
+            case DIRECT_RECEPTION -> engine.forEachMatching(receiver, (emitter, signal) -> {
+                double distanceSquared = FrequencySpace.distanceSquaredMeters(level, emitter.position(), receiverPos);
 
-                        if (!(distanceSquared <= RANGE_SQUARED)) {
-                            return;
-                        }
+                if (!(distanceSquared <= RANGE_SQUARED)) {
+                    return;
+                }
 
-                        double distance = Math.sqrt(distanceSquared);
-                        double amplitude = FrequencyPropagation.amplitudeAtDistance(signal.amplitude(), distance);
-                        double travelTime = FrequencyPropagation.travelTimeSeconds(distance, signal.propagationSpeed());
+                double distance = Math.sqrt(distanceSquared);
+                double amplitude = FrequencyPropagation.amplitudeAtDistance(signal.amplitude(), distance);
+                double travelTime = FrequencyPropagation.travelTimeSeconds(distance, signal.propagationSpeed());
 
-                        result.sum += amplitude + travelTime;
-                        result.count++;
-                    }
-            );
+                result.sum += amplitude + travelTime;
+                result.count++;
+            });
 
             case FINITE_WINDOW -> {
                 result.sum = engine.sampleInterferenceWindowMeanSquareInRange(receiver, RANGE, tick, WINDOW_SECONDS);

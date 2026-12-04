@@ -34,8 +34,7 @@ class FrequencyAutomaticDopplerEngineTest extends FrequencyEngineFixture {
         when(server.getTickCount()).thenReturn(123);
         AtomicLong gameTick = new AtomicLong(123);
         when(level.getGameTime()).thenAnswer(invocation -> gameTick.get());
-        try (var space = mockWorldSpace(level); var config = mockStatic(FrequencyMaterialConfig.class);
-             var material = mockStatic(FrequencyMaterialAttenuation.class)) {
+        try (var space = mockWorldSpace(level); var config = mockStatic(FrequencyMaterialConfig.class); var material = mockStatic(FrequencyMaterialAttenuation.class)) {
             config.when(FrequencyMaterialConfig::reflectionEnabled).thenReturn(false);
             config.when(FrequencyMaterialConfig::workerThreads).thenReturn(0);
             material.when(FrequencyMaterialAttenuation::enabled).thenReturn(false);
@@ -96,10 +95,10 @@ class FrequencyAutomaticDopplerEngineTest extends FrequencyEngineFixture {
                 return signal;
             }
         };
+
         double shifted = 1000.0 * (300.0 / 330.0);
         var receiver = new TestReceiver(shifted, 0.001);
-        try (var space = mockWorldSpace(level); var config = mockStatic(FrequencyMaterialConfig.class);
-             var material = mockStatic(FrequencyMaterialAttenuation.class)) {
+        try (var space = mockWorldSpace(level); var config = mockStatic(FrequencyMaterialConfig.class); var material = mockStatic(FrequencyMaterialAttenuation.class)) {
             config.when(FrequencyMaterialConfig::reflectionEnabled).thenReturn(false);
             material.when(FrequencyMaterialAttenuation::enabled).thenReturn(false);
             engine.register(emitter);

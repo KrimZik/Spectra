@@ -547,7 +547,6 @@ public final class FrequencyDopplerDiagnostic {
             return ticks >= TOTAL_TICKS;
         }
 
-
         private FrequencyMotionSnapshot historyAtTick(long tick) {
             int slot = (int) tick & 7;
             return historyTicks[slot] == tick ? history[slot] : null;
@@ -581,14 +580,7 @@ public final class FrequencyDopplerDiagnostic {
             double u = sampleTick - beforeTick;
 
             if (!hermite) {
-                return new FrequencyMotionSnapshot(
-                        Math.fma(u, after.x() - before.x(), before.x()),
-                        Math.fma(u, after.y() - before.y(), before.y()),
-                        Math.fma(u, after.z() - before.z(), before.z()),
-                        Math.fma(u, after.vx() - before.vx(), before.vx()),
-                        Math.fma(u, after.vy() - before.vy(), before.vy()),
-                        Math.fma(u, after.vz() - before.vz(), before.vz())
-                );
+                return new FrequencyMotionSnapshot(Math.fma(u, after.x() - before.x(), before.x()), Math.fma(u, after.y() - before.y(), before.y()), Math.fma(u, after.z() - before.z(), before.z()), Math.fma(u, after.vx() - before.vx(), before.vx()), Math.fma(u, after.vy() - before.vy(), before.vy()), Math.fma(u, after.vz() - before.vz(), before.vz()));
             }
 
             double u2 = u * u;
@@ -602,14 +594,7 @@ public final class FrequencyDopplerDiagnostic {
             double dh10 = 3.0 * u2 - 4.0 * u + 1.0;
             double dh11 = 3.0 * u2 - 2.0 * u;
 
-            return new FrequencyMotionSnapshot(
-                    hermitePosition(before.x(), after.x(), before.vx(), after.vx(), h01, h10dt, h11dt),
-                    hermitePosition(before.y(), after.y(), before.vy(), after.vy(), h01, h10dt, h11dt),
-                    hermitePosition(before.z(), after.z(), before.vz(), after.vz(), h01, h10dt, h11dt),
-                    hermiteVelocity(before.x(), after.x(), before.vx(), after.vx(), dh01, dh10, dh11),
-                    hermiteVelocity(before.y(), after.y(), before.vy(), after.vy(), dh01, dh10, dh11),
-                    hermiteVelocity(before.z(), after.z(), before.vz(), after.vz(), dh01, dh10, dh11)
-            );
+            return new FrequencyMotionSnapshot(hermitePosition(before.x(), after.x(), before.vx(), after.vx(), h01, h10dt, h11dt), hermitePosition(before.y(), after.y(), before.vy(), after.vy(), h01, h10dt, h11dt), hermitePosition(before.z(), after.z(), before.vz(), after.vz(), h01, h10dt, h11dt), hermiteVelocity(before.x(), after.x(), before.vx(), after.vx(), dh01, dh10, dh11), hermiteVelocity(before.y(), after.y(), before.vy(), after.vy(), dh01, dh10, dh11), hermiteVelocity(before.z(), after.z(), before.vz(), after.vz(), dh01, dh10, dh11));
         }
 
         private static double hermitePosition(double p0, double p1, double v0, double v1, double h01, double h10dt, double h11dt) {
@@ -657,9 +642,7 @@ public final class FrequencyDopplerDiagnostic {
             for (int i = 0; i < 36; i++) {
                 double mid = (low + high) * 0.5;
 
-                double gap = historicalGap(
-                        tick, mid, receiverMotion, hermite
-                );
+                double gap = historicalGap(tick, mid, receiverMotion, hermite);
 
                 if (!Double.isFinite(gap)) {
                     return null;

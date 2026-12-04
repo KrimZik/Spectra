@@ -102,14 +102,13 @@ class WavePathSolverTest {
         var surfaces = List.of(new WavePathSolver.Surface(p(0, 0, 0), p(0, 1, 0), p(1, 0, 0), p(0, 0, 1), 20, 20, 1.0), new WavePathSolver.Surface(p(0, -1, 0), p(0, 1, 0), p(1, 0, 0), p(0, 0, 1), 20, 20, 0.7));
         var baseline = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 3, surfaces, (a, b) -> 1.0);
         AtomicInteger calls = new AtomicInteger();
-        var nested = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 3,
-                surfaces, (a, b) -> {
-                    if (calls.getAndIncrement() == 1) {
-                        var inner = WavePathSolver.evaluate(p(-1, 2, 0), p(1, 2, 0), 100.0, 300.0, 1.0, 0.0, 3, surfaces, (c, d) -> 1.0);
-                        assertTrue(inner.paths() > 1);
-                    }
-                    return 1.0;
-                });
+        var nested = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 3, surfaces, (a, b) -> {
+            if (calls.getAndIncrement() == 1) {
+                var inner = WavePathSolver.evaluate(p(-1, 2, 0), p(1, 2, 0), 100.0, 300.0, 1.0, 0.0, 3, surfaces, (c, d) -> 1.0);
+                assertTrue(inner.paths() > 1);
+            }
+            return 1.0;
+        });
         assertEquals(baseline.paths(), nested.paths());
         assertEquals(baseline.amplitude(), nested.amplitude(), 1.0e-12);
         assertEquals(baseline.power(), nested.power(), 1.0e-12);

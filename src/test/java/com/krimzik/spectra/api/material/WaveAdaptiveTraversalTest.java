@@ -53,8 +53,7 @@ class WaveAdaptiveTraversalTest {
     }
 
     private static double loss(FrequencyMaterialWorldSnapshot snapshot, double[] p, boolean adaptive) {
-        return FrequencyMaterialAttenuation.snapshotWaveLossDb(snapshot, p[0], p[1], p[2], p[3], p[4], p[5],
-                Double.NaN, FrequencyMaterialRules.frequencyLossLookup(FREQUENCY), adaptive);
+        return FrequencyMaterialAttenuation.snapshotWaveLossDb(snapshot, p[0], p[1], p[2], p[3], p[4], p[5], Double.NaN, FrequencyMaterialRules.frequencyLossLookup(FREQUENCY), adaptive);
     }
 
     @Test

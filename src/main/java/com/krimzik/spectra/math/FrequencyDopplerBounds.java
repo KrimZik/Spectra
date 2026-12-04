@@ -16,18 +16,7 @@ public final class FrequencyDopplerBounds {
     }
 
     public static Range candidateRange(double tunedFrequencyHz, double toleranceHz, double minPropagationSpeed, double maxEmitterSpeed, double maxReceiverSpeed) {
-        if (!Double.isFinite(tunedFrequencyHz)
-                || tunedFrequencyHz <= 0.0
-                || !Double.isFinite(toleranceHz)
-                || toleranceHz < 0.0
-                || !Double.isFinite(minPropagationSpeed)
-                || minPropagationSpeed <= 0.0
-                || !Double.isFinite(maxEmitterSpeed)
-                || maxEmitterSpeed < 0.0
-                || maxEmitterSpeed >= minPropagationSpeed
-                || !Double.isFinite(maxReceiverSpeed)
-                || maxReceiverSpeed < 0.0
-                || maxReceiverSpeed >= minPropagationSpeed) {
+        if (!Double.isFinite(tunedFrequencyHz) || tunedFrequencyHz <= 0.0 || !Double.isFinite(toleranceHz) || toleranceHz < 0.0 || !Double.isFinite(minPropagationSpeed) || minPropagationSpeed <= 0.0 || !Double.isFinite(maxEmitterSpeed) || maxEmitterSpeed < 0.0 || maxEmitterSpeed >= minPropagationSpeed || !Double.isFinite(maxReceiverSpeed) || maxReceiverSpeed < 0.0 || maxReceiverSpeed >= minPropagationSpeed) {
             throw new IllegalArgumentException("Invalid Doppler search parameters");
         }
 

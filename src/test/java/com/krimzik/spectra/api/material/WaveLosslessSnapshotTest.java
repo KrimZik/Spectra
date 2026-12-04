@@ -56,6 +56,12 @@ class WaveLosslessSnapshotTest {
                     accepted++;
                     double factor = FrequencyMaterialAttenuation.factorSnapshotWavePath(snapshot, a.x(), a.y(), a.z(), x, y, z, b.x(), b.y(), b.z(), lookup);
                     assertEquals(1.0, factor, 0.0);
+                    var bounce = p(x, y, z);
+                    assertTrue(region.containsSegment(a, bounce));
+                    var accelerated = new SnapshotWaveTransmission(snapshot, 915e6, region);
+                    var reference = new SnapshotWaveTransmission(snapshot, 915e6, null);
+                    assertEquals(reference.factor(a, bounce, a.distanceTo(bounce)), accelerated.factor(a, bounce, a.distanceTo(bounce)), 0.0);
+                    assertEquals(reference.factor(bounce, b, bounce.distanceTo(b)), accelerated.factor(bounce, b, bounce.distanceTo(b)), 0.0);
                 }
             }
             assertTrue(accepted > 3000, "Proof never accelerates enough valid wall reflections: " + accepted);

@@ -43,18 +43,9 @@ public class FrequencyDopplerEngineTest {
 
         List<Double> received = new ArrayList<>();
 
-        engine.forEachDopplerMatchingInRange(
-                new TestReceiver(440.0, 0.001),
-                snapshot(100, 0),
-                200.0,
-                343.0,
-                40.0,
-                0.0,
-                source -> snapshot(0, speed),
-                (source, signal, distanceSquared, receivedHz) -> {
-                    assertSame(emitter, source);assertEquals(480.0, signal.frequencyHz());assertEquals(10000.0, distanceSquared);received.add(receivedHz);
-                }
-        );
+        engine.forEachDopplerMatchingInRange(new TestReceiver(440.0, 0.001), snapshot(100, 0), 200.0, 343.0, 40.0, 0.0, source -> snapshot(0, speed), (source, signal, distanceSquared, receivedHz) -> {
+            assertSame(emitter, source);assertEquals(480.0, signal.frequencyHz());assertEquals(10000.0, distanceSquared);received.add(receivedHz);
+        });
 
         assertEquals(1, received.size());
         assertEquals(440.0, received.getFirst(), 0.001);
@@ -66,16 +57,7 @@ public class FrequencyDopplerEngineTest {
 
         AtomicInteger matches = new AtomicInteger();
 
-        engine.forEachDopplerMatchingInRange(
-                new TestReceiver(440.0, 0.001),
-                snapshot(100, 0),
-                200.0,
-                343.0,
-                40.0,
-                0.0,
-                source -> snapshot(0, 0),
-                (source, signal, distanceSquared, receivedHz) -> matches.incrementAndGet()
-        );
+        engine.forEachDopplerMatchingInRange(new TestReceiver(440.0, 0.001), snapshot(100, 0), 200.0, 343.0, 40.0, 0.0, source -> snapshot(0, 0), (source, signal, distanceSquared, receivedHz) -> matches.incrementAndGet());
 
         assertEquals(0, matches.get());
     }
@@ -88,18 +70,9 @@ public class FrequencyDopplerEngineTest {
 
         AtomicInteger matches = new AtomicInteger();
 
-        engine.forEachDopplerMatchingInRange(
-                new TestReceiver(expectedHz, 0.001),
-                snapshot(100, 20),
-                200.0,
-                343.0,
-                0.0,
-                30.0,
-                source -> snapshot(0, 0),
-                (source, signal, distanceSquared, receivedHz) -> {
-                    assertEquals(expectedHz, receivedHz, 0.001);matches.incrementAndGet();
-                }
-        );
+        engine.forEachDopplerMatchingInRange(new TestReceiver(expectedHz, 0.001), snapshot(100, 20), 200.0, 343.0, 0.0, 30.0, source -> snapshot(0, 0), (source, signal, distanceSquared, receivedHz) -> {
+            assertEquals(expectedHz, receivedHz, 0.001);matches.incrementAndGet();
+        });
 
         assertEquals(1, matches.get());
     }
@@ -110,16 +83,7 @@ public class FrequencyDopplerEngineTest {
 
         AtomicInteger matches = new AtomicInteger();
 
-        engine.forEachDopplerMatchingInRange(
-                new TestReceiver(440.0, 0.001),
-                snapshot(100, 0),
-                50.0,
-                343.0,
-                40.0,
-                0.0,
-                source -> snapshot(0, 0),
-                (source, signal, distanceSquared, receivedHz) -> matches.incrementAndGet()
-        );
+        engine.forEachDopplerMatchingInRange(new TestReceiver(440.0, 0.001), snapshot(100, 0), 50.0, 343.0, 40.0, 0.0, source -> snapshot(0, 0), (source, signal, distanceSquared, receivedHz) -> matches.incrementAndGet());
 
         assertEquals(0, matches.get());
     }
@@ -130,19 +94,10 @@ public class FrequencyDopplerEngineTest {
 
         AtomicInteger captures = new AtomicInteger();
 
-        engine.forEachDopplerMatchingInRange(
-                new TestReceiver(440.0, 1.0),
-                snapshot(100, 0),
-                200.0,
-                343.0,
-                40.0,
-                0.0,
-                source -> {
-                    captures.incrementAndGet();
-                    return snapshot(0, 0);
-                },
-                (source, signal, distanceSquared, receivedHz) -> fail("Unrelated frequency was returned")
-        );
+        engine.forEachDopplerMatchingInRange(new TestReceiver(440.0, 1.0), snapshot(100, 0), 200.0, 343.0, 40.0, 0.0, source -> {
+            captures.incrementAndGet();
+            return snapshot(0, 0);
+        }, (source, signal, distanceSquared, receivedHz) -> fail("Unrelated frequency was returned"));
 
         assertEquals(0, captures.get());
     }
@@ -152,19 +107,7 @@ public class FrequencyDopplerEngineTest {
         TestEmitter emitter = new TestEmitter(440.0);
         FrequencyRegistration registration = engine.register(emitter);
 
-        assertThrows(
-                IllegalStateException.class,
-                () -> engine.forEachDopplerMatchingInRange(
-                        new TestReceiver(440.0, 0.001),
-                        snapshot(100, 0),
-                        200.0,
-                        343.0,
-                        40.0,
-                        0.0,
-                        source -> snapshot(0, 0),
-                        (source, signal, distanceSquared, receivedHz) -> registration.close()
-                )
-        );
+        assertThrows(IllegalStateException.class, () -> engine.forEachDopplerMatchingInRange(new TestReceiver(440.0, 0.001), snapshot(100, 0), 200.0, 343.0, 40.0, 0.0, source -> snapshot(0, 0), (source, signal, distanceSquared, receivedHz) -> registration.close()));
 
         assertEquals(1, engine.emitterCount());
         registration.close();

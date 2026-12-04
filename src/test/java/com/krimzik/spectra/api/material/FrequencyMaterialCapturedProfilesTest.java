@@ -35,4 +35,27 @@ class FrequencyMaterialCapturedProfilesTest {
             FrequencyMaterialRules.replaceOverrides(List.of());
         }
     }
+
+    @Test
+    void reflectionLossKeysMatchOnlyEquivalentCapturedLossProfiles() {
+        ResourceLocation material = ResourceLocation.parse("test:sample");
+        var flat = new FrequencyMaterialFrequencyCurve(new double[]{100, 1000}, new double[]{2, 2});
+        var changing = new FrequencyMaterialFrequencyCurve(new double[]{100, 1000}, new double[]{2, 4});
+        try {
+            FrequencyMaterialRules.replaceMaterials(List.of(), Map.of(material, new FrequencyMaterialRules.Properties(1.0, null, null, flat)));
+            Object low = FrequencyMaterialRules.reflectionLossKey(100, true);
+            assertEquals(low, FrequencyMaterialRules.reflectionLossKey(1000, true));
+            assertEquals(low.hashCode(), FrequencyMaterialRules.reflectionLossKey(500, true).hashCode());
+            var captured = FrequencyMaterialRules.captureFrequencyProfiles();
+            FrequencyMaterialRules.replaceMaterials(List.of(), Map.of(material, new FrequencyMaterialRules.Properties(1.0, null, null, changing)));
+            assertNotEquals(FrequencyMaterialRules.reflectionLossKey(100, true), FrequencyMaterialRules.reflectionLossKey(1000, true));
+            assertNotEquals(low, FrequencyMaterialRules.reflectionLossKey(100, true));
+            assertEquals(FrequencyMaterialRules.reflectionLossKey(100, false), FrequencyMaterialRules.reflectionLossKey(1000, false));
+            FrequencyMaterialRules.useCapturedFrequencyProfiles(captured);
+            assertEquals(low, FrequencyMaterialRules.reflectionLossKey(1000, true));
+        } finally {
+            FrequencyMaterialRules.clearCapturedFrequencyProfiles();
+            FrequencyMaterialRules.replaceOverrides(List.of());
+        }
+    }
 }

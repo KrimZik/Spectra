@@ -36,8 +36,7 @@ public final class FrequencySpectrum {
         return Math.max(0.0, 1.0 - (distance - halfWidth) / skirtHz);
     }
 
-    public static double receivedPowerFraction(double transmitterCenterHz, double transmitterBandwidthHz,
-                                               double receiverCenterHz, double receiverBandwidthHz, double skirtHz) {
+    public static double receivedPowerFraction(double transmitterCenterHz, double transmitterBandwidthHz, double receiverCenterHz, double receiverBandwidthHz, double skirtHz) {
         validate(transmitterCenterHz, transmitterBandwidthHz);
         validate(receiverCenterHz, receiverBandwidthHz);
         if (!Double.isFinite(skirtHz) || skirtHz < 0.0) throw new IllegalArgumentException("Invalid receiver filter skirt");

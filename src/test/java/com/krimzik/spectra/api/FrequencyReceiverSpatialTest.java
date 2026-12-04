@@ -101,7 +101,6 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
         System.out.println("movement=PASS " + "retuning=PASS cleanup=PASS");
     }
 
-
     @Test
     void sableReceiverSpatialSnapshotsUseWorldProjection() {
         UUID ship = UUID.randomUUID();
@@ -167,7 +166,6 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
 
         System.out.println("sableProjection=PASS " + "shipCleanup=PASS");
     }
-
 
     @Test
     void liveDiscoveryDoesNotTrustStaleSpatialSnapshots() {
@@ -244,7 +242,6 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
 
         System.out.println("staleSnapshotFallback=PASS");
     }
-
 
     @Test
     void liveEmitterDiscoveryTracksSableWorldMovement() {
@@ -351,7 +348,6 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
         System.out.println("movingSableTxRx=PASS " + "retuning=PASS transmissionState=PASS");
     }
 
-
     @Test
     void liveDiscoveryRejectsMutationDuringCallbacks() {
         TestReceiver receiver = new TestReceiver(440.0, 0.0);
@@ -376,7 +372,6 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
 
         System.out.println("mutationProtection=PASS");
     }
-
 
     @Test
     void spatialRefreshQueueRespectsBudgetsAndMovement() {
@@ -711,8 +706,7 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
         engine.onEntityLeave(owner);
 
         assertEquals(0, engine.receiverCount());
-        assertEquals(
-                0, engine.pendingReceiverWorldPositionRefreshCount());
+        assertEquals(0, engine.pendingReceiverWorldPositionRefreshCount());
 
         subscription.close();
         registration.close();
@@ -767,7 +761,6 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
 
         System.out.println("ownerLookup=PASS " + "lastReceiverCleanup=PASS");
     }
-
 
     @Test
     void sablePoseObserverDetectsChangesWithoutUnnecessaryRefresh() {
@@ -852,7 +845,6 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
         System.out.println("rotation=PASS " + "translation=PASS " + "scale=PASS pivot=PASS " + "stationarySkip=PASS");
     }
 
-
     @Test
     void sablePoseObserverReleasesUnregisteredShipHistory() {
         UUID ship = UUID.randomUUID();
@@ -928,7 +920,6 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
         System.out.println("initialIndexing=PASS " + "tickBudget=PASS cleanup=PASS");
     }
 
-
     @Test
     void tickRefreshRetriesFailureWithoutStarvingOtherReceivers() {
         final class UnavailableReceiver implements FrequencyReceiver {
@@ -996,7 +987,6 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
 
         System.out.println("failureIsolation=PASS " + "retry=PASS noStarvation=PASS");
     }
-
 
     @Test
     void hybridUsesFixedSnapshotsWithoutMissingMovingReceivers() {
@@ -1074,8 +1064,7 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
             found.clear();
             space.clearInvocations();
 
-            engine.forEachReceiverSubscribedHybridInRange(
-                    440.0, fixed.location, 0.0, found::add);
+            engine.forEachReceiverSubscribedHybridInRange(440.0, fixed.location, 0.0, found::add);
 
             assertEquals(1, found.size());
             assertSame(fixed, found.getFirst());
@@ -1093,7 +1082,6 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
 
         System.out.println("fixedFastPath=PASS " + "movingFallback=PASS " + "dirtyFallback=PASS cleanup=PASS");
     }
-
 
     @Test
     void hybridRetunesFixedReceiversAndKeepsShipsLive() {
@@ -1173,7 +1161,6 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
         System.out.println("retuning=PASS " + "sableLiveFallback=PASS cleanup=PASS");
     }
 
-
     @Test
     void dynamicReceiversDoNotAutomaticallyBuildSpatialSnapshots() {
         TestReceiver receiver = new TestReceiver(440.0, 0.0);
@@ -1209,7 +1196,6 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
         assertEquals(0, engine.receiverCount());
         assertEquals(0, engine.subscribedReceiverCount());
     }
-
 
     @Test
     void liveOnlyEntityReceiversSkipPositionSampling() {

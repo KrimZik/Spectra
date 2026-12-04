@@ -243,16 +243,7 @@ class FrequencyEngineQueryBenchmarkTest {
                             assertTrue(Double.isFinite(blackhole));
 
                             double bytesPerQuery = memory == null ? -1.0 : allocated / (double) (timings.length * batches * receiverCount);
-                            System.out.printf(
-                                    Locale.ROOT,
-                                    "[FREQ] emitters=%d scenario=%s " + "nearby=%d receivers=%d stage=%s " + "median=%.3f us/query " + "allocated=%.1f bytes/query%n",
-                                    emitterCount,
-                                    scenario,
-                                    expectedNearby,
-                                    receiverCount,
-                                    stage,
-                                    timings[timings.length / 2],
-                                    bytesPerQuery);
+                            System.out.printf(Locale.ROOT, "[FREQ] emitters=%d scenario=%s " + "nearby=%d receivers=%d stage=%s " + "median=%.3f us/query " + "allocated=%.1f bytes/query%n", emitterCount, scenario, expectedNearby, receiverCount, stage, timings[timings.length / 2], bytesPerQuery);
                         }
                     }
 

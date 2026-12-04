@@ -165,6 +165,7 @@ public final class FrequencyMaterialWorldSnapshot {
         if (saved.snapshot() != null) {
             return section instanceof FrequencyMaterialSectionAccess access && access.spectra$materialSnapshotCurrent(server, saved.snapshot());
         }
+
         return section == null || saved.onlyAir() == section.hasOnlyAir();
     }
 

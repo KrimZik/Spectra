@@ -26,6 +26,7 @@ public final class WaveMultipathMath {
             if (amplitude == 0.0) {
                 return;
             }
+
             double phase = Double.isFinite(carrierFrequencyHz * delaySeconds)
                     ? FrequencyMath.phaseAtTime(carrierFrequencyHz, 0.0, phaseOffsetRadians, delaySeconds) : Double.NaN;
             real = Math.fma(amplitude, Math.cos(phase), real);

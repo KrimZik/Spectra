@@ -7,7 +7,6 @@ import dev.ryanhcode.sable.companion.SubLevelAccess;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -181,7 +180,7 @@ public final class MinecraftCombinedWavePath implements FrequencyMaterialAttenua
         }
     }
 
-    double factorSnapshotProfiled(FrequencyMaterialWorldSnapshot snapshot, Vec3 start, Vec3 end, double frequencyHz, FrequencySableReceptionSnapshot.SampleTimings timings) {
+    double factorSnapshotProfiled(FrequencyMaterialWorldSnapshot snapshot, Vec3 start, Vec3 end, double frequencyHz, double distanceMeters, FrequencySableReceptionSnapshot.SampleTimings timings) {
         SnapshotWorkspace workspace = snapshotWorkspaces.get();
 
         if (workspace.busy) {
@@ -194,7 +193,7 @@ public final class MinecraftCombinedWavePath implements FrequencyMaterialAttenua
         try {
             long worldStarted = System.nanoTime();
 
-            double attenuation = FrequencyMaterialAttenuation.factorSnapshotWithMaterials(snapshot, start, end, workspace, Double.NaN, frequencyHz);
+            double attenuation = FrequencyMaterialAttenuation.factorSnapshotWithMaterials(snapshot, start, end, workspace, distanceMeters, frequencyHz);
 
             timings.worldNanos += System.nanoTime() - worldStarted - workspace.boundaryNanos;
             timings.waveNanos += workspace.boundaryNanos;

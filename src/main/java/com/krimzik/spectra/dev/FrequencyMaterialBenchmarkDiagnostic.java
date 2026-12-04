@@ -64,9 +64,7 @@ public final class FrequencyMaterialBenchmarkDiagnostic {
 
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
-        for (int sectionIndex = 0;
-             sectionIndex < sections.length;
-             sectionIndex++) {
+        for (int sectionIndex = 0; sectionIndex < sections.length; sectionIndex++) {
 
             LevelChunkSection section = sections[sectionIndex];
 

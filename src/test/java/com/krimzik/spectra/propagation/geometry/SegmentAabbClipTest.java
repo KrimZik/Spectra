@@ -7,13 +7,7 @@ class SegmentAabbClipTest {
     private static final double EPSILON = 1.0e-12;
 
     private static boolean clip(double x1, double y1, double z1, double x2, double y2, double z2, SegmentAabbClip.Interval result) {
-        return SegmentAabbClip.clip(
-                x1, y1, z1,
-                x2, y2, z2,
-                2.0, 0.0, 0.0,
-                4.0, 2.0, 2.0,
-                result
-        );
+        return SegmentAabbClip.clip(x1, y1, z1, x2, y2, z2, 2.0, 0.0, 0.0, 4.0, 2.0, 2.0, result);
     }
 
     @Test

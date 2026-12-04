@@ -5,6 +5,28 @@ final class FrequencyReceptionFreshness {
 
     private FrequencyReceptionFreshness() {}
 
+    static final class MotionExpiry {
+        private final long latestCaptureTick;
+        private final java.util.concurrent.atomic.AtomicInteger skippedPairs = new java.util.concurrent.atomic.AtomicInteger();
+        private volatile boolean cancelled;
+
+        MotionExpiry(long latestCaptureTick) {
+            this.latestCaptureTick = latestCaptureTick;
+        }
+
+        boolean stop(long observedTick, int remainingPairs) {
+            if (!cancelled) {
+                if (observedTick < latestCaptureTick || shipSampleWithinAge(latestCaptureTick, observedTick)) return false;
+                cancelled = true;
+            }
+            skippedPairs.addAndGet(remainingPairs);
+            return true;
+        }
+
+        boolean cancelled() { return cancelled; }
+        int skippedPairs() { return skippedPairs.get(); }
+    }
+
     static boolean shipSampleWithinAge(long capturedTick, long currentTick) {
         if (currentTick < capturedTick) return false;
         long age = currentTick - capturedTick;

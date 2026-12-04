@@ -15,6 +15,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.LongAdder;
+import com.krimzik.spectra.math.WaveLosslessRegion;
+import com.krimzik.spectra.math.StationaryReflectionCache;
 
 @ApiStatus.Internal
 public final class WaveMaterialGeometryCache {
@@ -25,9 +29,34 @@ public final class WaveMaterialGeometryCache {
     private static final int TILE_EDGE = 31;
     private final Map<Key, Entry> cached = new LinkedHashMap<>(16, 0.75f, true);
 
+    private final StationaryReflectionCache stationaryPaths = new StationaryReflectionCache();
+    private final ShipPreparationStats shipPreparation = new ShipPreparationStats();
+
+    static final class ShipPreparationStats {
+        final LongAdder localBuilds = new LongAdder(), localHits = new LongAdder();
+        final LongAdder shipPlaneBuilds = new LongAdder(), shipPlaneHits = new LongAdder();
+        final LongAdder combinedBuilds = new LongAdder(), combinedHits = new LongAdder();
+
+        String summary() {
+            return "localBuilds=" + localBuilds.sum() + " localHits=" + localHits.sum()
+                    + " shipPlaneBuilds=" + shipPlaneBuilds.sum() + " shipPlaneHits=" + shipPlaneHits.sum()
+                    + " combinedBuilds=" + combinedBuilds.sum() + " combinedHits=" + combinedHits.sum();
+        }
+    }
+
+    public String shipPreparationSummary() { return shipPreparation.summary(); }
+
+    public void useStationaryPaths(boolean enabled) { stationaryPaths.setEnabled(enabled); }
+
+    public void useReflectionGeometryTrace(boolean enabled) { stationaryPaths.setGeometryEnabled(enabled); }
+
+    public StationaryReflectionCache.Stats stationaryPathStats() { return stationaryPaths.stats(); }
+
     private final Map<ServerLevel, Scope> scopes = new WeakHashMap<>();
 
     private static final class Scope { volatile boolean active = true; }
+
+    private record ShipLossKey(double frequency, Object lossKey) {}
 
     private record Key(ServerLevel level, Bounds geometry, Bounds capture, MinecraftWaveMediumResolver resolver, double frequency, Bounds owned) {}
 
@@ -68,6 +97,12 @@ public final class WaveMaterialGeometryCache {
     record Prepared(WavePathSolver.PreparedSurfaces surfaces, int surfaceCount, int interfaces, int missingCells, int cells, WaveMaterialGeometry.CellGrid grid, List<WaveMaterialGeometry.CellGrid> tiles, List<WavePathSolver.Surface> rawSurfaces) {}
 
     public static final class Entry {
+        private final StationaryReflectionCache stationaryPaths;
+        private final ShipPreparationStats shipPreparation;
+        private final Object stationaryPathScope = new Object();
+        private final Map<Object, Object> shipScopes = new LinkedHashMap<>(8, 0.75f, true);
+        private final Map<Object, WaveReceptionReflection.PreparedShipGeometry> preparedShips = new LinkedHashMap<>(4, 0.75f, true);
+        private volatile WaveReceptionReflection.LocalGeometry localReflectionGeometry;
         private final ServerLevel level;
         private final Bounds geometryBounds;
         private final Scope scope;
@@ -79,8 +114,12 @@ public final class WaveMaterialGeometryCache {
         private volatile Prepared prepared;
         private Prepared priorPrepared;
         private volatile WaveMaterialLosslessIndex.Proof proof;
+        private final AtomicInteger reflectionProofUses = new AtomicInteger();
+        private volatile WaveLosslessRegion reflectionRegion;
 
-        private Entry(ServerLevel level, Bounds geometryBounds, Scope scope, MinecraftWaveMediumResolver resolver, double frequency, long revision, FrequencyMaterialWorldSnapshot snapshot, Prepared priorPrepared, WaveMaterialLosslessIndex.Proof proof, Bounds owned) {
+        private Entry(StationaryReflectionCache stationaryPaths, ShipPreparationStats shipPreparation, ServerLevel level, Bounds geometryBounds, Scope scope, MinecraftWaveMediumResolver resolver, double frequency, long revision, FrequencyMaterialWorldSnapshot snapshot, Prepared priorPrepared, WaveMaterialLosslessIndex.Proof proof, Bounds owned) {
+            this.stationaryPaths = stationaryPaths;
+            this.shipPreparation = shipPreparation;
             this.level = level;
             this.geometryBounds = geometryBounds;
             this.scope = scope;
@@ -94,6 +133,72 @@ public final class WaveMaterialGeometryCache {
         }
 
         public FrequencyMaterialWorldSnapshot snapshot() { return snapshot; }
+
+        StationaryReflectionCache.Paths stationaryPaths(WavePathSolver.PreparedSurfaces surfaces, WavePathGeometry.Point tx, WavePathGeometry.Point rx, double frequency, double amplitude, int maxPaths, int maxBounces) {
+            var geometry = prepared;
+            if (!stationaryPaths.enabled() || maxPaths < 2 || maxPaths > 8 || !(amplitude > 0.0) || !Double.isFinite(amplitude) || !scope.active || revision != FrequencyMaterialRules.revision() || geometry == null || geometry.missingCells() != 0 || surfaces != geometry.surfaces()) return null;
+            Object lossKey = FrequencyMaterialRules.reflectionLossKey(frequency, snapshot.enabled());
+            if (lossKey == null) return null;
+            return stationaryPaths.resolve(stationaryPathScope, tx, rx, amplitude, maxPaths, maxBounces, lossKey, surfaces, () -> new SnapshotWaveTransmission(snapshot, frequency, reflectionRegion(tx, rx)), lossKey instanceof FrequencyMaterialRules.ReflectionLossKey);
+        }
+
+        Object stationaryShipScope(Object state) {
+            synchronized (shipScopes) {
+                Object token = shipScopes.get(state);
+                if (token != null) return token;
+                token = new Object();
+                shipScopes.put(state, token);
+                while (shipScopes.size() > 8) shipScopes.remove(shipScopes.keySet().iterator().next());
+                return token;
+            }
+        }
+
+        StationaryReflectionCache.Paths stationaryShipPaths(Object shipScope, WavePathSolver.PreparedSurfaces surfaces, WavePathGeometry.Point tx, WavePathGeometry.Point rx, double frequency, double amplitude, int maxPaths, int maxBounces, java.util.function.Supplier<WavePathSolver.PathTransmission> transmission) {
+            if (!stationaryPaths.enabled() || shipScope == null || maxPaths < 2 || maxPaths > 8 || !(amplitude > 0.0) || !Double.isFinite(amplitude) || !scope.active || revision != FrequencyMaterialRules.revision() || prepared == null || prepared.missingCells() != 0) return null;
+            Object lossKey = FrequencyMaterialRules.reflectionLossKey(frequency, snapshot.enabled());
+            if (lossKey == null) return null;
+            return stationaryPaths.resolve(shipScope, tx, rx, amplitude, maxPaths, maxBounces, new ShipLossKey(frequency, lossKey), surfaces, transmission, true);
+        }
+
+        WaveReceptionReflection.LocalGeometry localReflectionGeometry() {
+            var geometry = localReflectionGeometry;
+            if (geometry != null) {
+                shipPreparation.localHits.increment();
+                return geometry;
+            }
+
+            synchronized (this) {
+                if (localReflectionGeometry == null) {
+                    localReflectionGeometry = new WaveReceptionReflection.LocalGeometry(prepare().rawSurfaces());
+                    shipPreparation.localBuilds.increment();
+                } else shipPreparation.localHits.increment();
+                return localReflectionGeometry;
+            }
+        }
+
+        ShipPreparationStats shipPreparationStats() { return shipPreparation; }
+
+        WaveReceptionReflection.PreparedShipGeometry preparedShipGeometry(Object state, java.util.function.Supplier<WaveReceptionReflection.PreparedShipGeometry> builder) {
+            requireRevision();
+            synchronized (preparedShips) {
+                var existing = preparedShips.get(state);
+                if (existing != null) {
+                    shipPreparation.combinedHits.increment();
+                    return existing;
+                }
+            }
+            var built = builder.get();
+            if (built == null) return null;
+            shipPreparation.combinedBuilds.increment();
+            requireRevision();
+            synchronized (preparedShips) {
+                var existing = preparedShips.get(state);
+                if (existing != null) return existing;
+                preparedShips.put(state, built);
+                while (preparedShips.size() > 2) preparedShips.remove(preparedShips.keySet().iterator().next());
+                return built;
+            }
+        }
 
         public WavePathSolver.PreparedSurfaces preparedSurfaces() { return prepare().surfaces(); }
 
@@ -149,10 +254,26 @@ public final class WaveMaterialGeometryCache {
                 var surfaces = geometry.reflectionSurfaces(resolver, frequency);
                 result = new Prepared(WavePathSolver.prepareSurfaces(surfaces), surfaces.size(), geometry.interfaces().size(), geometry.missingCells(), geometry.cells(), single, frozen, surfaces);
             }
+
             requireRevision();
             prepared = result;
             priorPrepared = null;
             return result;
+        }
+
+        WaveLosslessRegion reflectionRegion(WavePathGeometry.Point tx, WavePathGeometry.Point rx) {
+            if (!snapshot.enabled() || FrequencyMaterialRules.hasFrequencyProfiles() || FrequencyMaterialRules.activeFrequencyLookup() != null) return null;
+            var region = reflectionRegion;
+            if (region != null || reflectionProofUses.get() >= 32 || level.getServer().isSameThread()) return region;
+            if (reflectionProofUses.incrementAndGet() == 32) {
+                if (!scope.active || revision != FrequencyMaterialRules.revision()) return null;
+                region = WaveMaterialLosslessIndex.reflectionRegion(snapshot, frequency,
+                        new WavePathGeometry.Point[]{tx}, new WavePathGeometry.Point[]{rx});
+                if (!scope.active || revision != FrequencyMaterialRules.revision()) return null;
+                reflectionRegion = region;
+            }
+
+            return region;
         }
 
         synchronized WaveMaterialLosslessIndex.Access prove(WavePathGeometry.Point[] tx, WavePathGeometry.Point[] rx, boolean reflections) {
@@ -202,6 +323,7 @@ public final class WaveMaterialGeometryCache {
         } else {
             reason = cached.isEmpty() ? "cold" : "bounds_or_frequency";
         }
+
         boolean sameGeometry = entry != null && entry.revision == revision;
         var previousPrepared = sameGeometry ? entry.prepared : null;
         var previousProof = sameGeometry ? entry.proof : null;
@@ -213,7 +335,8 @@ public final class WaveMaterialGeometryCache {
         if (revision != FrequencyMaterialRules.revision() || !validate(snapshot, profile)) {
             throw new IllegalStateException("Material snapshot changed during capture");
         }
-        entry = new Entry(level, geometryBounds, scopes.computeIfAbsent(level, ignored -> new Scope()), resolver, frequency, revision, snapshot, previousPrepared, previousProof, owned);
+
+        entry = new Entry(stationaryPaths, shipPreparation, level, geometryBounds, scopes.computeIfAbsent(level, ignored -> new Scope()), resolver, frequency, revision, snapshot, previousPrepared, previousProof, owned);
         cached.put(key, entry);
         while (cached.size() > MAX_ENTRIES) cached.remove(cached.keySet().iterator().next());
         return new Access(entry, reason, builder.reusedSections(), builder.refreshedSections());
@@ -235,11 +358,13 @@ public final class WaveMaterialGeometryCache {
         var scope = scopes.remove(level);
         if (scope != null) scope.active = false;
         cached.keySet().removeIf(key -> key.level() == level);
+        stationaryPaths.clear();
     }
 
     public synchronized void clear() {
         for (var scope : scopes.values()) scope.active = false;
         scopes.clear();
         cached.clear();
+        stationaryPaths.clear();
     }
 }

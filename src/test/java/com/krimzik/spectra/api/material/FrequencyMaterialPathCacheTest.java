@@ -414,10 +414,7 @@ class FrequencyMaterialPathCacheTest {
         materials.clear();
         clearInvocations(section);
 
-        cache.factorWithSegments(
-                start, end,
-                (materialId, from, to, axes) -> materials.add(materialId)
-        );
+        cache.factorWithSegments(start, end, (materialId, from, to, axes) -> materials.add(materialId));
 
         assertEquals(List.of(FrequencyMaterialClassifier.AIR), materials);
         verify(section, never()).getBlockState(anyInt(), anyInt(), anyInt());

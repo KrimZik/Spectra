@@ -338,15 +338,10 @@ class FrequencySignalRegressionTest extends FrequencyEngineFixture {
         final double window = 0.0130137;
         final double range = 4.0;
 
-        record FixedEmitter(
-                Vec3 position,
-                FrequencySignal signal) implements FrequencyEmitter {
+        record FixedEmitter(Vec3 position, FrequencySignal signal) implements FrequencyEmitter {
         }
 
-        record PositionedReceiver(
-                Vec3 position,
-                double tunedFrequencyHz,
-                double toleranceHz) implements FrequencyReceiver {
+        record PositionedReceiver(Vec3 position, double tunedFrequencyHz, double toleranceHz) implements FrequencyReceiver {
         }
 
         Vec3 sourcePosition = new Vec3(1.0, 0.0, 0.0);
@@ -453,8 +448,7 @@ class FrequencySignalRegressionTest extends FrequencyEngineFixture {
             long mockStart = System.nanoTime();
             double coordinateChecksum = 0.0;
 
-            for (int iteration = 0;
-                 iteration < repetitions; iteration++) {
+            for (int iteration = 0; iteration < repetitions; iteration++) {
                 Vec3 receiverWorld = FrequencySpace.worldPosition(level, receiverA.position());
                 coordinateChecksum += receiverWorld.x;
 
@@ -472,8 +466,7 @@ class FrequencySignalRegressionTest extends FrequencyEngineFixture {
             long traversalBeforeBytes = memory == null ? 0L : memory.getThreadAllocatedBytes(threadId);
             long traversalStart = System.nanoTime();
 
-            for (int iteration = 0;
-                 iteration < repetitions; iteration++) {
+            for (int iteration = 0; iteration < repetitions; iteration++) {
                 engine.forEachReceivedInRange(receiverA, range, noOpReception);
             }
 

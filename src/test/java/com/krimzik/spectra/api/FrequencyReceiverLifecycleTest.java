@@ -53,7 +53,6 @@ class FrequencyReceiverLifecycleTest extends FrequencyEngineFixture {
         System.out.println("independentRegistration=PASS");
     }
 
-
     @Test
     void receiverRegistrationUsesObjectIdentity() {
         TestReceiver first = new TestReceiver(440.0, 0.0);
@@ -78,7 +77,6 @@ class FrequencyReceiverLifecycleTest extends FrequencyEngineFixture {
 
         System.out.println("receiverIdentity=PASS");
     }
-
 
     @Test
     void transceiverSupportsIndependentTxAndRxLifecycles() {
@@ -232,7 +230,6 @@ class FrequencyReceiverLifecycleTest extends FrequencyEngineFixture {
         System.out.println("sableCleanup=PASS");
     }
 
-
     @Test
     void receiverSubscriptionTracksExplicitRetuning() {
         final class MutableReceiver implements FrequencyReceiver {
@@ -300,7 +297,6 @@ class FrequencyReceiverLifecycleTest extends FrequencyEngineFixture {
         System.out.println("tuning=PASS subscriptionLifecycle=PASS");
     }
 
-
     @Test
     void receiverSubscriptionsCleanUpWithOwners() {
         TestReceiver receiver = new TestReceiver(440.0, 0.0);
@@ -342,7 +338,6 @@ class FrequencyReceiverLifecycleTest extends FrequencyEngineFixture {
         System.out.println("ownerCleanup=PASS staleHandleIsolation=PASS");
     }
 
-
     @Test
     void receiverSubscriptionCannotChangeDuringSignalQuery() {
         TestReceiver receiver = new TestReceiver(440.0, 0.0);
@@ -367,7 +362,6 @@ class FrequencyReceiverLifecycleTest extends FrequencyEngineFixture {
 
         System.out.println("queryMutationProtection=PASS");
     }
-
 
     @Test
     void indexedSubscriptionsFindOverlappingBands() {

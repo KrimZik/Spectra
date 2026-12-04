@@ -3,6 +3,7 @@ package com.krimzik.spectra.api;
 import com.krimzik.spectra.api.material.FrequencyMaterialAttenuation;
 import com.krimzik.spectra.api.material.FrequencyMaterialConfig;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
+import net.minecraft.server.TickTask;
 import net.minecraft.server.level.ServerChunkCache;
 import com.krimzik.spectra.api.TRx.FrequencyReceiver;
 import net.minecraft.world.phys.Vec3;
@@ -50,6 +51,41 @@ class FrequencyReceptionDispatchProgressTest extends FrequencyEngineFixture {
         FrequencyMaterialAttenuation.setEnabled(false);
         if (sable != null) sable.close();
         if (space != null) space.close();
+    }
+
+    @Test
+    void idlePumpsDoNotChargeReceptionProcessingBudget() {
+        for (int i = 0; i < 100; i++) engine.processCompletedReceptionBatches();
+        assertEquals(0.0, engine.receptionMainProcessingMs(), 0.0);
+        assertEquals(0L, engine.receptionWakeupDiagnostics().budgetDeferrals());
+        assertEquals(0, engine.pendingReceptionBatchCount());
+    }
+
+    @Test
+    void submissionWakeupCoalescesRequestsAndDoesNotDeliverInline() {
+        var tasks = new java.util.ArrayDeque<TickTask>();
+        doAnswer(invocation -> { tasks.addLast(invocation.getArgument(0)); return null; }).when(server).tell(any(TickTask.class));
+        var callbacks = new AtomicInteger();
+        for (int i = 0; i < 3; i++) {
+            var receiver = new TestReceiver(440.0, 0.0);
+            engine.registerReceiver(receiver);
+            engine.receiveInRange(receiver, 1.0, batch -> {
+                callbacks.incrementAndGet();
+                engine.processCompletedReceptionBatches();
+            });
+        }
+        assertEquals(0, callbacks.get());
+        assertEquals(1, tasks.size());
+        assertEquals(3, engine.pendingReceptionBatchCount());
+        tasks.removeFirst().run();
+        assertEquals(1, engine.receptionRoundTiming().submissionWakeups());
+        for (int i = 0; i < 20 && engine.pendingReceptionBatchCount() > 0; i++) {
+            tick.incrementAndGet();
+            engine.processCompletedReceptionBatches();
+        }
+        assertEquals(0, engine.pendingReceptionBatchCount());
+        assertEquals(3, callbacks.get());
+        verify(server, times(1)).tell(any(TickTask.class));
     }
 
     @Test

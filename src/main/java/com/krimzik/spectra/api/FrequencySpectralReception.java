@@ -9,8 +9,10 @@ import com.krimzik.spectra.math.WavePathSolver;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.ApiStatus;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.AbstractList;
+import java.util.Arrays;
+import java.util.Objects;
+import java.util.RandomAccess;
 
 @ApiStatus.Internal
 public final class FrequencySpectralReception {
@@ -42,32 +44,56 @@ public final class FrequencySpectralReception {
 
     record Component(double frequency, double amplitude, double phase) {}
 
-    record Wave(boolean matched, double amplitude, double phase, double directPowerFraction, List<Component> components) {
+    static final class PackedComponents extends AbstractList<Component> implements RandomAccess {
+        private static final PackedComponents EMPTY = new PackedComponents(new double[0], 0);
+        private final double[] values;
+        private final int size;
+
+        private PackedComponents(double[] values, int size) {
+            this.values = values;
+            this.size = size;
+        }
+
+        @Override
+        public int size() { return size; }
+
+        double frequency(int index) { return values[index * 3]; }
+        double amplitude(int index) { return values[index * 3 + 1]; }
+        double phase(int index) { return values[index * 3 + 2]; }
+
+        @Override
+        public Component get(int index) {
+            Objects.checkIndex(index, size);
+            return new Component(frequency(index), amplitude(index), phase(index));
+        }
+    }
+
+    record Wave(boolean matched, double amplitude, double phase, double directPowerFraction, PackedComponents components) {
         double sample(double seconds) {
             if (!Double.isFinite(amplitude)) return Double.NaN;
             double sum = 0.0;
-            for (var c : components) sum += FrequencyMath.sampleSine(c.frequency(), c.amplitude(), c.phase(), seconds);
+            for (int i = 0; i < components.size(); i++) sum += FrequencyMath.sampleSine(components.frequency(i), components.amplitude(i), components.phase(i), seconds);
             return sum;
         }
 
         double sampleAtTick(long tick) {
             if (!Double.isFinite(amplitude)) return Double.NaN;
             double sum = 0.0;
-            for (var c : components) sum += FrequencyMath.sampleSineAtTick(c.frequency(), c.amplitude(), c.phase(), tick, 0.0);
+            for (int i = 0; i < components.size(); i++) sum += FrequencyMath.sampleSineAtTick(components.frequency(i), components.amplitude(i), components.phase(i), tick, 0.0);
             return sum;
         }
 
         double resonance(double seconds, double natural, double damping) {
             if (!Double.isFinite(amplitude)) return Double.NaN;
             double sum = 0.0;
-            for (var c : components) sum += FrequencyResonance.sampleReceived(c.frequency(), c.amplitude(), c.phase(), seconds, 0.0, natural, damping);
+            for (int i = 0; i < components.size(); i++) sum += FrequencyResonance.sampleReceived(components.frequency(i), components.amplitude(i), components.phase(i), seconds, 0.0, natural, damping);
             return sum;
         }
 
         double resonanceAtTick(long tick, double natural, double damping) {
             if (!Double.isFinite(amplitude)) return Double.NaN;
             double sum = 0.0;
-            for (var c : components) sum += FrequencyResonance.sampleReceivedAtTick(c.frequency(), c.amplitude(), c.phase(), tick, 0.0, natural, damping);
+            for (int i = 0; i < components.size(); i++) sum += FrequencyResonance.sampleReceivedAtTick(components.frequency(i), components.amplitude(i), components.phase(i), tick, 0.0, natural, damping);
             return sum;
         }
     }
@@ -76,11 +102,20 @@ public final class FrequencySpectralReception {
         private final FrequencySignal signal;
         private final long tick;
         private final double frequency, bandwidth, skirt;
-        private final ArrayList<Component> components = new ArrayList<>(4);
+        private final int expectedPaths;
+        private double[] components;
+        private int componentCount;
+        private boolean shared;
         private boolean matched;
         private double real, imaginary;
+        private double sourceGain = Double.NaN, sourceTickPhase = Double.NaN;
 
         Builder(FrequencySignal signal, long tick, double frequency, double bandwidth, double skirt) {
+            this(signal, tick, frequency, bandwidth, skirt, 4);
+        }
+
+        Builder(FrequencySignal signal, long tick, double frequency, double bandwidth, double skirt, int expectedPaths) {
+            this.expectedPaths = Math.max(1, Math.min(8, expectedPaths));
             this.signal = signal;
             this.tick = tick;
             this.frequency = frequency;
@@ -89,11 +124,16 @@ public final class FrequencySpectralReception {
         }
 
         double gain(double shifted) {
-            return powerFraction(signal, shifted, frequency, bandwidth, skirt);
+            if (shifted != signal.frequencyHz()) return powerFraction(signal, shifted, frequency, bandwidth, skirt);
+            if (Double.isNaN(sourceGain)) sourceGain = powerFraction(signal, shifted, frequency, bandwidth, skirt);
+            return sourceGain;
         }
 
         void add(double shifted, double amplitude, double delay, double phaseOffset) {
-            double gain = gain(shifted);
+            addWithGain(shifted, amplitude, delay, phaseOffset, gain(shifted));
+        }
+
+        void addWithGain(double shifted, double amplitude, double delay, double phaseOffset, double gain) {
             if (gain <= 0.0) return;
             matched = true;
             if (amplitude == 0.0) return;
@@ -101,25 +141,50 @@ public final class FrequencySpectralReception {
             double phase = FrequencyMath.phaseAtTime(signal.frequencyHz(), 0.0, phaseOffset, delay);
             real = Math.fma(filtered, Math.cos(phase), real);
             imaginary = Math.fma(filtered, Math.sin(phase), imaginary);
-            double shiftedPhase = shifted == signal.frequencyHz() ? phase : phase + FrequencyMath.phaseAtTick(signal.frequencyHz(), tick, 0.0) - FrequencyMath.phaseAtTick(shifted, tick, 0.0);
-            components.add(new Component(shifted, filtered, shiftedPhase));
+            double shiftedPhase = phase;
+            if (shifted != signal.frequencyHz()) {
+                if (Double.isNaN(sourceTickPhase)) sourceTickPhase = FrequencyMath.phaseAtTick(signal.frequencyHz(), tick, 0.0);
+                shiftedPhase = phase + sourceTickPhase - FrequencyMath.phaseAtTick(shifted, tick, 0.0);
+            }
+            int offset = componentCount * 3;
+            if (components == null) components = new double[expectedPaths * 3];
+            else if (offset == components.length || shared) {
+                int capacity = offset == components.length ? (componentCount + Math.max(1, componentCount / 2)) * 3 : components.length;
+                components = Arrays.copyOf(components, capacity);
+                shared = false;
+            }
+            components[offset] = shifted;
+            components[offset + 1] = filtered;
+            components[offset + 2] = shiftedPhase;
+            componentCount++;
         }
 
         Wave finish(double directGain) {
-            return new Wave(matched, Math.hypot(real, imaginary), Math.atan2(imaginary, real), directGain, List.copyOf(components));
+            var packed = componentCount == 0 ? PackedComponents.EMPTY : new PackedComponents(components, componentCount);
+            shared = componentCount != 0;
+            return new Wave(matched, Math.hypot(real, imaginary), Math.atan2(imaginary, real), directGain, packed);
         }
     }
 
     static Wave evaluate(FrequencySignal signal, long tick, FrequencyMotionSnapshot from, FrequencyMotionSnapshot to, double frequency, double bandwidth, double skirt, double directAmplitude, double delay, WaveReceptionReflection.Capture capture, WavePathSolver.PreparedSurfaces surfaces, int maxPaths) {
-        var builder = new Builder(signal, tick, frequency, bandwidth, skirt);
+        boolean reflected = capture != null && surfaces != null && surfaces.surfaceCount() != 0 && maxPaths > 1
+                && signal.bandwidthHz() == 0.0 && signal.amplitude() > 0.0;
+        var builder = new Builder(signal, tick, frequency, bandwidth, skirt, reflected ? maxPaths : 1);
         double shifted = shiftedFrequency(signal, from, to);
         double directGain = builder.gain(shifted);
         if (!Double.isFinite(directAmplitude)) {
-            return new Wave(true, Double.NaN, Double.NaN, directGain, List.of());
+            return new Wave(true, Double.NaN, Double.NaN, directGain, PackedComponents.EMPTY);
         }
-        builder.add(shifted, directAmplitude, delay, signal.phaseRadians());
-        if (capture != null && surfaces != null && surfaces.surfaceCount() != 0 && maxPaths > 1 && signal.bandwidthHz() == 0.0 && signal.amplitude() > 0.0) {
-            capture.forEachSpectralReflection(surfaces, from, to, signal, maxPaths, shiftedFrequency -> builder.gain(shiftedFrequency) > 0.0, (x, y, z, shiftedFrequency, amplitude, pathDelay, offset) -> builder.add(shiftedFrequency, amplitude, pathDelay, offset));
+
+        builder.addWithGain(shifted, directAmplitude, delay, signal.phaseRadians(), directGain);
+        if (reflected) {
+            if (capture.supportsStationarySpectralComponents(surfaces, from, to)) {
+                if (directGain > 0.0) {
+                    capture.forEachStationarySpectralComponent(surfaces, from, to, signal, maxPaths, (frequencyHz, amplitude, pathDelay, offset) -> builder.addWithGain(frequencyHz, amplitude, pathDelay, offset, directGain));
+                }
+            } else {
+                capture.forEachSpectralComponent(surfaces, from, to, signal, maxPaths, shiftedFrequency -> builder.gain(shiftedFrequency) > 0.0, (shiftedFrequency, amplitude, pathDelay, offset) -> builder.add(shiftedFrequency, amplitude, pathDelay, offset));
+            }
         }
         return builder.finish(directGain);
     }

@@ -142,7 +142,6 @@ class InterferenceAccumulatorBenchmarkTest {
         }
     }
 
-
     @Test
     void profileAccumulatorStages() {
         final int emitterCount = 1_000;

@@ -66,13 +66,33 @@ public final class WaveLosslessRegion {
         return true;
     }
 
+    public boolean containsSegment(WavePathGeometry.Point from, WavePathGeometry.Point to) {
+        return containsSegment(from.x(), from.y(), from.z(), to.x(), to.y(), to.z());
+    }
+
+    public boolean containsSegment(double fromX, double fromY, double fromZ, double toX, double toY, double toZ) {
+        boolean fromInside = inside(fromX, fromY, fromZ), toInside = inside(toX, toY, toZ);
+        if (fromInside && toInside) return true;
+        if (fromInside) return containsBounce(fromX, fromY, fromZ, toX, toY, toZ, fromX, fromY, fromZ);
+        if (toInside) return containsBounce(toX, toY, toZ, fromX, fromY, fromZ, toX, toY, toZ);
+        return false;
+    }
+
     public boolean containsReflection(WavePathGeometry.Point from, double x, double y, double z, WavePathGeometry.Point to) {
-        if (!interior(from.x(), minX, maxX) || !interior(from.y(), minY, maxY) || !interior(from.z(), minZ, maxZ) || !interior(to.x(), minX, maxX) || !interior(to.y(), minY, maxY) || !interior(to.z(), minZ, maxZ)) return false;
+        return inside(from.x(), from.y(), from.z()) && inside(to.x(), to.y(), to.z())
+                && containsBounce(from.x(), from.y(), from.z(), x, y, z, to.x(), to.y(), to.z());
+    }
+
+    private boolean inside(double x, double y, double z) {
+        return interior(x, minX, maxX) && interior(y, minY, maxY) && interior(z, minZ, maxZ);
+    }
+
+    private boolean containsBounce(double fromX, double fromY, double fromZ, double x, double y, double z, double toX, double toY, double toZ) {
         boolean ix = interior(x, minX, maxX), iy = interior(y, minY, maxY), iz = interior(z, minZ, maxZ);
         if (ix && iy && iz) return true;
-        if (iy && iz && awayFromBoundary(y) && awayFromBoundary(z)) return boundary(from.x(), x, to.x(), minX, maxX, 0);
-        if (ix && iz && awayFromBoundary(x) && awayFromBoundary(z)) return boundary(from.y(), y, to.y(), minY, maxY, 2);
-        if (ix && iy && awayFromBoundary(x) && awayFromBoundary(y)) return boundary(from.z(), z, to.z(), minZ, maxZ, 4);
+        if (iy && iz && awayFromBoundary(y) && awayFromBoundary(z)) return boundary(fromX, x, toX, minX, maxX, 0);
+        if (ix && iz && awayFromBoundary(x) && awayFromBoundary(z)) return boundary(fromY, y, toY, minY, maxY, 2);
+        if (ix && iy && awayFromBoundary(x) && awayFromBoundary(y)) return boundary(fromZ, z, toZ, minZ, maxZ, 4);
         return false;
     }
 

@@ -17,10 +17,7 @@ import static org.mockito.Mockito.*;
 
 class FrequencyEngineScaleTest {
 
-    private record Tx(
-            Vec3 position,
-            FrequencySignal signal
-    ) implements FrequencyEmitter {}
+    private record Tx(Vec3 position, FrequencySignal signal) implements FrequencyEmitter {}
 
     private static final class Rx implements FrequencyReceiver {
         Vec3 position;
@@ -130,11 +127,10 @@ class FrequencyEngineScaleTest {
 
                 hits[0] = 0;
 
-                engine.forEachSubscribedReceiverForEmitterInRange(
-                        tx, range, receiver -> {
-                            assertSame(expected, receiver);
-                            hits[0]++;
-                        });
+                engine.forEachSubscribedReceiverForEmitterInRange(tx, range, receiver -> {
+                    assertSame(expected, receiver);
+                    hits[0]++;
+                });
 
                 assertEquals(1, hits[0], "Live query " + q);
             }
@@ -149,13 +145,9 @@ class FrequencyEngineScaleTest {
 
                 hits[0] = 0;
 
-                engine.forEachReceiverSubscribedSnapshotInRange(
-                        tx.signal().frequencyHz(),
-                        tx.position(),
-                        range,
-                        receiver -> {
-                            assertSame(expected, receiver);hits[0]++;
-                        });
+                engine.forEachReceiverSubscribedSnapshotInRange(tx.signal().frequencyHz(), tx.position(), range, receiver -> {
+                    assertSame(expected, receiver);hits[0]++;
+                });
 
                 assertEquals(1, hits[0], "Snapshot query " + q);
             }

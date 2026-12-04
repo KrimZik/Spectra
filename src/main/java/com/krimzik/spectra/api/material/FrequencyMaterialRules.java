@@ -299,8 +299,7 @@ public final class FrequencyMaterialRules {
         return lookup;
     }
 
-    private record MaterialProfiles(Map<ResourceLocation, Integer> indices,
-                                    FrequencyMaterialFrequencyCurve[] curves, int airIndex) {
+    private record MaterialProfiles(Map<ResourceLocation, Integer> indices, FrequencyMaterialFrequencyCurve[] curves, int airIndex) {
         private static final MaterialProfiles EMPTY = new MaterialProfiles(Map.of(), new FrequencyMaterialFrequencyCurve[1], 0);
 
         static MaterialProfiles build(Map<ResourceLocation, Properties> definitions) {
@@ -319,8 +318,7 @@ public final class FrequencyMaterialRules {
             }
 
             if (indices.isEmpty()) return EMPTY;
-            return new MaterialProfiles(Map.copyOf(indices), curves.toArray(FrequencyMaterialFrequencyCurve[]::new),
-                    indices.getOrDefault(FrequencyMaterialClassifier.AIR, 0));
+            return new MaterialProfiles(Map.copyOf(indices), curves.toArray(FrequencyMaterialFrequencyCurve[]::new), indices.getOrDefault(FrequencyMaterialClassifier.AIR, 0));
         }
 
         int index(ResourceLocation material) {
@@ -329,17 +327,47 @@ public final class FrequencyMaterialRules {
         }
     }
 
+    static final class ReflectionLossKey {
+        private final MaterialProfiles profiles;
+        private final double[] multipliers;
+        private final int hash;
+
+        private ReflectionLossKey(MaterialProfiles profiles, double[] multipliers) {
+            this.profiles = profiles;
+            this.multipliers = multipliers;
+            hash = 31 * System.identityHashCode(profiles) + Arrays.hashCode(multipliers);
+        }
+
+        @Override public int hashCode() { return hash; }
+
+        @Override public boolean equals(Object other) {
+            return this == other || other instanceof ReflectionLossKey key && profiles == key.profiles
+                    && Arrays.equals(multipliers, key.multipliers);
+        }
+    }
+
+    private static final Object FREQUENCY_INDEPENDENT_REFLECTION_LOSS = new Object();
+
+    static Object reflectionLossKey(double frequency, boolean materialsEnabled) {
+        if (!materialsEnabled) return FREQUENCY_INDEPENDENT_REFLECTION_LOSS;
+        var lookup = frequencyLossLookup(frequency);
+        if (lookup == null) return activeFrequencyLookup() == null ? FREQUENCY_INDEPENDENT_REFLECTION_LOSS : null;
+        return lookup.reflectionKey();
+    }
+
     static final class FrequencyLossLookup {
         private MaterialProfiles profiles;
         private long cachedFrequencyBits = Long.MIN_VALUE;
         private double logFrequency;
         private double[] multipliers = new double[0];
+        private ReflectionLossKey reflectionKey;
 
         void prepare(double frequencyHz, MaterialProfiles profiles) {
             long bits = Double.doubleToLongBits(frequencyHz);
             if (this.profiles == profiles && bits == cachedFrequencyBits) return;
 
             this.profiles = profiles;
+            reflectionKey = null;
             cachedFrequencyBits = bits;
             logFrequency = Math.log(frequencyHz);
 
@@ -348,6 +376,14 @@ public final class FrequencyMaterialRules {
             }
             Arrays.fill(multipliers, Double.NaN);
             multipliers[0] = 1.0;
+        }
+
+        ReflectionLossKey reflectionKey() {
+            if (reflectionKey == null) {
+                for (int i = 1; i < multipliers.length; i++) loss(i, 1.0);
+                reflectionKey = new ReflectionLossKey(profiles, multipliers.clone());
+            }
+            return reflectionKey;
         }
 
         double airLoss(double baseLoss) {

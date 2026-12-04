@@ -46,17 +46,16 @@ class WaveReflectedDopplerTest {
         var surfaces = WavePathSolver.prepareSurfaces(List.of(surface));
         var ids = new ArrayList<Integer>();
         var accumulator = new WaveMultipathMath.Accumulator();
-        var observed = WavePathSolver.evaluatePreparedWithDirectArrival(tx, rx, 1000, 343, 1, 0.2, 4, surfaces,
-                (a,b) -> 1.0, 0.5, 2.0/343, (index,x,y,z,amplitude,delay,offset) -> {
-                    ids.add(index);
-                    if (index >= 0) {
-                        assertEquals(0.0, x, 1e-12);
-                        assertEquals(0.0, y, 1e-12);
-                        assertEquals(0.0, z, 1e-12);
-                        assertEquals(Math.sqrt(20)/343, delay, 1e-12);
-                    }
-                    accumulator.add(amplitude, 1000, delay, offset);
-                });
+        var observed = WavePathSolver.evaluatePreparedWithDirectArrival(tx, rx, 1000, 343, 1, 0.2, 4, surfaces, (a,b) -> 1.0, 0.5, 2.0/343, (index,x,y,z,amplitude,delay,offset) -> {
+            ids.add(index);
+            if (index >= 0) {
+                assertEquals(0.0, x, 1e-12);
+                assertEquals(0.0, y, 1e-12);
+                assertEquals(0.0, z, 1e-12);
+                assertEquals(Math.sqrt(20)/343, delay, 1e-12);
+            }
+            accumulator.add(amplitude, 1000, delay, offset);
+        });
         var original = WavePathSolver.evaluatePreparedWithDirectArrival(tx, rx, 1000, 343, 1, 0.2, 4, surfaces, (a,b) -> 1.0, 0.5, 2.0/343);
         assertEquals(original, observed);
         assertEquals(List.of(-1, 0), ids);

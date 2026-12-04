@@ -103,6 +103,7 @@ public final class FrequencyBandIndex<T> {
             if (height(node.right.right) < height(node.right.left)) node.right = rotateRight(node.right);
             return rotateLeft(node);
         }
+
         return node;
     }
 

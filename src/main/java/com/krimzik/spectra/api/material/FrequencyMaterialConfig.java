@@ -1,5 +1,6 @@
 package com.krimzik.spectra.api.material;
 
+import com.krimzik.spectra.math.WavePathSolver;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.config.ModConfig;
@@ -55,8 +56,8 @@ public final class FrequencyMaterialConfig {
                 .comment("Enable material boundary reflection and reflected signal paths.")
                 .define("reflectionEnabled", true);
         MAX_REFLECTION_BOUNCES = builder
-                .comment("Maximum consecutive reflections per path. Currently only single-bounce reflections are supported.")
-                .defineInRange("maxReflectionBounces", 1, 1, 1);
+                .comment("Maximum consecutive reflections per path. Higher values increase CPU usage.")
+                .defineInRange("maxReflectionBounces", 1, 1, WavePathSolver.MAX_REFLECTION_BOUNCES);
         builder.pop();
 
         builder.push("multipathing");
@@ -99,6 +100,10 @@ public final class FrequencyMaterialConfig {
 
     public static boolean diffractionEnabled() {
         return diffractionEnabled;
+    }
+
+    public static int maxReflectionBounces() {
+        return maxReflectionBounces;
     }
 
     public static int maxPropagationPaths() {

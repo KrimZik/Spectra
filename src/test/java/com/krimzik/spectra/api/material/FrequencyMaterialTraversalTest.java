@@ -197,7 +197,6 @@ class FrequencyMaterialTraversalTest {
         verify(chunk, never()).getBlockState(any(BlockPos.class));
     }
 
-
     @Test
     void airAndWaterUseConfiguredLossWithoutDoubleCounting() {
         FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);

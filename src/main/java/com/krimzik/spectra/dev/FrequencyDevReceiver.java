@@ -63,6 +63,7 @@ public final class FrequencyDevReceiver {
         if (level.getBlockEntity(pos) instanceof TestBlockEntity block && block.registration != null && !block.isRemoved()) {
             return block.receiver;
         }
+
         return null;
     }
 
@@ -142,35 +143,31 @@ public final class FrequencyDevReceiver {
 
             int[] matches = {0};
 
-            FrequencyEngineDiagnostics.forEachReceivedInRange(FrequencyApi.get(level), 
-                    receiver,
-                    RANGE,
-                    (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {
-                        if (!FrequencyDevTransmitter.isDevEmitter(emitter)) {
-                            return;
-                        }
+            FrequencyEngineDiagnostics.forEachReceivedInRange(FrequencyApi.get(level), receiver, RANGE, (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {
+                if (!FrequencyDevTransmitter.isDevEmitter(emitter)) {
+                    return;
+                }
 
-                        matches[0]++;
-                        if (matches[0] != 1) {
-                            return;
-                        }
+                matches[0]++;
+                if (matches[0] != 1) {
+                    return;
+                }
 
-                        Vec3 start = FrequencySpace.worldPosition(level, emitter.position());
-                        Vec3 end = FrequencySpace.worldPosition(level, receiver.position());
+                Vec3 start = FrequencySpace.worldPosition(level, emitter.position());
+                Vec3 end = FrequencySpace.worldPosition(level, receiver.position());
 
-                        double distance = Math.sqrt(distanceSquared);
-                        double baseline = FrequencyPropagation.amplitudeAtDistance(signal.amplitude(), distance);
-                        double world = FrequencyMaterialAttenuation.factor(level, start, end);
-                        double sable = FrequencySableMaterialAttenuation.factor(level, start, end);
-                        double combined = world * sable;
-                        double expected = baseline * combined;
-                        boolean consistent = Math.abs(amplitude - expected) <= 1.0e-12 * Math.max(1.0, Math.abs(expected));
+                double distance = Math.sqrt(distanceSquared);
+                double baseline = FrequencyPropagation.amplitudeAtDistance(signal.amplitude(), distance);
+                double world = FrequencyMaterialAttenuation.factor(level, start, end);
+                double sable = FrequencySableMaterialAttenuation.factor(level, start, end);
+                double combined = world * sable;
+                double expected = baseline * combined;
+                boolean consistent = Math.abs(amplitude - expected) <= 1.0e-12 * Math.max(1.0, Math.abs(expected));
 
-                        player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[Spectra RX] Distance=%.3f m Baseline=%.9g Received=%.9g", distance, baseline, amplitude)));
-                        player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[Spectra RX] World=%.9f Sable=%.9f Combined=%.9f", world, sable, combined)));
-                        player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[Spectra RX] Direct-only estimate=%.9g DirectMatch=%s ReceivedPhase=%.9g", expected, consistent, receivedPhase)));
-                    }
-            );
+                player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[Spectra RX] Distance=%.3f m Baseline=%.9g Received=%.9g", distance, baseline, amplitude)));
+                player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[Spectra RX] World=%.9f Sable=%.9f Combined=%.9f", world, sable, combined)));
+                player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[Spectra RX] Direct-only estimate=%.9g DirectMatch=%s ReceivedPhase=%.9g", expected, consistent, receivedPhase)));
+            });
 
             if (matches[0] == 0) {
                 player.sendSystemMessage(Component.literal("[Spectra RX] No dev transmitter found within 256 meters."));

@@ -119,11 +119,7 @@ final class FrequencyReceptionFrameQueue {
                 max = Math.max(max, nanos);
                 total += nanos;
             }
-            return String.format(java.util.Locale.ROOT,
-                    "peakRunnableDepth=%d idleWithWorkSlotMs=%.3f measuredWorkerThreads=%d minWorkerComputeMs=%.3f maxWorkerComputeMs=%.3f totalWorkerComputeMs=%.3f currentRunnableDepth=%d currentComputing=%d",
-                    peakRunnableDepth, idleWithWorkSlotNanos * 1.0e-6, workerComputationNanos.size(),
-                    (min == Long.MAX_VALUE ? 0L : min) * 1.0e-6, max * 1.0e-6,
-                    total * 1.0e-6, pendingOneShot.size() + pendingLatest.size(), runningComputations);
+            return String.format(java.util.Locale.ROOT, "peakRunnableDepth=%d idleWithWorkSlotMs=%.3f measuredWorkerThreads=%d minWorkerComputeMs=%.3f maxWorkerComputeMs=%.3f totalWorkerComputeMs=%.3f currentRunnableDepth=%d currentComputing=%d", peakRunnableDepth, idleWithWorkSlotNanos * 1.0e-6, workerComputationNanos.size(), (min == Long.MAX_VALUE ? 0L : min) * 1.0e-6, max * 1.0e-6, total * 1.0e-6, pendingOneShot.size() + pendingLatest.size(), runningComputations);
         }
     }
 
@@ -364,6 +360,20 @@ final class FrequencyReceptionFrameQueue {
         }
 
         startWorkers();
+    }
+
+    boolean needsProcessing() {
+        checkThread();
+        if (hasPublishedWork()) return true;
+        synchronized (pendingLock) {
+            int available = pendingOneShot.size() + pendingLatest.size();
+            return !stopped && available > 0 && activeDrainers < workers && activeDrainers < runningComputations + available;
+        }
+    }
+
+    boolean hasPublishedWork() {
+        checkThread();
+        return !finished.isEmpty() || !ready.isEmpty();
     }
 
     int pendingCount() {

@@ -62,12 +62,7 @@ public final class FrequencyMotion {
         SableCompanion.INSTANCE.projectOutOfSubLevel(level, local, world);
         SableCompanion.INSTANCE.getVelocity(level, local, velocity);
 
-        return new FrequencyMotionSnapshot(
-            world.x, world.y, world.z,
-            velocity.x + additionalWorldVelocity.x,
-            velocity.y + additionalWorldVelocity.y,
-            velocity.z + additionalWorldVelocity.z
-        );
+        return new FrequencyMotionSnapshot(world.x, world.y, world.z, velocity.x + additionalWorldVelocity.x, velocity.y + additionalWorldVelocity.y, velocity.z + additionalWorldVelocity.z);
     }
 
     public static final class EntityCapture {
@@ -200,9 +195,7 @@ public final class FrequencyMotion {
             return Vec3.ZERO;
         }
 
-        return currentPose.transformNormal(
-                currentLocal.subtract(previousLocal)
-        ).scale(TICKS_PER_SECOND / elapsedTicks);
+        return currentPose.transformNormal(currentLocal.subtract(previousLocal)).scale(TICKS_PER_SECOND / elapsedTicks);
     }
 
     private static Vec3 pointVelocity(SableCompanion companion, ServerLevel level, SubLevelAccess subLevel, Vec3 localPosition) {
@@ -211,19 +204,11 @@ public final class FrequencyMotion {
     }
 
     private static void rememberSample(ServerLevel level, Entity entity, FrequencyMotionSnapshot motion, boolean worldMode, UUID shipId, Vec3 localPosition) {
-        WORLD_SAMPLES.put(
-                entity,
-                new WorldSample(level.dimension(), level.getServer().getTickCount(),
-                new Vec3(motion.x(), motion.y(), motion.z()),
-                new Vec3(motion.vx(), motion.vy(), motion.vz()), worldMode, shipId, localPosition)
-        );
+        WORLD_SAMPLES.put(entity, new WorldSample(level.dimension(), level.getServer().getTickCount(), new Vec3(motion.x(), motion.y(), motion.z()), new Vec3(motion.vx(), motion.vy(), motion.vz()), worldMode, shipId, localPosition));
     }
 
     private static FrequencyMotionSnapshot snapshot(Vec3 position, Vec3 velocity) {
-        return new FrequencyMotionSnapshot(
-                position.x, position.y, position.z,
-                velocity.x, velocity.y, velocity.z
-        );
+        return new FrequencyMotionSnapshot(position.x, position.y, position.z, velocity.x, velocity.y, velocity.z);
     }
 
     private record WorldSample(ResourceKey<Level> dimension, int tick, Vec3 position, Vec3 velocity, boolean worldMode, UUID shipId, Vec3 localPosition) {}

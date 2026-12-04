@@ -189,19 +189,7 @@ public final class FrequencyMotionDiagnostic {
                 String footSpeed = local == null ? "N/A" : formatLocal(local.footSpeed());
                 String footDrift = local == null ? "N/A" : formatLocal(local.footDrift());
 
-                player.displayClientMessage(Component.literal(String.format(
-                        Locale.ROOT,
-                        "FREQ [%s] T%.1f S%.1f R%.2f | A%s L%s F%s D%s FD%s",
-                        sample.mode(),
-                        speed(sample.total()),
-                        speed(sample.ship()),
-                        speed(sample.relative()),
-                        formatLocal(acceleration == null ? Double.NaN : acceleration.length()),
-                        localSpeed,
-                        footSpeed,
-                        anchorDrift,
-                        footDrift
-                )), true);
+                player.displayClientMessage(Component.literal(String.format(Locale.ROOT, "FREQ [%s] T%.1f S%.1f R%.2f | A%s L%s F%s D%s FD%s", sample.mode(), speed(sample.total()), speed(sample.ship()), speed(sample.relative()), formatLocal(acceleration == null ? Double.NaN : acceleration.length()), localSpeed, footSpeed, anchorDrift, footDrift)), true);
             }
         }
     }
@@ -238,9 +226,7 @@ public final class FrequencyMotionDiagnostic {
         ServerLevel level = player.serverLevel();
 
         if (target != null && target.level() != level) {
-            player.sendSystemMessage(Component.literal(
-                    "[FreqSpace] Both entities must be in the same dimension."
-            ));
+            player.sendSystemMessage(Component.literal("[FreqSpace] Both entities must be in the same dimension."));
             return Command.SINGLE_SUCCESS;
         }
 
@@ -251,9 +237,7 @@ public final class FrequencyMotionDiagnostic {
                 .add(12.0, 1.0, -4.0)
                 : diagnosticSpatialPosition(target);
 
-        double original = FrequencySpace.distanceSquaredMeters(
-                level, a, b
-        );
+        double original = FrequencySpace.distanceSquaredMeters(level, a, b);
 
         Vec3 worldA = FrequencySpace.worldPosition(level, a);
         Vec3 worldB = FrequencySpace.worldPosition(level, b);
@@ -270,39 +254,16 @@ public final class FrequencyMotionDiagnostic {
         double projectedNs = benchmarkSpatial(level, a, b, 1);
         double cachedNs = benchmarkSpatial(level, a, b, 2);
 
-        player.sendSystemMessage(Component.literal(String.format(
-                Locale.ROOT,
-                "[FreqSpace] A=%s B=%s",
-                SableCompanion.INSTANCE.getContaining(level, a) != null
-                        ? "PLOT" : "WORLD",
-                SableCompanion.INSTANCE.getContaining(level, b) != null
-                        ? "PLOT" : "WORLD"
-        )));
+        player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[FreqSpace] A=%s B=%s", SableCompanion.INSTANCE.getContaining(level, a) != null ? "PLOT" : "WORLD", SableCompanion.INSTANCE.getContaining(level, b) != null ? "PLOT" : "WORLD")));
 
-        player.sendSystemMessage(Component.literal(String.format(
-                Locale.ROOT,
-                "[FreqSpace] Original=%.12f Optimized=%.12f",
-                original, optimized
-        )));
+        player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[FreqSpace] Original=%.12f Optimized=%.12f", original, optimized)));
 
-        player.sendSystemMessage(Component.literal(String.format(
-                Locale.ROOT,
-                "[FreqSpace] Error=%.3e Tolerance=%.3e Equivalent=%s",
-                error, tolerance, equivalent
-        )));
+        player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[FreqSpace] Error=%.3e Tolerance=%.3e Equivalent=%s", error, tolerance, equivalent)));
 
-        player.sendSystemMessage(Component.literal(String.format(
-                Locale.ROOT,
-                "[FreqSpace] Direct=%.1f ns | Both projected=%.1f ns | Cached receiver=%.1f ns",
-                directNs, projectedNs, cachedNs
-        )));
+        player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[FreqSpace] Direct=%.1f ns | Both projected=%.1f ns | Cached receiver=%.1f ns", directNs, projectedNs, cachedNs)));
 
         if (cachedNs > 0.0) {
-            player.sendSystemMessage(Component.literal(String.format(
-                    Locale.ROOT,
-                    "[FreqSpace] Direct/Cached ratio=%.3fx",
-                    directNs / cachedNs
-            )));
+            player.sendSystemMessage(Component.literal(String.format(Locale.ROOT, "[FreqSpace] Direct/Cached ratio=%.3fx", directNs / cachedNs)));
         }
 
         return Command.SINGLE_SUCCESS;
@@ -382,19 +343,13 @@ public final class FrequencyMotionDiagnostic {
         return measuredNanos / 2048.0;
     }
 
-
     private static Vec3 sampleAcceleration(ServerPlayer player, int tick, Sample sample) {
         UUID id = player.getUUID();
 
         Vec3 position = sample.position();
         Vec3 velocity = sample.total();
 
-        if (!Double.isFinite(position.x)
-                || !Double.isFinite(position.y)
-                || !Double.isFinite(position.z)
-                || !Double.isFinite(velocity.x)
-                || !Double.isFinite(velocity.y)
-                || !Double.isFinite(velocity.z)) {
+        if (!Double.isFinite(position.x) || !Double.isFinite(position.y) || !Double.isFinite(position.z) || !Double.isFinite(velocity.x) || !Double.isFinite(velocity.y) || !Double.isFinite(velocity.z)) {
             VELOCITY_HISTORY.remove(id);
             return null;
         }
@@ -448,24 +403,7 @@ public final class FrequencyMotionDiagnostic {
 
     private record Sample(String mode, String sublevelId, Vec3 position, Vec3 total, Vec3 ship, Vec3 relative, Vec3 rawMovement) {}
 
-    private record LocalWatch(
-        ServerLevel level,
-        UUID shipId,
-        Vec3 anchorLocal,
-        Vec3 previousLocal,
-        Vec3 previousWorld,
-        boolean tracked,
-        Vec3 anchorFeetLocal,
-        Vec3 previousFeetLocal,
-        int previousTick,
-        double localSpeed,
-        double anchorDrift,
-        double footSpeed,
-        double footDrift,
-        Vec3 sampledRelativeWorld,
-        double oldWorldOffset,
-        double lastPoseOffset
-    ) {}
+    private record LocalWatch(ServerLevel level, UUID shipId, Vec3 anchorLocal, Vec3 previousLocal, Vec3 previousWorld, boolean tracked, Vec3 anchorFeetLocal, Vec3 previousFeetLocal, int previousTick, double localSpeed, double anchorDrift, double footSpeed, double footDrift, Vec3 sampledRelativeWorld, double oldWorldOffset, double lastPoseOffset) {}
 
     private static LocalWatch updateLocalWatch(ServerPlayer player, int tick) {
         UUID id = player.getUUID();
@@ -521,29 +459,11 @@ public final class FrequencyMotionDiagnostic {
         double drift = pose.transformNormal(local.subtract(anchor)).length();
         double footDrift = pose.transformNormal(footLocal.subtract(feetAnchor)).length();
 
-        LocalWatch result = new LocalWatch(
-            level,
-            ship.getUniqueId(),
-            anchor,
-            local,
-            position,
-            tracked,
-            feetAnchor,
-            footLocal,
-            tick,
-            localSpeed,
-            drift,
-            footSpeed,
-            footDrift,
-            sampledRelativeWorld,
-            oldWorldOffset,
-            lastPoseOffset
-        );
+        LocalWatch result = new LocalWatch(level, ship.getUniqueId(), anchor, local, position, tracked, feetAnchor, footLocal, tick, localSpeed, drift, footSpeed, footDrift, sampledRelativeWorld, oldWorldOffset, lastPoseOffset);
 
         LOCAL_WATCH.put(id, result);
         return result;
     }
-
 
     private static final class MotionRecording {
         private final List<String> lines = new ArrayList<>();

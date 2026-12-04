@@ -3,6 +3,8 @@ package com.krimzik.spectra.api.material;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
+import java.util.IdentityHashMap;
+import java.util.HashMap;
 import java.util.function.Predicate;
 
 final class WaveReflectionCoverage {
@@ -13,21 +15,60 @@ final class WaveReflectionCoverage {
     private WaveReflectionCoverage() {}
 
     static WaveMaterialGeometryCache.Bounds select(List<FrequencySableReceptionSnapshot.BatchInput> inputs, int minBuildY, int maxBuildYExclusive, Predicate<WaveMaterialGeometryCache.Bounds> available) {
-        if (minBuildY >= maxBuildYExclusive) return null;
+        var extents = new Extents();
+        for (var input : inputs) {
+            if (input.emitters().isEmpty()) continue;
+            extents.include(input.receiver());
+            for (Vec3 p : input.emitters()) extents.include(p);
+        }
+        return select(extents, minBuildY, maxBuildYExclusive, available);
+    }
+
+    static final class Session {
+        private final IdentityHashMap<List<Vec3>, Extents> sources = new IdentityHashMap<>();
+        private final HashMap<WaveMaterialGeometryCache.Bounds, Boolean> availability = new HashMap<>();
+        private final int minBuildY, maxBuildYExclusive;
+        private final Predicate<WaveMaterialGeometryCache.Bounds> available;
+
+        Session(int minBuildY, int maxBuildYExclusive, Predicate<WaveMaterialGeometryCache.Bounds> available) {
+            this.minBuildY = minBuildY;
+            this.maxBuildYExclusive = maxBuildYExclusive;
+            this.available = available;
+        }
+
+        WaveMaterialGeometryCache.Bounds select(FrequencySableReceptionSnapshot.BatchInput input) {
+            if (input.emitters().isEmpty()) return null;
+            Extents extents = new Extents(sources.computeIfAbsent(input.emitters(), positions -> {
+                Extents bounds = new Extents();
+                for (Vec3 p : positions) bounds.include(p);
+                return bounds;
+            }));
+            extents.include(input.receiver());
+            return WaveReflectionCoverage.select(extents, minBuildY, maxBuildYExclusive, bounds -> availability.computeIfAbsent(bounds, available::test));
+        }
+    }
+
+    private static final class Extents {
         double minX = Double.POSITIVE_INFINITY, minY = minX, minZ = minX;
         double maxX = Double.NEGATIVE_INFINITY, maxY = maxX, maxZ = maxX;
 
-        for (var input : inputs) {
-            if (input.emitters().isEmpty()) continue;
-            Vec3 receiver = input.receiver();
-            minX = Math.min(minX, receiver.x); minY = Math.min(minY, receiver.y); minZ = Math.min(minZ, receiver.z);
-            maxX = Math.max(maxX, receiver.x); maxY = Math.max(maxY, receiver.y); maxZ = Math.max(maxZ, receiver.z);
-            for (Vec3 p : input.emitters()) {
-                minX = Math.min(minX, p.x); minY = Math.min(minY, p.y); minZ = Math.min(minZ, p.z);
-                maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y); maxZ = Math.max(maxZ, p.z);
-            }
+        Extents() {}
+
+        Extents(Extents other) {
+            minX = other.minX; minY = other.minY; minZ = other.minZ;
+            maxX = other.maxX; maxY = other.maxY; maxZ = other.maxZ;
         }
 
+        void include(Vec3 p) {
+            minX = Math.min(minX, p.x); minY = Math.min(minY, p.y); minZ = Math.min(minZ, p.z);
+            maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y); maxZ = Math.max(maxZ, p.z);
+        }
+    }
+
+    private static WaveMaterialGeometryCache.Bounds select(Extents extents, int minBuildY, int maxBuildYExclusive, Predicate<WaveMaterialGeometryCache.Bounds> available) {
+        if (minBuildY >= maxBuildYExclusive) return null;
+        double minX = extents.minX, minY = extents.minY, minZ = extents.minZ;
+        double maxX = extents.maxX, maxY = extents.maxY, maxZ = extents.maxZ;
         if (!(Double.isFinite(minX) && Double.isFinite(minY) && Double.isFinite(minZ) && Double.isFinite(maxX) && Double.isFinite(maxY) && Double.isFinite(maxZ))) return null;
         if (minY < minBuildY || maxY >= maxBuildYExclusive) return null;
         double span = Math.max(maxX - minX, Math.max(maxY - minY, maxZ - minZ));
