@@ -1,6 +1,10 @@
 package com.krimzik.spectra.api.material;
 
+import com.krimzik.spectra.api.FrequencySignal;
 import com.krimzik.spectra.math.MaterialAttenuationMath;
+import com.krimzik.spectra.math.WavePathGeometry;
+import com.krimzik.spectra.math.WaveInterfaceNormals;
+import org.joml.Vector3d;
 import com.krimzik.spectra.propagation.geometry.SegmentAabbClip;
 import dev.ryanhcode.sable.companion.SubLevelAccess;
 import dev.ryanhcode.sable.sublevel.SubLevel;
@@ -8,7 +12,6 @@ import dev.ryanhcode.sable.companion.math.BoundingBox3d;
 import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
 import dev.ryanhcode.sable.companion.math.Pose3d;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.phys.Vec3;
 
@@ -145,12 +148,26 @@ public final class FrequencySableReceptionSnapshot {
     private record CapturedPaths(Vec3 receiver, List<Ship> ships, List<List<Span>> paths, List<Vec3> emitters) {}
     private record DeferredCapture(Vec3 receiver, List<Ship> ships, List<Vec3> emitters, boolean deferred) {}
 
-    private record Ship(SubLevelAccess source, Pose3d pose, BoundingBox3d bounds) {
+    private static final class Ship {
+        private final SubLevelAccess source;
+        private final Pose3d pose;
+        private final BoundingBox3d bounds;
+
+        Ship(SubLevelAccess source, Pose3d pose, BoundingBox3d bounds) {
+            this.source = source;
+            this.pose = pose;
+            this.bounds = bounds;
+        }
+
+        SubLevelAccess source() { return source; }
+        Pose3d pose() { return pose; }
+        BoundingBox3d bounds() { return bounds; }
+
         boolean current() {
             Pose3dc now = source.logicalPose();
             BoundingBox3dc box = source.boundingBox();
 
-            return now != null && box != null && pose.position().equals(now.position()) && pose.orientation().equals(now.orientation()) && pose.rotationPoint().equals(now.rotationPoint()) && pose.scale().equals(now.scale()) && bounds.minX() == box.minX() && bounds.minY() == box.minY() && bounds.minZ() == box.minZ() && bounds.maxX() == box.maxX() && bounds.maxY() == box.maxY() && bounds.maxZ() == box.maxZ();
+            return box != null && WaveMaterialGeometry.samePose(pose, now) && bounds.minX() == box.minX() && bounds.minY() == box.minY() && bounds.minZ() == box.minZ() && bounds.maxX() == box.maxX() && bounds.maxY() == box.maxY() && bounds.maxZ() == box.maxZ();
         }
     }
 
@@ -206,20 +223,10 @@ public final class FrequencySableReceptionSnapshot {
         long waveNanos;
     }
 
-    private static final class OverlayWorkspace implements FrequencyMaterialAttenuation.MaterialSegmentConsumer {
-        final MaterialPathOverlay overlay = new MaterialPathOverlay();
-        double enter;
-        double span;
-
-        @Override
-        public void accept(ResourceLocation material, double from, double to, int axes) {
-            throw new IllegalStateException("Missing exact material attenuation");
-        }
-
-        @Override
-        public void acceptWithLoss(ResourceLocation material, double from, double to, int axes, double decibelsPerMeter) {
-            overlay.addSnapshotShip(material, Math.fma(from, span, enter), Math.fma(to, span, enter), decibelsPerMeter);
-        }
+    static WavePathGeometry.Point transformedNormal(Pose3dc pose, int axes, Vector3d scratch) {
+        WavePathGeometry.Point local = WaveInterfaceNormals.cardinal(axes);
+        if (local == null) return null;
+        return WaveMaterialGeometry.transformedNormal(pose, local, scratch);
     }
 
     private static final class StageProfile {
@@ -258,7 +265,6 @@ public final class FrequencySableReceptionSnapshot {
         }
     }
 
-    private static final ThreadLocal<OverlayWorkspace> OVERLAYS = ThreadLocal.withInitial(OverlayWorkspace::new);
     private static volatile StageProfile activeStageProfile;
 
     public static void beginStageProfiling() {
@@ -299,6 +305,10 @@ public final class FrequencySableReceptionSnapshot {
         long positionBits = Double.doubleToLongBits(receiver.x) ^ Long.rotateLeft(Double.doubleToLongBits(receiver.y), 17)
                 ^ Long.rotateLeft(Double.doubleToLongBits(receiver.z), 31);
         this.samplingOffset = (int) (positionBits ^ (positionBits >>> 32)) & 255;
+    }
+
+    public boolean samePropagationInputs(FrequencySableReceptionSnapshot other) {
+        return this == other || world == other.world && receiver.equals(other.receiver) && ships.equals(other.ships) && emitters.equals(other.emitters) && paths.equals(other.paths) && (deferredPaths == null) == (other.deferredPaths == null);
     }
 
     public static FrequencySableReceptionSnapshot capture(ServerLevel level, Vec3 receiver, List<Vec3> emitters, List<? extends SubLevelAccess> candidates) {
@@ -596,44 +606,7 @@ public final class FrequencySableReceptionSnapshot {
             return cached;
         }
 
-        Vec3 start = emitters.get(index);
-        double dx = receiver.x - start.x;
-        double dy = receiver.y - start.y;
-        double dz = receiver.z - start.z;
-
-        SegmentAabbClip.Interval interval = new SegmentAabbClip.Interval();
-        List<Span> calculated = null;
-        double distance = 0.0;
-
-        for (Ship ship : ships) {
-            BoundingBox3d bounds = ship.bounds();
-            if (!SegmentAabbClip.clip(start.x, start.y, start.z, receiver.x, receiver.y, receiver.z, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ(), interval)) {
-                continue;
-            }
-
-            double enter = interval.enter();
-            double exit = interval.exit();
-
-            Vec3 clippedStart = new Vec3(Math.fma(dx, enter, start.x), Math.fma(dy, enter, start.y), Math.fma(dz, enter, start.z));
-            Vec3 clippedEnd = new Vec3(Math.fma(dx, exit, start.x), Math.fma(dy, exit, start.y), Math.fma(dz, exit, start.z));
-
-            Pose3d pose = ship.pose();
-
-            Vec3 localStart = pose.transformPositionInverse(clippedStart);
-            Vec3 localEnd = pose.transformPositionInverse(clippedEnd);
-
-            if (calculated == null) {
-                calculated = new ArrayList<>();
-                distance = start.distanceTo(receiver);
-            }
-
-            var scale = pose.scale();
-            boolean scaled = scale.x() != 1.0 || scale.y() != 1.0 || scale.z() != 1.0;
-
-            calculated.add(new Span(localStart, localEnd, enter, exit, distance * (exit - enter), localStart.distanceTo(localEnd), scaled));
-        }
-
-        List<Span> result = calculated == null ? List.of() : List.copyOf(calculated);
+        List<Span> result = captureSpans(emitters.get(index), receiver, ships, new SegmentAabbClip.Interval(), null);
         if (deferredPaths.compareAndSet(index, null, result)) {
             return result;
         }
@@ -660,6 +633,27 @@ public final class FrequencySableReceptionSnapshot {
         long totalNanos = System.nanoTime() - started;
 
         return new WorkerSample(result, !spans.isEmpty(), totalNanos, geometryFinished - started, timings.worldNanos, timings.shipNanos, timings.waveNanos);
+    }
+
+    public boolean evaluateRefractedWorld(int index, double rangeMeters, double frequencyHz, double propagationSpeed, boolean boundaryTransmission, MinecraftCombinedWavePath wave, MinecraftRefractedWavePath.Result result) {
+        if (!ships.isEmpty() || !FrequencyMaterialRules.captureRefractionSpeeds().configured() || !Double.isFinite(rangeMeters) || rangeMeters < 0.0) {
+            result.clear();
+            return false;
+        }
+
+        if (!wave.evaluateRefractedWorld(world, emitters.get(index), receiver, frequencyHz, propagationSpeed, boundaryTransmission, result)) return false;
+        double minX = receiver.x - rangeMeters, maxX = receiver.x + rangeMeters;
+        double minY = receiver.y - rangeMeters, maxY = receiver.y + rangeMeters;
+        double minZ = receiver.z - rangeMeters, maxZ = receiver.z + rangeMeters;
+        for (int i = 0; i < result.crossingCount(); i++) {
+            double x = result.x(i), y = result.y(i), z = result.z(i);
+            if (!(x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ)) {
+                result.clear();
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public double factor(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave) {
@@ -733,45 +727,28 @@ public final class FrequencySableReceptionSnapshot {
             return result;
         }
 
-        OverlayWorkspace workspace = OVERLAYS.get();
-        workspace.overlay.reset();
+        var workspace = CapturedMaterialTraversal.acquire(false);
+        try {
+            long started = timings == null ? 0L : System.nanoTime();
+            boolean worldComplete = workspace.collectWorld(world, start, receiver);
+            if (timings != null) timings.worldNanos += System.nanoTime() - started;
+            if (!worldComplete) return Double.NaN;
 
-        long started = timings == null ? 0L : System.nanoTime();
-        double worldFactor = FrequencyMaterialAttenuation.factorSnapshotWithMaterials(world, start, receiver, workspace.overlay);
-
-        if (timings != null) {
-            timings.worldNanos += System.nanoTime() - started;
-        }
-
-        if (!Double.isFinite(worldFactor)) {
-            return Double.NaN;
-        }
-
-        for (Span span : spans) {
-            workspace.enter = span.enter();
-            workspace.span = span.exit() - span.enter();
-
-            long shipStarted = timings == null ? 0L : System.nanoTime();
-            double shipFactor = FrequencyMaterialAttenuation.factorSnapshotRelativeToAirWithMaterials(world, span.from(), span.to(), workspace);
-
-            if (timings != null) {
-                timings.shipNanos += System.nanoTime() - shipStarted;
+            for (Span span : spans) {
+                long shipStarted = timings == null ? 0L : System.nanoTime();
+                boolean shipComplete = workspace.collectShip(world, span.from(), span.to(), span.enter(), span.exit());
+                if (timings != null) timings.shipNanos += System.nanoTime() - shipStarted;
+                if (!shipComplete) return Double.NaN;
             }
 
-            if (!Double.isFinite(shipFactor)) {
-                return Double.NaN;
-            }
+            long waveStarted = timings == null ? 0L : System.nanoTime();
+            double pathDistance = distanceMeters > 0.0 && Double.isFinite(distanceMeters) ? distanceMeters : start.distanceTo(receiver);
+            double result = wave.factorSnapshotCombined(workspace.overlay, pathDistance, frequencyHz, world.enabled());
+            if (timings != null) timings.waveNanos += System.nanoTime() - waveStarted;
+            return result;
+        } finally {
+            workspace.release();
         }
-
-        long waveStarted = timings == null ? 0L : System.nanoTime();
-        double pathDistance = distanceMeters > 0.0 && Double.isFinite(distanceMeters) ? distanceMeters : start.distanceTo(receiver);
-        double result = wave.factorSnapshotCombined(workspace.overlay, pathDistance, frequencyHz, world.enabled());
-
-        if (timings != null) {
-            timings.waveNanos += System.nanoTime() - waveStarted;
-        }
-
-        return result;
     }
 
     boolean sharesWorldSnapshotWith(FrequencySableReceptionSnapshot other) {
@@ -810,6 +787,18 @@ public final class FrequencySableReceptionSnapshot {
             if (ship.source() != candidates.get(i) || ship.source() instanceof SubLevel sublevel && sublevel.isRemoved() || !ship.current()) return false;
         }
         return true;
+    }
+
+    public StationaryBandPath prepareStationaryBandDirect(int index, FrequencySignal carrier, MinecraftRefractedWavePath.Result result) {
+        return ships.isEmpty() ? StationaryBandPath.prepare(world, emitters.get(index), receiver, result, carrier) : null;
+    }
+
+    public boolean materialsEnabled() {
+        return world.enabled();
+    }
+
+    FrequencyMaterialWorldSnapshot materialSnapshot() {
+        return world;
     }
 
     public boolean capturedStateStillCurrent() {

@@ -7,9 +7,8 @@ import com.krimzik.spectra.api.material.FrequencyMaterialRules;
 import dev.ryanhcode.sable.companion.SubLevelAccess;
 import dev.ryanhcode.sable.companion.math.BoundingBox3d;
 import dev.ryanhcode.sable.companion.math.Pose3d;
-import com.krimzik.spectra.api.material.FrequencySignalPathDetail;
+import com.krimzik.spectra.api.FrequencyEngine;
 import net.minecraft.core.BlockPos;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -27,8 +26,9 @@ import static org.mockito.Mockito.times;
 
 class FrequencySignalVisualizationTest {
     private static FrequencySignalVisualization.Trace trace(BlockPos pos) {
-        var span = new FrequencySignalPathDetail.Span(0.0, 1.0, ResourceLocation.fromNamespaceAndPath("spectra", "air"), 0.0, 0.0, 1.0);
-        return new FrequencySignalVisualization.Trace(pos, 1.0, 915_000_000.0, 20_000.0, 0.5, 0.2, 5.0, 15.0, FrequencySignalVisualization.Status.RECEIVABLE, 0.0, 1.0, 0.2, 0, true, false, List.of(span), null);
+        var path = new FrequencyEngine.VisualPath(List.of(new Vec3(1, 2, 3), new Vec3(2, 2, 4)), 0.2, 915_000_000.0, 0.01, 0.5);
+        var view = new FrequencySignalVisualization.PathView(Vec3.ZERO, new Vec3(5, 2, 8), 0.2, true, List.of(path));
+        return new FrequencySignalVisualization.Trace(pos, 1.0, 915_000_000.0, 20_000.0, 0.5, 0.2, 5.0, 15.0, FrequencySignalVisualization.Status.RECEIVABLE, view);
     }
 
     @Test
@@ -61,15 +61,16 @@ class FrequencySignalVisualizationTest {
     @Test
     void completedRangeIsReusedUntilSceneChanges() {
         var view = new FrequencySignalVisualization.ViewWatch(null, null, BlockPos.ZERO, true, 0.01);
-        var scene = new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, 1, 4, List.of());
+        var scene = new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, true, 1, 4, List.of());
         var reply = new FrequencySignalVisualization.RangeReply(BlockPos.ZERO, FrequencySignalVisualization.OK, new float[FrequencySignalVisualization.RANGE_SEGMENTS], Vec3.ZERO, 0.01, new byte[0], true);
         assertNull(view.reusableRange(scene));
         view.completedRange = reply;
         view.completedScene = scene;
-        assertSame(reply, view.reusableRange(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, 1, 4, List.of())));
-        assertNull(view.reusableRange(new FrequencySignalVisualization.RangeScene(new Vec3(1, 0, 0), true, true, 1, 4, List.of())));
-        assertNull(view.reusableRange(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, 2, 4, List.of())));
-        assertNull(view.reusableRange(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, false, true, 1, 4, List.of())));
+        assertSame(reply, view.reusableRange(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, true, 1, 4, List.of())));
+        assertNull(view.reusableRange(new FrequencySignalVisualization.RangeScene(new Vec3(1, 0, 0), true, true, true, 1, 4, List.of())));
+        assertNull(view.reusableRange(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, true, 2, 4, List.of())));
+        assertNull(view.reusableRange(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, false, true, true, 1, 4, List.of())));
+        assertNull(view.reusableRange(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, false, 1, 4, List.of())));
         view.invalidate("block-change");
         assertNull(view.reusableRange(scene));
         view.dirty = false;
@@ -93,10 +94,10 @@ class FrequencySignalVisualizationTest {
         pose.orientation().rotationY(0.01);
         var rotated = new FrequencySignalVisualization.ShipPose(ship, bounds, FrequencySignalVisualization.plotCorners(pose, 0, 0, 0, 3, 3, 3));
         assertFalse(first.matches(rotated, tolerance));
-        var scene = new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, 1, 4, List.of(first));
-        assertNull(scene.changeReason(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, 1, 4, List.of(jitter)), tolerance));
-        assertEquals("ship-motion", scene.changeReason(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, 1, 4, List.of(moved)), tolerance));
-        assertEquals("ship-set-change", scene.changeReason(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, 1, 4, List.of()), tolerance));
+        var scene = new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, true, 1, 4, List.of(first));
+        assertNull(scene.changeReason(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, true, 1, 4, List.of(jitter)), tolerance));
+        assertEquals("ship-motion", scene.changeReason(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, true, 1, 4, List.of(moved)), tolerance));
+        assertEquals("ship-set-change", scene.changeReason(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, true, 1, 4, List.of()), tolerance));
     }
 
     @Test
@@ -186,26 +187,39 @@ class FrequencySignalVisualizationTest {
     @Test
     void allowsMoreThanTwentySignalTraces() {
         var pos = new BlockPos(0, 64, 0);
-        assertEquals(100, new FrequencySignalVisualization.Reply(pos, FrequencySignalVisualization.OK, 100, Collections.nCopies(100, trace(pos))).traces().size());
+        assertEquals(100, new FrequencySignalVisualization.Reply(pos, FrequencySignalVisualization.OK, 100, 1L, 0, 100, Collections.nCopies(100, trace(pos))).traces().size());
     }
 
     @Test
-    void snapshotAndMaterialSpansAreImmutable() {
+    void snapshotAndPhysicalPathsAreImmutable() {
         var pos = new BlockPos(3, 70, 8);
         var list = new java.util.ArrayList<>(List.of(trace(pos)));
-        var reply = new FrequencySignalVisualization.Reply(pos, FrequencySignalVisualization.OK, 1, list);
+        var reply = new FrequencySignalVisualization.Reply(pos, FrequencySignalVisualization.OK, 1, 1L, 0, 1, list);
         list.clear();
         assertEquals(1, reply.traces().size());
         assertThrows(UnsupportedOperationException.class, () -> reply.traces().clear());
-        assertThrows(UnsupportedOperationException.class, () -> reply.traces().getFirst().spans().clear());
+        assertThrows(UnsupportedOperationException.class, () -> reply.traces().getFirst().pathView().paths().getFirst().points().clear());
     }
 
     @Test
-    void excessiveMaterialSpanCountIsRejected() {
+    void invalidPathPointCountAndPacketOffsetsAreRejected() {
         var pos = new BlockPos(0, 64, 0);
-        var span = new FrequencySignalPathDetail.Span(0.0, 1.0, ResourceLocation.fromNamespaceAndPath("spectra", "air"), 0.0, 0.0, 1.0);
-        assertThrows(IllegalArgumentException.class, () -> new FrequencySignalVisualization.Trace(pos, 1.0, 915_000_000.0, 0.0, 1.0, 1.0, 1.0, Double.POSITIVE_INFINITY, FrequencySignalVisualization.Status.RECEIVABLE, 0.0, 1.0, 1.0, 0, true, false, Collections.nCopies(FrequencySignalPathDetail.MAX_SPANS + 1, span), null));
+        assertThrows(IllegalArgumentException.class, () -> new FrequencyEngine.VisualPath(Collections.nCopies(FrequencyEngine.VisualPath.MAX_POINTS + 1, Vec3.ZERO), 1.0, 100.0, 0.01, 0.0));
+        assertThrows(IllegalArgumentException.class, () -> new FrequencySignalVisualization.Reply(pos, FrequencySignalVisualization.OK, 2, 1L, 2, 2, List.of(trace(pos))));
+        assertEquals(1, new FrequencySignalVisualization.Reply(pos, FrequencySignalVisualization.OK, 2, 1L, 1, 2, List.of(trace(pos))).offset());
     }
+
+    @Test
+    void directAndBentArrivalsShareOneStrengthScale() {
+        var direct = new FrequencyEngine.VisualPath(List.of(), 0.1, 100.0, 0.01, 0.0);
+        var bent = new FrequencyEngine.VisualPath(List.of(new Vec3(1, 1, 1)), 0.4, 100.0, 0.03, 0.0);
+        var reflected = new FrequencyEngine.VisualPath(List.of(new Vec3(2, 1, 1), new Vec3(3, 2, 1)), 0.4, 100.0, 0.04, 0.0);
+        assertTrue(FrequencySignalVisualization.relativeStrength(direct.amplitude(), 0.4) < FrequencySignalVisualization.relativeStrength(bent.amplitude(), 0.4));
+        assertEquals(FrequencySignalVisualization.relativeStrength(bent.amplitude(), 0.4), FrequencySignalVisualization.relativeStrength(reflected.amplitude(), 0.4), 0.0);
+        assertEquals(1.0, FrequencySignalVisualization.relativeStrength(0.4, 0.4), 0.0);
+        assertEquals(0.0, FrequencySignalVisualization.relativeStrength(Double.NaN, 0.4), 0.0);
+    }
+
     @Test
     void emitterPlotCoordinatesSurviveForClientSideShipProjection() {
         Vec3 plotCenter = new Vec3(32_000_000.5, 72.5, -31_000_000.5);

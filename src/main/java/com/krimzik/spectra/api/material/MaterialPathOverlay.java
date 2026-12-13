@@ -1,5 +1,7 @@
 package com.krimzik.spectra.api.material;
 
+import com.krimzik.spectra.math.WaveInterfaceNormals;
+import com.krimzik.spectra.math.WavePathGeometry;
 import dev.ryanhcode.sable.companion.SubLevelAccess;
 import net.minecraft.resources.ResourceLocation;
 
@@ -31,14 +33,66 @@ public final class MaterialPathOverlay implements FrequencyMaterialAttenuation.M
     private int[] resultAxes = new int[16];
     private double[] resultLosses = new double[16];
 
+    private WavePathGeometry.Point[] shipEntries, shipExits, resultNormals;
+    private WaveMaterialGeometry.ShipFrame[] shipOwners;
+    private int[] shipEntryAxes, shipExitAxes, resultFaceSources;
+    private double[] shipEntryPlanes, shipExitPlanes;
+    private boolean[] resultWorldFaces, resultExterior;
+    private boolean oriented, materialFrames;
+    private int[] resultFrameSources;
+
     private int count;
     private int resultCount;
     private boolean overflow;
 
     public void reset() {
+        if (oriented) {
+            Arrays.fill(shipOwners, 0, count, null);
+        }
+        oriented = false;
         count = 0;
         resultCount = 0;
         overflow = false;
+    }
+
+    void resetWithNormals() {
+        reset();
+        oriented = true;
+        if (shipEntries == null || shipEntries.length < materials.length) {
+            shipEntries = new WavePathGeometry.Point[materials.length];
+            shipExits = new WavePathGeometry.Point[materials.length];
+            shipOwners = new WaveMaterialGeometry.ShipFrame[materials.length];
+            shipEntryAxes = new int[materials.length];
+            shipExitAxes = new int[materials.length];
+            shipEntryPlanes = new double[materials.length];
+            shipExitPlanes = new double[materials.length];
+        }
+        if (resultNormals == null || resultNormals.length < resultMaterials.length) {
+            resultNormals = new WavePathGeometry.Point[resultMaterials.length];
+            resultWorldFaces = new boolean[resultMaterials.length];
+            resultFaceSources = new int[resultMaterials.length];
+            resultExterior = new boolean[resultMaterials.length];
+        }
+    }
+
+    int addOrientedShip(ResourceLocation material, double start, double end, double loss, WaveMaterialGeometry.ShipFrame owner, WavePathGeometry.Point entry, int signedAxis, double plane) {
+        if (!oriented) throw new IllegalStateException("Missing oriented overlay");
+        int index = count;
+        addSnapshotShip(material, start, end, loss);
+        if (count == index) return -1;
+        shipEntries[index] = entry;
+        shipOwners[index] = owner;
+        shipEntryAxes[index] = signedAxis;
+        shipEntryPlanes[index] = plane;
+        return index;
+    }
+
+    void closeOrientedShip(int index, double fraction, WavePathGeometry.Point normal, int signedAxis, double plane) {
+        if (index >= 0 && index < count && ends[index] == fraction) {
+            shipExits[index] = normal;
+            shipExitAxes[index] = signedAxis;
+            shipExitPlanes[index] = plane;
+        }
     }
 
     @Override
@@ -111,8 +165,23 @@ public final class MaterialPathOverlay implements FrequencyMaterialAttenuation.M
             endNext = Arrays.copyOf(endNext, capacity);
             activePrevious = Arrays.copyOf(activePrevious, capacity);
             activeNext = Arrays.copyOf(activeNext, capacity);
+            if (oriented) {
+                shipEntries = Arrays.copyOf(shipEntries, capacity);
+                shipExits = Arrays.copyOf(shipExits, capacity);
+                shipOwners = Arrays.copyOf(shipOwners, capacity);
+                shipEntryAxes = Arrays.copyOf(shipEntryAxes, capacity);
+                shipExitAxes = Arrays.copyOf(shipExitAxes, capacity);
+                shipEntryPlanes = Arrays.copyOf(shipEntryPlanes, capacity);
+                shipExitPlanes = Arrays.copyOf(shipExitPlanes, capacity);
+            }
         }
 
+        if (oriented) {
+            shipEntries[count] = null;
+            shipExits[count] = null;
+            shipOwners[count] = null;
+            shipEntryAxes[count] = shipExitAxes[count] = 0;
+        }
         materials[count] = material;
         starts[count] = start;
         ends[count] = end;
@@ -122,12 +191,10 @@ public final class MaterialPathOverlay implements FrequencyMaterialAttenuation.M
         count++;
     }
 
-    private static final FrequencyMaterialAttenuation.MaterialSegmentConsumer DISCARD = (material, start, end, axes) -> {};
-
     public boolean replayWithLoss(FrequencyMaterialAttenuation.MaterialSegmentConsumer consumer) {
         Objects.requireNonNull(consumer);
 
-        if (!replay(DISCARD)) {
+        if (!build()) {
             return false;
         }
 
@@ -137,8 +204,16 @@ public final class MaterialPathOverlay implements FrequencyMaterialAttenuation.M
             }
         }
 
-        for (int i = 0; i < resultCount; i++) {
-            consumer.acceptWithLoss(resultMaterials[i], resultStarts[i], resultEnds[i], resultAxes[i], resultLosses[i]);
+        if (oriented && consumer instanceof MinecraftRefractionCandidate candidate) {
+            for (int i = 0; i < resultCount; i++) {
+                int face = resultFaceSources[i];
+                int source = Math.abs(face) - 1;
+                candidate.acceptOriented(resultMaterials[i], resultStarts[i], resultEnds[i], resultAxes[i], resultLosses[i], resultNormals[i], resultWorldFaces[i], face == 0 ? null : shipOwners[source], face == 0 ? 0 : face > 0 ? shipEntryAxes[source] : shipExitAxes[source], face == 0 ? Double.NaN : face > 0 ? shipEntryPlanes[source] : shipExitPlanes[source], resultExterior[i] ? Integer.signum(face) : 0);
+            }
+        } else {
+            for (int i = 0; i < resultCount; i++) {
+                consumer.acceptWithLoss(resultMaterials[i], resultStarts[i], resultEnds[i], resultAxes[i], resultLosses[i]);
+            }
         }
 
         return true;
@@ -147,9 +222,141 @@ public final class MaterialPathOverlay implements FrequencyMaterialAttenuation.M
     public boolean replay(FrequencyMaterialAttenuation.MaterialSegmentConsumer consumer) {
         Objects.requireNonNull(consumer);
 
+        if (!build()) return false;
+        for (int i = 0; i < resultCount; i++) {
+            consumer.accept(resultMaterials[i], resultStarts[i], resultEnds[i], resultAxes[i]);
+        }
+
+        return true;
+    }
+
+    @FunctionalInterface
+    interface FrameLossConsumer {
+        void accept(ResourceLocation material, double from, double to, double loss, WaveMaterialGeometry.ShipFrame owner);
+    }
+
+    boolean replayMaterialFrames(FrameLossConsumer consumer) {
+        if (!oriented) throw new IllegalStateException("Missing material frames");
+        materialFrames = true;
+        if (resultFrameSources == null || resultFrameSources.length < resultMaterials.length) resultFrameSources = new int[resultMaterials.length];
+        try {
+            if (!build()) return false;
+            for (int i = 0; i < resultCount; i++) {
+                int source = resultFrameSources[i];
+                if (!Double.isFinite(resultLosses[i]) || source < 0 || ships[source] && shipOwners[source] == null) return false;
+                consumer.accept(resultMaterials[i], resultStarts[i], resultEnds[i], resultLosses[i], ships[source] ? shipOwners[source] : null);
+            }
+            return true;
+        } finally {
+            materialFrames = false;
+        }
+    }
+
+    private boolean sameMaterialFrame(int first, int second) {
+        return first >= 0 && second >= 0 && ships[first] == ships[second] && (!ships[first] || shipOwners[first] == shipOwners[second]);
+    }
+
+    private void singleResult(int result, int source, double from, double to, WavePathGeometry.Point normal) {
+        if (materialFrames) resultFrameSources[result] = source;
+        resultMaterials[result] = materials[source];
+        resultStarts[result] = from;
+        resultEnds[result] = to;
+        resultAxes[result] = ships[source] ? 0 : axes[source];
+        resultLosses[result] = losses[source];
+        if (oriented) {
+            resultNormals[result] = normal;
+            resultWorldFaces[result] = false;
+            resultFaceSources[result] = 0;
+            resultExterior[result] = false;
+        }
+    }
+
+    int collectedSegmentCount() { return count; }
+
+    private void appendOrdered(int source, double from, double to) {
+        if (!(to > from)) return;
+        if (resultCount != 0 && resultMaterials[resultCount - 1].equals(materials[source]) && Double.compare(resultLosses[resultCount - 1], losses[source]) == 0) {
+            resultEnds[resultCount - 1] = to;
+        } else {
+            singleResult(resultCount++, source, from, to, null);
+        }
+    }
+
+    private boolean buildOrderedUniformWorld() {
+        if (oriented || count < 2 || count * 2 - 1 > resultMaterials.length || ships[0] || starts[0] != 0.0 || ends[0] != 1.0 || !Double.isFinite(losses[0])) return false;
+        ResourceLocation world = materials[0];
+        boolean replaceable = world.equals(FrequencyMaterialClassifier.AIR) || world.equals(FrequencyMaterialClassifier.WATER);
+        double cursor = 0.0;
+        for (int i = 1; i < count; i++) {
+            if (!ships[i] || starts[i] < cursor || !Double.isFinite(losses[i])) return false;
+            if (world.equals(materials[i])) {
+                if (Double.compare(losses[0], losses[i]) != 0) return false;
+            } else if (!replaceable) return false;
+            cursor = ends[i];
+        }
+        cursor = 0.0;
+        resultCount = 0;
+        for (int i = 1; i < count; i++) {
+            appendOrdered(0, cursor, starts[i]);
+            appendOrdered(i, starts[i], ends[i]);
+            cursor = ends[i];
+        }
+        appendOrdered(0, cursor, 1.0);
+        return true;
+    }
+
+    private boolean buildOrderedWorld() {
+        if (count > resultMaterials.length || starts[0] != 0.0 || ends[count - 1] != 1.0) return false;
+        double cursor = 0.0;
+        for (int i = 0; i < count; i++) {
+            if (ships[i] || starts[i] != cursor) return false;
+            cursor = ends[i];
+        }
+
+        resultCount = 0;
+        for (int i = 0; i < count; i++) {
+            int previous = resultCount - 1;
+            if (previous >= 0 && resultMaterials[previous].equals(materials[i]) && Double.compare(resultLosses[previous], losses[i]) == 0) {
+                resultEnds[previous] = ends[i];
+            } else {
+                var normal = oriented && i != 0 ? WaveInterfaceNormals.cardinal(axes[i]) : null;
+                singleResult(resultCount, i, starts[i], ends[i], normal);
+                if (oriented) resultWorldFaces[resultCount] = normal != null;
+                resultCount++;
+            }
+        }
+        return true;
+    }
+
+    private boolean build() {
         if (overflow) {
             return false;
         }
+
+        if (count == 1 && !ships[0] && starts[0] == 0.0 && ends[0] == 1.0) {
+            singleResult(0, 0, 0.0, 1.0, null);
+            resultCount = 1;
+            return true;
+        }
+
+        if (count == 2 && ships[0] != ships[1]) {
+            int world = ships[0] ? 1 : 0, ship = world ^ 1;
+            if (starts[world] == 0.0 && ends[world] == 1.0 && starts[ship] > 0.0 && ends[ship] < 1.0 && !materials[world].equals(materials[ship]) && (materials[world].equals(FrequencyMaterialClassifier.AIR) || materials[world].equals(FrequencyMaterialClassifier.WATER))) {
+                singleResult(0, world, 0.0, starts[ship], null);
+                singleResult(1, ship, starts[ship], ends[ship], oriented ? shipEntries[ship] : null);
+                singleResult(2, world, ends[ship], 1.0, oriented ? shipExits[ship] : null);
+                if (oriented) {
+                    resultFaceSources[1] = ship + 1;
+                    resultFaceSources[2] = -(ship + 1);
+                    resultExterior[1] = resultExterior[2] = true;
+                }
+                resultCount = 3;
+                return true;
+            }
+        }
+
+        if (count > 1 && !ships[count - 1] && buildOrderedWorld()) return true;
+        if (buildOrderedUniformWorld()) return true;
 
         int totalCuts = (count << 1) + 2;
 
@@ -196,7 +403,11 @@ public final class MaterialPathOverlay implements FrequencyMaterialAttenuation.M
         resultCount = 0;
 
         for (int i = 0; i < unique - 1; i++) {
+            int oldWorld = worldHead, oldShip = shipHead;
+            boolean oldShipOverlap = oriented && oldShip != -1 && activeNext[oldShip] != -1;
+            int shipEvents = 0;
             for (int j = endHeads[i]; j != -1; j = endNext[j]) {
+                if (oriented && ships[j]) shipEvents++;
                 int previous = activePrevious[j];
                 int next = activeNext[j];
 
@@ -217,6 +428,7 @@ public final class MaterialPathOverlay implements FrequencyMaterialAttenuation.M
 
             for (int j = startHeads[i]; j != -1; j = startNext[j]) {
                 if (ships[j]) {
+                    if (oriented) shipEvents++;
                     if (shipHead != -1 && (!materials[j].equals(materials[shipHead]) || (Double.isFinite(losses[j]) && Double.isFinite(losses[shipHead]) && Double.compare(losses[j], losses[shipHead]) != 0))) {
                         return false;
                     }
@@ -255,10 +467,15 @@ public final class MaterialPathOverlay implements FrequencyMaterialAttenuation.M
                 return false;
             }
 
+            int frameSource = shipHead != -1 ? shipHead : worldHead;
+            if (materialFrames && shipHead != -1) {
+                if (worldHead != -1 && world.equals(ship) && !world.equals(FrequencyMaterialClassifier.AIR) && !world.equals(FrequencyMaterialClassifier.WATER)) return false;
+                for (int next = activeNext[shipHead]; next != -1; next = activeNext[next]) if (!sameMaterialFrame(shipHead, next)) return false;
+            }
             double from = cuts[i];
             double to = cuts[i + 1];
 
-            if (resultCount != 0 && resultMaterials[resultCount - 1].equals(material) && Double.compare(resultLosses[resultCount - 1], materialLoss) == 0) {
+            if (resultCount != 0 && resultMaterials[resultCount - 1].equals(material) && Double.compare(resultLosses[resultCount - 1], materialLoss) == 0 && (!materialFrames || sameMaterialFrame(resultFrameSources[resultCount - 1], frameSource))) {
                 resultEnds[resultCount - 1] = to;
             } else {
                 if (resultCount == resultMaterials.length) {
@@ -269,8 +486,44 @@ public final class MaterialPathOverlay implements FrequencyMaterialAttenuation.M
                     resultEnds = Arrays.copyOf(resultEnds, capacity);
                     resultAxes = Arrays.copyOf(resultAxes, capacity);
                     resultLosses = Arrays.copyOf(resultLosses, capacity);
+                    if (materialFrames) resultFrameSources = Arrays.copyOf(resultFrameSources, capacity);
+                    if (oriented) {
+                        resultNormals = Arrays.copyOf(resultNormals, capacity);
+                        resultWorldFaces = Arrays.copyOf(resultWorldFaces, capacity);
+                        resultFaceSources = Arrays.copyOf(resultFaceSources, capacity);
+                        resultExterior = Arrays.copyOf(resultExterior, capacity);
+                    }
                 }
 
+                if (oriented) {
+                    WavePathGeometry.Point normal = null;
+                    boolean worldFace = false;
+                    int faceSource = 0;
+                    if (resultCount != 0) {
+                        if (oldShip == -1 && shipHead == -1 && oldWorld != -1 && worldHead != -1 && starts[worldHead] == from && ends[oldWorld] == from && shipEvents == 0) {
+                            normal = WaveInterfaceNormals.cardinal(axes[worldHead]);
+                            worldFace = normal != null;
+                        } else if (!oldShipOverlap && (shipHead == -1 || activeNext[shipHead] == -1) && oldWorld == worldHead) {
+                            if (oldShip == -1 && shipHead != -1 && shipEvents == 1 && starts[shipHead] == from) {
+                                normal = shipEntries[shipHead];
+                                faceSource = shipHead + 1;
+                            }
+                            else if (oldShip != -1 && shipHead == -1 && shipEvents == 1 && ends[oldShip] == from) {
+                                normal = shipExits[oldShip];
+                                faceSource = -(oldShip + 1);
+                            }
+                            else if (oldShip != -1 && shipHead != -1 && shipEvents == 2 && ends[oldShip] == from && starts[shipHead] == from && shipOwners[oldShip] != null && shipOwners[oldShip] == shipOwners[shipHead] && WaveInterfaceNormals.parallel(shipExits[oldShip], shipEntries[shipHead])) {
+                                normal = shipEntries[shipHead];
+                                if (shipExitAxes[oldShip] == shipEntryAxes[shipHead] && shipExitPlanes[oldShip] == shipEntryPlanes[shipHead]) faceSource = shipHead + 1;
+                            }
+                        }
+                    }
+                    resultNormals[resultCount] = normal;
+                    resultWorldFaces[resultCount] = worldFace;
+                    resultFaceSources[resultCount] = faceSource;
+                    resultExterior[resultCount] = faceSource != 0 && (oldShip == -1 || shipHead == -1);
+                }
+                if (materialFrames) resultFrameSources[resultCount] = frameSource;
                 resultMaterials[resultCount] = material;
                 resultStarts[resultCount] = from;
                 resultEnds[resultCount] = to;
@@ -278,10 +531,6 @@ public final class MaterialPathOverlay implements FrequencyMaterialAttenuation.M
                 resultLosses[resultCount] = materialLoss;
                 resultCount++;
             }
-        }
-
-        for (int i = 0; i < resultCount; i++) {
-            consumer.accept(resultMaterials[i], resultStarts[i], resultEnds[i], resultAxes[i]);
         }
 
         return true;

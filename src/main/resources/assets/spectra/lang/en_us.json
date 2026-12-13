@@ -7,40 +7,41 @@
   "spectra.configuration.section.spectra.server.toml.title": "Spectra Server Configuration",
 
   "spectra.configuration.materials": "Materials",
-  "spectra.configuration.materials.tooltip": "Configure how signals lose strength when traveling through materials.",
+  "spectra.configuration.materials.tooltip": "Signal attenuation through materials.",
 
   "spectra.configuration.enabled": "Material Attenuation",
   "spectra.configuration.enabled.tooltip": "Allow materials to weaken signals passing through them.",
-  "spectra.configuration.airLossDbPerMeter": "Air Attenuation",
-  "spectra.configuration.airLossDbPerMeter.tooltip": "Additional signal loss through air, in dB per meter.",
-  "spectra.configuration.waterLossDbPerMeter": "Water Attenuation",
-  "spectra.configuration.waterLossDbPerMeter.tooltip": "Signal loss through water, in dB per meter.",
 
   "spectra.configuration.waves": "Wave Propagation",
-  "spectra.configuration.waves.tooltip": "Configure how signals propagate through the environment.",
+  "spectra.configuration.waves.tooltip": "How signals travel through the environment.",
 
   "spectra.configuration.reflection": "Reflection",
-  "spectra.configuration.reflection.tooltip": "Configure material boundary reflections and the maximum number of consecutive bounces.",
+  "spectra.configuration.reflection.tooltip": "Signals bouncing off material surfaces.",
   "spectra.configuration.reflectionEnabled": "Enable Reflection",
-  "spectra.configuration.reflectionEnabled.tooltip": "Enable material boundary reflection effects and reflected paths when multipathing is enabled.",
+  "spectra.configuration.reflectionEnabled.tooltip": "Allow signals to reflect off material surfaces.",
   "spectra.configuration.maxReflectionBounces": "Maximum Reflection Bounces",
-  "spectra.configuration.maxReflectionBounces.tooltip": "Maximum consecutive bounces along a single path. Higher values increase CPU usage. Disable reflection to prevent bounces.",
+  "spectra.configuration.maxReflectionBounces.tooltip": "Maximum reflections per path.",
 
   "spectra.configuration.multipathing": "Multipathing",
-  "spectra.configuration.multipathing.tooltip": "Configure the number of propagation paths that can contribute to a received signal.",
+  "spectra.configuration.multipathing.tooltip": "Signals traveling along multiple paths.",
   "spectra.configuration.multipathingEnabled": "Enable Multipathing",
-  "spectra.configuration.multipathingEnabled.tooltip": "Combine the direct path with additional reflected paths. Disabling multipathing uses only the direct path.",
+  "spectra.configuration.multipathingEnabled.tooltip": "Combine signals arriving along multiple paths.",
   "spectra.configuration.maxPropagationPaths": "Maximum Propagation Paths",
-  "spectra.configuration.maxPropagationPaths.tooltip": "Maximum paths per transmitter and receiver, including the direct path. Disable multipathing to use only the direct path. Higher values increase CPU usage.",
+  "spectra.configuration.maxPropagationPaths.tooltip": "Maximum paths per received signal.",
 
-  "spectra.configuration.refractionEnabled": "Refraction",
-  "spectra.configuration.refractionEnabled.tooltip": "Reserved for future refraction support.",
-  "spectra.configuration.diffractionEnabled": "Diffraction",
-  "spectra.configuration.diffractionEnabled.tooltip": "Reserved for future diffraction support.",
+  "spectra.configuration.refraction": "Refraction",
+  "spectra.configuration.refraction.tooltip": "Signals bending at material boundaries.",
+  "spectra.configuration.refractionEnabled": "Enable Refraction",
+  "spectra.configuration.refractionEnabled.tooltip": "Allow signals to bend at material boundaries.",
+
+  "spectra.configuration.reception": "Reception",
+  "spectra.configuration.reception.tooltip": "Noise affecting signal reception.",
+  "spectra.configuration.environmentalNoise": "Environmental Noise",
+  "spectra.configuration.environmentalNoise.tooltip": "Environmental noise level. Higher noise makes signals harder to receive.",
 
   "spectra.configuration.performance": "Performance",
-  "spectra.configuration.performance.tooltip": "Configure Spectra's processing resources.",
+  "spectra.configuration.performance.tooltip": "Background processing settings.",
 
   "spectra.configuration.workerThreads": "Worker Threads",
-  "spectra.configuration.workerThreads.tooltip": "Maximum number of background processing threads. Zero disables multithreaded processing."
+  "spectra.configuration.workerThreads.tooltip": "Maximum background worker threads. 0 disables background processing."
 }

@@ -38,7 +38,6 @@ class FrequencyMaterialFrequencyRuntimeTest {
         when(level.getMinBuildHeight()).thenReturn(-64);
         when(level.getMaxBuildHeight()).thenReturn(320);
         FrequencyMaterialRules.replaceOverrides(List.of());
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
         FrequencyMaterialAttenuation.setEnabled(true);
     }
 
@@ -47,7 +46,6 @@ class FrequencyMaterialFrequencyRuntimeTest {
         FrequencyMaterialRules.clearActiveFrequency();
         FrequencyMaterialAttenuation.setEnabled(false);
         FrequencyMaterialRules.replaceOverrides(List.of());
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
     }
 
     private void stoneChunk() {

@@ -114,6 +114,21 @@ public final class WavePathSolver {
         void accept(List<Bounce> bounces, double amplitude, double delaySeconds, double phaseOffsetRadians);
     }
 
+    public interface SelectedPathArrivalConsumer extends PathArrivalConsumer, ArrivalConsumer {
+        void acceptSelected(int depth, int[] indices, double[] coordinates, int offset, double amplitude, double delay, double phase);
+
+        @Override
+        default boolean includeSingle(int index, double x, double y, double z) { return true; }
+
+        @Override
+        default boolean include(int index, double x, double y, double z) { return includeSingle(index, x, y, z); }
+
+        @Override
+        default void accept(int index, double x, double y, double z, double amplitude, double delay, double phase) {
+            acceptSingle(index, x, y, z, amplitude, delay, phase);
+        }
+    }
+
     @FunctionalInterface
     public interface DepthArrivalConsumer extends PathArrivalConsumer, ArrivalConsumer {
         default boolean includeDepth(int depth) { return true; }
@@ -145,7 +160,7 @@ public final class WavePathSolver {
         }
     }
 
-    private record IndexedSurface(Surface surface, int index) {}
+    public record IndexedSurface(Surface surface, int index) {}
 
     private record PlaneKey(int axis, double offset) {}
 
@@ -154,9 +169,10 @@ public final class WavePathSolver {
         private final int surfaceCount, sparseTilePlaneCount;
         private final CardinalVisibility visibility;
         private final boolean receiverMaskEligible;
-        private final boolean regionalVisibilityEligible;
+        private final boolean regionalVisibilityEligible, beamGeometryEligible, cardinalBeamGeometry;
         private final int[] rigidThirdRejected;
         private volatile ReflectionGeometryTrace emptyTrace;
+        private volatile int[] jointPlaneIndices;
 
         ReflectionGeometryTrace sharedEmptyTrace(ReflectionGeometryTrace candidate) {
             var result = emptyTrace;
@@ -188,7 +204,59 @@ public final class WavePathSolver {
                         && Math.abs(plane.maxV) <= MultiBounceSearch.BEAM_LIMIT && Math.abs(plane.offset) <= MultiBounceSearch.BEAM_LIMIT;
             }
             regionalVisibilityEligible = bounded;
+            boolean eligible = true, cardinal = true;
+            for (Plane plane : planes) {
+                if (plane.axis < 0) {
+                    cardinal = false;
+                    if (plane.generalBounds == null) { eligible = false; break; }
+                    continue;
+                }
+                if (!Double.isFinite(plane.minU) || !Double.isFinite(plane.minV) || Math.abs(plane.minU) > MultiBounceSearch.BEAM_LIMIT || Math.abs(plane.maxU) > MultiBounceSearch.BEAM_LIMIT || Math.abs(plane.minV) > MultiBounceSearch.BEAM_LIMIT || Math.abs(plane.maxV) > MultiBounceSearch.BEAM_LIMIT || Math.abs(MultiBounceSearch.planeOffset(plane)) > MultiBounceSearch.BEAM_LIMIT) {
+                    eligible = false;
+                    break;
+                }
+            }
+            beamGeometryEligible = eligible;
+            cardinalBeamGeometry = cardinal;
             receiverMaskEligible = visibility != null && planes.length > MAX_MULTI_BOUNCE_PLANES && pureSparse * 2 >= planes.length;
+        }
+
+        public int jointPlaneIndex(Bounce bounce) {
+            var point = bounce.point();
+            return jointPlaneIndex(bounce.surfaceIndex(), point.x(), point.y(), point.z(), false);
+        }
+
+        public int jointPlaneIndex(int index, double x, double y, double z, boolean selected) {
+            if (index < 0 || index >= surfaceCount) return -1;
+            int[] indices = jointPlaneIndices;
+            if (indices == null) indices = prepareJointPlaneIndices();
+            int encoded = indices[index];
+            int plane = Math.abs(encoded) - 1;
+            if (plane < 0) return -1;
+            var reference = planes[plane];
+            if (selected && encoded > 0 && reference.patches.length == 0 && reference.axis >= 0 && Math.abs(side(x, y, z, reference.reference)) <= 1.0e-8) return plane;
+            var face = jointFaceAt(plane, x, y, z);
+            return face != null && face.index() == index ? plane : -1;
+        }
+
+        private synchronized int[] prepareJointPlaneIndices() {
+            if (jointPlaneIndices != null) return jointPlaneIndices;
+            int[] indices = new int[surfaceCount];
+            for (int i = 0; i < planes.length; i++) {
+                var plane = planes[i];
+                for (var face : plane.tiles) indices[face.index()] = indices[face.index()] == 0 || indices[face.index()] == i + 1 ? i + 1 : -(i + 1);
+                for (var face : plane.patches) indices[face.index()] = indices[face.index()] == 0 || indices[face.index()] == i + 1 ? i + 1 : -(i + 1);
+            }
+            jointPlaneIndices = indices;
+            return indices;
+        }
+
+        public Surface jointPlaneReference(int index) { return planes[index].reference; }
+
+        public IndexedSurface jointFaceAt(int index, double x, double y, double z) {
+            Plane plane = planes[index];
+            if (Math.abs(side(x, y, z, plane.reference)) > 1.0e-8) return null;
+            return plane.faceAt(x, y, z, null, plane.patches.length == 0);
         }
 
         public int surfaceCount() {
@@ -205,6 +273,10 @@ public final class WavePathSolver {
 
         public boolean supportsReceiverMasks() {
             return receiverMaskEligible;
+        }
+
+        public boolean supportsJointReceiverGroup() {
+            return planes.length >= 3 && planes.length <= 8 && beamGeometryEligible && cardinalBeamGeometry;
         }
 
         public boolean supportsGeometryTrace() {
@@ -989,7 +1061,7 @@ public final class WavePathSolver {
     private static Result evaluatePreparedWithBounces(WavePathGeometry.Point transmitter, WavePathGeometry.Point receiver, double frequencyHz, double propagationSpeed, double sourceAmplitude, double initialPhaseRadians, int maxPaths, int maxBounces, PreparedSurfaces surfaces, PathTransmission transmission, double directAmplitude, double directDelaySeconds, PathArrivalConsumer arrivals, boolean combine, ReflectionGeometryTrace trace, boolean recording) {
         if (maxBounces < 1 || maxBounces > MAX_REFLECTION_BOUNCES) throw new IllegalArgumentException("Invalid reflection bounce limit");
         if (maxBounces == 1 || maxPaths == 1 || sourceAmplitude == 0.0) {
-            ArrivalConsumer single = arrivals == null ? null : arrivals instanceof DepthArrivalConsumer consumer ? consumer : new ArrivalConsumer() {
+            ArrivalConsumer single = arrivals == null ? null : arrivals instanceof DepthArrivalConsumer consumer ? consumer : arrivals instanceof SelectedPathArrivalConsumer selected ? selected : new ArrivalConsumer() {
                 @Override
                 public boolean include(int index, double x, double y, double z) {
                     return arrivals.includeSingle(index, x, y, z);
@@ -1039,6 +1111,7 @@ public final class WavePathSolver {
                 double amplitude = workspace.bestAmplitude[i];
                 if (combine) accumulator.add(amplitude, frequencyHz, delay, offset);
                 if (workspace.depthArrivals != null) workspace.depthArrivals.acceptDepth(workspace.bestDepth[i], amplitude, delay, offset);
+                else if (workspace.selectedArrivals != null) workspace.selectedArrivals.acceptSelected(workspace.bestDepth[i], workspace.bestSurfaceIndices, workspace.bestCoordinates, i * MAX_REFLECTION_BOUNCES, amplitude, delay, offset);
                 else if (arrivals != null) arrivals.acceptTagged(workspace.bestBounces[i], workspace.bestTags[i], amplitude, delay, offset);
             }
             var result = combine ? finish(accumulator, null, 0) : null;
@@ -1056,6 +1129,9 @@ public final class WavePathSolver {
         private long evaluated, sideRejected, imageDistanceRejected, faceRejected, geometryRejected, amplitudeAfterGeometryRejected;
         private long transmissionRejected, filterRejected, selected, searchNanos, geometryNanos, transmissionNanos, selectionNanos, combineNanos;
         private long prepareNanos, rankingNanos, singleNanos;
+        private long jointPhysicalNanos, jointPhysicalInCombineNanos, jointTopologyGroups, jointTopologyLanes, jointScalarCandidates;
+        private long jointDetailSequence, jointDetailSamples, jointDetailCandidates, jointDetailNanos, jointDetailSeedNanos, jointDetailPrepareNanos, jointDetailSolveNanos, jointDetailValidateNanos, jointDetailEvaluateNanos, jointDetailCollections, jointDetailSolverCalls, jointDetailSolverLanes, jointDetailSharedLanes, jointDetailPlanarPaths, jointDetailAllocatedBytes, jointDetailAllocatedCandidates, jointDetailAllocationSamples, jointDetailAccumulationNanos;
+        private long jointReceptionSequence, jointReceptionAllocationSamples, jointReceptionAllocatedPairs, jointReceptionAllocatedBytes;
         private final long[] attemptedDepth = new long[MAX_REFLECTION_BOUNCES + 1];
 
         public long pairs() { return pairs; }
@@ -1067,6 +1143,72 @@ public final class WavePathSolver {
         public long transmissionNanos() { return transmissionNanos; }
         public long selectionNanos() { return selectionNanos; }
         public long combineNanos() { return combineNanos; }
+        public long jointPhysicalNanos() { return jointPhysicalNanos; }
+        public long jointPhysicalInCombineNanos() { return jointPhysicalInCombineNanos; }
+        public long jointTopologyGroups() { return jointTopologyGroups; }
+        public long jointTopologyLanes() { return jointTopologyLanes; }
+        public long jointScalarCandidates() { return jointScalarCandidates; }
+
+        public void recordJointPhysicalNanos(long nanos, boolean insideCombine) {
+            jointPhysicalNanos += nanos;
+            if (insideCombine) jointPhysicalInCombineNanos += nanos;
+        }
+
+        public void recordJointTopologyGroup(int lanes) {
+            jointTopologyGroups++;
+            jointTopologyLanes += lanes;
+        }
+
+        public void recordJointScalarCandidate() { jointScalarCandidates++; }
+
+        public boolean sampleJointDetail() { return jointDetailSequence++ % 17 == 0; }
+
+        public long jointDetailAllocated() {
+            var bean = JointAllocation.BEAN;
+            return bean == null ? -1L : bean.getThreadAllocatedBytes(Thread.currentThread().threadId());
+        }
+
+        public void recordJointDetail(long candidates, long nanos, long seed, long preparation, long solve, long validation, long evaluation, long collections, long solverCalls, long solverLanes, long sharedLanes, long planarPaths, long accumulation, long allocated) {
+            jointDetailSamples++;
+            jointDetailCandidates += candidates;
+            jointDetailNanos += nanos;
+            jointDetailSeedNanos += seed;
+            jointDetailPrepareNanos += preparation;
+            jointDetailSolveNanos += solve;
+            jointDetailValidateNanos += validation;
+            jointDetailEvaluateNanos += evaluation;
+            jointDetailCollections += collections;
+            jointDetailSolverCalls += solverCalls;
+            jointDetailSolverLanes += solverLanes;
+            jointDetailSharedLanes += sharedLanes;
+            jointDetailPlanarPaths += planarPaths;
+            jointDetailAccumulationNanos += accumulation;
+            if (allocated >= 0L) {
+                jointDetailAllocatedBytes += allocated;
+                jointDetailAllocatedCandidates += candidates;
+                jointDetailAllocationSamples++;
+            }
+        }
+
+        public long beginJointReceptionAllocation() {
+            return jointReceptionSequence++ % 17 == 0 ? jointDetailAllocated() : -1L;
+        }
+
+        public void endJointReceptionAllocation(long before, int pairs) {
+            long after = jointDetailAllocated();
+            if (before < 0L || after < before) return;
+            jointReceptionAllocationSamples++;
+            jointReceptionAllocatedPairs += pairs;
+            jointReceptionAllocatedBytes += after - before;
+        }
+
+        public long[] jointDetailTotals() {
+            return new long[]{jointDetailSamples, jointDetailCandidates, jointDetailNanos, jointDetailSeedNanos, jointDetailPrepareNanos, jointDetailSolveNanos, jointDetailValidateNanos, jointDetailEvaluateNanos, jointDetailCollections, jointDetailSolverCalls, jointDetailSolverLanes, jointDetailSharedLanes, jointDetailPlanarPaths, jointDetailAllocatedBytes, jointDetailAllocatedCandidates, jointDetailAllocationSamples, jointDetailAccumulationNanos, jointReceptionAllocationSamples, jointReceptionAllocatedPairs, jointReceptionAllocatedBytes};
+        }
+
+        private static final class JointAllocation {
+            private static final com.sun.management.ThreadMXBean BEAN = java.lang.management.ManagementFactory.getThreadMXBean() instanceof com.sun.management.ThreadMXBean bean && bean.isThreadAllocatedMemorySupported() && bean.isThreadAllocatedMemoryEnabled() ? bean : null;
+        }
         public long evaluated() { return evaluated; }
         public long sideRejected() { return sideRejected; }
         public long faceRejected() { return faceRejected; }
@@ -1094,6 +1236,8 @@ public final class WavePathSolver {
 
     private static final ThreadLocal<SearchProfile> SEARCH_PROFILE = new ThreadLocal<>();
     private static final ThreadLocal<CacheProfile> CACHE_PROFILE = new ThreadLocal<>();
+
+    public static SearchProfile currentSearchProfile() { return SEARCH_PROFILE.get(); }
 
     public static final class CacheProfile implements AutoCloseable {
         private long pairs, repeatedSourcePairs, imageReusePairs, beamReusePairs, wideCachePairs, evaluations, imageHits, imageMisses, uncachedImages, selectionChanges, wideSelectionChanges;
@@ -1161,13 +1305,14 @@ public final class WavePathSolver {
     public static final class ReceiverGroup implements AutoCloseable {
         private final WavePathGeometry.Point[] positions;
         private final double[][] coordinates;
-        private final boolean bounded, hierarchical;
+        private final boolean bounded, hierarchical, jointOnly;
         private final long[] nodeMasks = new long[15];
         private final double[][] nodeMin = new double[15][3], nodeMax = new double[15][3];
         private int row;
 
-        private ReceiverGroup(WavePathGeometry.Point[] positions, boolean hierarchical) {
+        private ReceiverGroup(WavePathGeometry.Point[] positions, boolean hierarchical, boolean jointOnly) {
             this.hierarchical = hierarchical;
+            this.jointOnly = jointOnly;
             this.positions = positions.clone();
             this.coordinates = new double[positions.length][3];
             boolean valid = true;
@@ -1221,12 +1366,18 @@ public final class WavePathSolver {
             this.row = row;
         }
 
+        public WavePathGeometry.Point selectPosition(int row) {
+            select(row);
+            return positions[row];
+        }
+
         @Override
         public void close() {
             if (RECEIVER_GROUP.get() != this) throw new IllegalStateException("Receiver group is not active on this thread");
             RECEIVER_GROUP.remove();
             MultiBounceSearch workspace = MULTI_BOUNCE_WORKSPACE.get();
             if (workspace.maskGroup == this) workspace.maskGroup = null;
+
         }
     }
 
@@ -1236,7 +1387,16 @@ public final class WavePathSolver {
 
     public static ReceiverGroup beginReceiverGroup(WavePathGeometry.Point[] positions, boolean hierarchical) {
         if (positions.length < 1 || positions.length > 64 || RECEIVER_GROUP.get() != null) throw new IllegalArgumentException("Invalid receiver group");
-        var group = new ReceiverGroup(positions, hierarchical);
+        var group = new ReceiverGroup(positions, hierarchical, false);
+        RECEIVER_GROUP.set(group);
+        return group;
+    }
+
+    public static final int MAX_JOINT_GROUP_RECEIVERS = 256;
+
+    public static ReceiverGroup beginJointReceiverGroup(WavePathGeometry.Point[] positions) {
+        if (positions.length < 16 || positions.length > MAX_JOINT_GROUP_RECEIVERS || RECEIVER_GROUP.get() != null) throw new IllegalArgumentException("Invalid joint receiver group");
+        var group = new ReceiverGroup(positions, false, true);
         RECEIVER_GROUP.set(group);
         return group;
     }
@@ -1404,6 +1564,8 @@ public final class WavePathSolver {
         @SuppressWarnings("unchecked")
         private final List<Bounce>[] bestBounces = (List<Bounce>[]) new List<?>[7];
         private final int[] bestDepth = new int[7];
+        private int[] bestSurfaceIndices;
+        private double[] bestCoordinates;
         private final WavePathGeometry.Point[] materialPoints = new WavePathGeometry.Point[MAX_REFLECTION_BOUNCES];
         private WavePathGeometry.Point transmitter, receiver;
         private double sourceAmplitude, maximumDirectAmplitude;
@@ -1411,6 +1573,7 @@ public final class WavePathSolver {
         private PathTransmission transmission;
         private PathArrivalConsumer arrivals;
         private DepthArrivalConsumer depthArrivals;
+        private SelectedPathArrivalConsumer selectedArrivals;
         private boolean inUse;
         private SearchProfile profile;
         private CacheProfile cacheProfile;
@@ -1425,6 +1588,11 @@ public final class WavePathSolver {
             this.transmission = transmission;
             this.arrivals = arrivals;
             this.depthArrivals = arrivals instanceof DepthArrivalConsumer consumer ? consumer : null;
+            this.selectedArrivals = arrivals instanceof SelectedPathArrivalConsumer consumer ? consumer : null;
+            if (selectedArrivals != null && bestSurfaceIndices == null) {
+                bestSurfaceIndices = new int[7 * MAX_REFLECTION_BOUNCES];
+                bestCoordinates = new double[7 * MAX_REFLECTION_BOUNCES * 3];
+            }
             bestCount = 0;
             previousSearchEvaluations = searchEvaluations;
             previousVisibilityAvoided = visibilityAvoided;
@@ -1469,7 +1637,7 @@ public final class WavePathSolver {
             beamPlanes = null;
             regionSlot = -1;
             regionalPlan = null;
-            if (!surfaces.receiverMaskEligible) activeGroup = null;
+            if (!surfaces.receiverMaskEligible || activeGroup != null && activeGroup.jointOnly) activeGroup = null;
             if (!surfaces.supportsImageReuse()) return;
             if (imageSurfaces == null || imageSurfaces.get() != surfaces || !source.equals(imageSource)) {
                 if (imageSurfaces == null || imageSurfaces.get() != surfaces) imageSurfaces = new java.lang.ref.WeakReference<>(surfaces);
@@ -1487,7 +1655,7 @@ public final class WavePathSolver {
 
             repeatedSource = true;
             int count = surfaces.planes.length;
-            if (count <= MAX_MULTI_BOUNCE_PLANES) enableImageReuse(surfaces.planes);
+            if (count <= MAX_MULTI_BOUNCE_PLANES) enableImageReuse(surfaces.planes, surfaces);
             else if (count <= 32) {
                 if (!wideReuseActive) {
                     int potential = previousSearchEvaluations + previousVisibilityAvoided;
@@ -1498,14 +1666,14 @@ public final class WavePathSolver {
                     wideReuseActive = consecutiveCostlyPairs >= 2;
                 }
                 if (wideReuseActive) {
-                    enableImageReuse(surfaces.planes);
+                    enableImageReuse(surfaces.planes, surfaces);
                     if (profile != null) profile.largeSelectionHits++;
                 } else activeGroup = null;
             } else activeGroup = null;
             if (surfaces.regionalVisibilityEligible && reuseBeams && maxBounces == 3 && limit >= 3) selectRegionalPlan(surfaces);
         }
 
-        private void enableImageReuse(Plane[] planes) {
+        private void enableImageReuse(Plane[] planes, PreparedSurfaces surfaces) {
             int stride = planes.length <= 16 ? 16 : planes.length <= 24 ? 24 : 32;
             if (cacheStride != stride) {
                 cacheStride = stride;
@@ -1526,13 +1694,12 @@ public final class WavePathSolver {
             }
             beamPlanes = planes;
             reuseImages = true;
-            cardinalBeams = true;
-            reuseBeams = maxBounces >= 2 && Math.abs(transmitter.x()) <= BEAM_LIMIT && Math.abs(transmitter.y()) <= BEAM_LIMIT && Math.abs(transmitter.z()) <= BEAM_LIMIT;
-            if (reuseBeams) for (Plane plane : planes) {
+            cardinalBeams = surfaces == null || surfaces.cardinalBeamGeometry;
+            reuseBeams = (surfaces == null || surfaces.beamGeometryEligible) && maxBounces >= 2 && Math.abs(transmitter.x()) <= BEAM_LIMIT && Math.abs(transmitter.y()) <= BEAM_LIMIT && Math.abs(transmitter.z()) <= BEAM_LIMIT;
+            if (surfaces == null && reuseBeams) for (Plane plane : planes) {
                 if (plane.axis < 0) {
                     cardinalBeams = false;
                     if (plane.generalBounds == null) { reuseBeams = false; break; }
-
                     continue;
                 }
                 if (!Double.isFinite(plane.minU) || !Double.isFinite(plane.minV) || Math.abs(plane.minU) > BEAM_LIMIT || Math.abs(plane.maxU) > BEAM_LIMIT || Math.abs(plane.minV) > BEAM_LIMIT || Math.abs(plane.maxV) > BEAM_LIMIT || Math.abs(planeOffset(plane)) > BEAM_LIMIT) {
@@ -1728,7 +1895,7 @@ public final class WavePathSolver {
             if (profile != null) profile.largeSelectionHits++;
             for (int i = 0; i < count; i++) mappedPlanes[i] = planes[cachedPlaneIds[i]];
             for (int i = 0; i < count; i++) planeIndices[i] = Arrays.binarySearch(cachedPlaneIds, 0, count, planeIndices[i]);
-            enableImageReuse(mappedPlanes);
+            enableImageReuse(mappedPlanes, null);
         }
 
         private static double regionalCell(double x) {
@@ -2119,6 +2286,7 @@ public final class WavePathSolver {
             transmission = null;
             arrivals = null;
             depthArrivals = null;
+            selectedArrivals = null;
             Arrays.fill(sequence, null);
             Arrays.fill(selected, null);
             Arrays.fill(mappedPlanes, null);
@@ -2567,7 +2735,7 @@ public final class WavePathSolver {
                 double tag = 0.0;
                 if (depthArrivals != null) {
                     if (!depthArrivals.includeDepth(depth)) { if (profile != null) profile.filterRejected++; return; }
-                } else if (arrivals != null) {
+                } else if (arrivals != null && selectedArrivals == null) {
                     if (primitive) for (int i = 0; i < depth; i++) {
                         var point = points[i];
                         materialPoints[i] = new WavePathGeometry.Point(point[0], point[1], point[2]);
@@ -2591,8 +2759,11 @@ public final class WavePathSolver {
                     System.arraycopy(bestAmplitude, slot, bestAmplitude, slot + 1, length);
                     System.arraycopy(bestDistance, slot, bestDistance, slot + 1, length);
                     System.arraycopy(bestCoefficient, slot, bestCoefficient, slot + 1, length);
-                    if (depthArrivals != null) System.arraycopy(bestDepth, slot, bestDepth, slot + 1, length);
-                    else if (arrivals != null) {
+                    if (depthArrivals != null || selectedArrivals != null) System.arraycopy(bestDepth, slot, bestDepth, slot + 1, length);
+                    if (selectedArrivals != null) {
+                        System.arraycopy(bestSurfaceIndices, slot * MAX_REFLECTION_BOUNCES, bestSurfaceIndices, (slot + 1) * MAX_REFLECTION_BOUNCES, length * MAX_REFLECTION_BOUNCES);
+                        System.arraycopy(bestCoordinates, slot * MAX_REFLECTION_BOUNCES * 3, bestCoordinates, (slot + 1) * MAX_REFLECTION_BOUNCES * 3, length * MAX_REFLECTION_BOUNCES * 3);
+                    } else if (depthArrivals == null && arrivals != null) {
                         System.arraycopy(bestBounces, slot, bestBounces, slot + 1, length);
                         System.arraycopy(bestTags, slot, bestTags, slot + 1, length);
                     }
@@ -2600,8 +2771,14 @@ public final class WavePathSolver {
                 bestAmplitude[slot] = amplitude;
                 bestDistance[slot] = distance;
                 bestCoefficient[slot] = coefficient;
-                if (depthArrivals != null) bestDepth[slot] = depth;
-                else if (arrivals != null) {
+                if (depthArrivals != null || selectedArrivals != null) bestDepth[slot] = depth;
+                if (selectedArrivals != null) {
+                    int offset = slot * MAX_REFLECTION_BOUNCES;
+                    for (int i = 0; i < depth; i++) {
+                        bestSurfaceIndices[offset + i] = faces[i].index();
+                        System.arraycopy(points[i], 0, bestCoordinates, (offset + i) * 3, 3);
+                    }
+                } else if (depthArrivals == null && arrivals != null) {
                     bestBounces[slot] = retained;
                     bestTags[slot] = tag;
                 }
@@ -3020,12 +3197,12 @@ public final class WavePathSolver {
         }
     }
 
-    static final class BatchOutput {
+    public static final class BatchOutput {
         final double[] amplitude, phase, power, real, imaginary;
         final int[] paths;
         final boolean cartesian;
 
-        BatchOutput(int size) {
+        public BatchOutput(int size) {
             this(size, false);
         }
 
@@ -3039,13 +3216,19 @@ public final class WavePathSolver {
             paths = new int[size];
         }
 
-        double amplitudeAt(int index) {
+        public double amplitudeAt(int index) {
             return cartesian ? Math.hypot(real[index], imaginary[index]) : amplitude[index];
         }
 
-        double phaseAt(int index) {
+        public double phaseAt(int index) {
             return cartesian ? Math.atan2(imaginary[index], real[index]) : phase[index];
         }
+
+        public int size() { return paths.length; }
+        public int pathsAt(int index) { return paths[index]; }
+        public double powerAt(int index) { return power[index]; }
+
+        public void clear() { Arrays.fill(paths, -1); }
 
         void setCartesian(int index, WaveMultipathMath.Accumulator accumulator) {
             real[index] = accumulator.real();
@@ -3218,6 +3401,10 @@ public final class WavePathSolver {
             }
         }
     }
+
+    public static Result finishReception(WaveMultipathMath.Accumulator accumulator) { return finish(accumulator, null, 0); }
+
+    public static void finishReception(WaveMultipathMath.Accumulator accumulator, BatchOutput output, int slot) { finish(accumulator, Objects.requireNonNull(output), slot); }
 
     private static Result finish(WaveMultipathMath.Accumulator accumulator, BatchOutput output, int slot) {
         if (output != null && output.cartesian) {

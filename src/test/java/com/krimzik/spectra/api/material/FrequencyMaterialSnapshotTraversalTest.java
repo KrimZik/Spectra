@@ -46,7 +46,6 @@ class FrequencyMaterialSnapshotTraversalTest {
         when(level.getMinBuildHeight()).thenReturn(-64);
         when(level.getMaxBuildHeight()).thenReturn(320);
         FrequencyMaterialRules.replaceOverrides(List.of());
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
         FrequencyMaterialAttenuation.setEnabled(true);
     }
 
@@ -54,7 +53,6 @@ class FrequencyMaterialSnapshotTraversalTest {
     void cleanup() {
         FrequencyMaterialAttenuation.setEnabled(false);
         FrequencyMaterialRules.replaceOverrides(List.of());
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
     }
 
     private PalettedContainer<BlockState> states() {
@@ -198,7 +196,7 @@ class FrequencyMaterialSnapshotTraversalTest {
 
         var refreshed = FrequencySableReceptionSnapshot.capture(level, end, List.of(start), List.of());
         assertTrue(refreshed.capturedStateStillCurrent());
-        FrequencyMaterialRules.setEnvironmentLoss(0.25, 0.5);
+        FrequencyMaterialRules.replaceMaterials(List.of(), Map.of(FrequencyMaterialClassifier.AIR, new FrequencyMaterialRules.Properties(0.25, null, null)));
         assertFalse(refreshed.capturedStateStillCurrent());
 
         var reloaded = FrequencySableReceptionSnapshot.capture(level, end, List.of(start), List.of());
@@ -220,7 +218,7 @@ class FrequencyMaterialSnapshotTraversalTest {
 
         assertTrue(world.currentOnServer());
 
-        FrequencyMaterialRules.setEnvironmentLoss(0.25, 0.5);
+        FrequencyMaterialRules.replaceMaterials(List.of(), Map.of(FrequencyMaterialClassifier.AIR, new FrequencyMaterialRules.Properties(0.25, null, null)));
 
         assertFalse(world.currentOnServer());
     }
@@ -446,7 +444,7 @@ class FrequencyMaterialSnapshotTraversalTest {
         Vec3 end = new Vec3(10.5, 64.5, 0.5);
 
         MinecraftMaterialPropagation propagation = new MinecraftMaterialPropagation(level);
-        MinecraftCombinedWavePath wave = new MinecraftCombinedWavePath(propagation, new MinecraftWaveMediumResolver(new WaveMedium(343.0, 1.0, 0.0), java.util.Map.of(FrequencyMaterialClassifier.METAL, new WaveMedium(3000.0, 3.0, 0.0)), List.of()));
+        MinecraftCombinedWavePath wave = new MinecraftCombinedWavePath(propagation, new MinecraftWaveMediumResolver(new WaveMedium(343.0, 1.0, 0.0), Map.of(FrequencyMaterialClassifier.METAL, new WaveMedium(3000.0, 3.0, 0.0)), List.of()));
 
         double frequency = 915_000_000.0;
         double expectedReflection = wave.evaluate(start, end, List.of(ship), frequency, true);

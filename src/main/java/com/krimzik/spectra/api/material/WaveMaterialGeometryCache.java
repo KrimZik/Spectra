@@ -6,6 +6,9 @@ import com.krimzik.spectra.math.WavePathSolver;
 import com.krimzik.spectra.math.WavePathGeometry;
 import com.krimzik.spectra.propagation.WaveMedium;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.resources.ResourceLocation;
+import dev.ryanhcode.sable.companion.math.Pose3d;
+import org.joml.Vector3d;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
@@ -25,11 +28,14 @@ public final class WaveMaterialGeometryCache {
     private static final MinecraftWaveMediumResolver DIAGNOSTIC_RESOLVER = new MinecraftWaveMediumResolver(new WaveMedium(343.0, 1.0, 0.0), Map.of(FrequencyMaterialClassifier.STONE, new WaveMedium(3000.0, 3.0, 0.0), FrequencyMaterialClassifier.METAL, new WaveMedium(3000.0, 6.0, 0.0)), List.of());
     private static final double GEOMETRY_REFERENCE_FREQUENCY = 1.0;
     private static final int MAX_ENTRIES = 8;
+    private static final int MAX_JOINT_SCOPES = 64;
     private static final int MAX_COVERAGE_CELLS = 262144;
     private static final int TILE_EDGE = 31;
     private final Map<Key, Entry> cached = new LinkedHashMap<>(16, 0.75f, true);
 
     private final StationaryReflectionCache stationaryPaths = new StationaryReflectionCache();
+    private final StationaryJointPathCache jointPaths = new StationaryJointPathCache();
+    private final JointPathScopeIndex<Key> jointScopes = new JointPathScopeIndex<>(MAX_JOINT_SCOPES);
     private final ShipPreparationStats shipPreparation = new ShipPreparationStats();
 
     static final class ShipPreparationStats {
@@ -38,15 +44,18 @@ public final class WaveMaterialGeometryCache {
         final LongAdder combinedBuilds = new LongAdder(), combinedHits = new LongAdder();
 
         String summary() {
-            return "localBuilds=" + localBuilds.sum() + " localHits=" + localHits.sum()
-                    + " shipPlaneBuilds=" + shipPlaneBuilds.sum() + " shipPlaneHits=" + shipPlaneHits.sum()
-                    + " combinedBuilds=" + combinedBuilds.sum() + " combinedHits=" + combinedHits.sum();
+            return "localBuilds=" + localBuilds.sum() + " localHits=" + localHits.sum() + " shipPlaneBuilds=" + shipPlaneBuilds.sum() + " shipPlaneHits=" + shipPlaneHits.sum() + " combinedBuilds=" + combinedBuilds.sum() + " combinedHits=" + combinedHits.sum();
         }
     }
 
     public String shipPreparationSummary() { return shipPreparation.summary(); }
 
-    public void useStationaryPaths(boolean enabled) { stationaryPaths.setEnabled(enabled); }
+    public void useStationaryPaths(boolean enabled) {
+        stationaryPaths.setEnabled(enabled);
+        jointPaths.setEnabled(enabled);
+    }
+
+    public String jointPathSummary() { return jointPaths.summary() + " " + jointScopes.summary(); }
 
     public void useReflectionGeometryTrace(boolean enabled) { stationaryPaths.setGeometryEnabled(enabled); }
 
@@ -98,8 +107,10 @@ public final class WaveMaterialGeometryCache {
 
     public static final class Entry {
         private final StationaryReflectionCache stationaryPaths;
+        private final StationaryJointPathCache jointPaths;
         private final ShipPreparationStats shipPreparation;
-        private final Object stationaryPathScope = new Object();
+        private final Object stationaryPathScope;
+        private final Object jointPathScope;
         private final Map<Object, Object> shipScopes = new LinkedHashMap<>(8, 0.75f, true);
         private final Map<Object, WaveReceptionReflection.PreparedShipGeometry> preparedShips = new LinkedHashMap<>(4, 0.75f, true);
         private volatile WaveReceptionReflection.LocalGeometry localReflectionGeometry;
@@ -112,13 +123,17 @@ public final class WaveMaterialGeometryCache {
         private final long revision;
         private final FrequencyMaterialWorldSnapshot snapshot;
         private volatile Prepared prepared;
+        private volatile int refractionPresence;
         private Prepared priorPrepared;
         private volatile WaveMaterialLosslessIndex.Proof proof;
         private final AtomicInteger reflectionProofUses = new AtomicInteger();
         private volatile WaveLosslessRegion reflectionRegion;
 
-        private Entry(StationaryReflectionCache stationaryPaths, ShipPreparationStats shipPreparation, ServerLevel level, Bounds geometryBounds, Scope scope, MinecraftWaveMediumResolver resolver, double frequency, long revision, FrequencyMaterialWorldSnapshot snapshot, Prepared priorPrepared, WaveMaterialLosslessIndex.Proof proof, Bounds owned) {
+        private Entry(StationaryReflectionCache stationaryPaths, StationaryJointPathCache jointPaths, ShipPreparationStats shipPreparation, ServerLevel level, Bounds geometryBounds, Scope scope, MinecraftWaveMediumResolver resolver, double frequency, long revision, FrequencyMaterialWorldSnapshot snapshot, Prepared priorPrepared, WaveMaterialLosslessIndex.Proof proof, Bounds owned, Object jointPathScope) {
             this.stationaryPaths = stationaryPaths;
+            this.jointPaths = jointPaths;
+            this.jointPathScope = jointPathScope;
+            this.stationaryPathScope = jointPathScope == null ? new Object() : jointPathScope;
             this.shipPreparation = shipPreparation;
             this.level = level;
             this.geometryBounds = geometryBounds;
@@ -133,6 +148,20 @@ public final class WaveMaterialGeometryCache {
         }
 
         public FrequencyMaterialWorldSnapshot snapshot() { return snapshot; }
+
+        StationaryJointPathCache jointPaths(WavePathSolver.PreparedSurfaces surfaces, Bounds bounds) {
+            var geometry = prepared;
+            return jointPathScope != null && geometryRevisionCurrent() && owned == null && geometryBounds.equals(bounds) && geometry != null && geometry.missingCells() == 0 && surfaces == geometry.surfaces() ? jointPaths : null;
+        }
+
+        StationaryJointPathCache jointShipPaths(Bounds bounds) {
+            var geometry = prepared;
+            return jointPathScope != null && geometryRevisionCurrent() && owned == null && geometryBounds.equals(bounds) && geometry != null && geometry.missingCells() == 0 ? jointPaths : null;
+        }
+
+        Object jointPathScope() { return jointPathScope; }
+
+        Object captureIdentity() { return stationaryPathScope; }
 
         StationaryReflectionCache.Paths stationaryPaths(WavePathSolver.PreparedSurfaces surfaces, WavePathGeometry.Point tx, WavePathGeometry.Point rx, double frequency, double amplitude, int maxPaths, int maxBounces) {
             var geometry = prepared;
@@ -187,6 +216,7 @@ public final class WaveMaterialGeometryCache {
                     return existing;
                 }
             }
+
             var built = builder.get();
             if (built == null) return null;
             shipPreparation.combinedBuilds.increment();
@@ -206,8 +236,103 @@ public final class WaveMaterialGeometryCache {
 
         public boolean completeGeometry() { return prepare().missingCells() == 0; }
 
+        boolean mayRefract() {
+            int presence = refractionPresence;
+            if (presence != 0) return presence == 2;
+            synchronized (this) {
+                presence = refractionPresence;
+                if (presence != 0) return presence == 2;
+                requireRevision();
+                var speeds = FrequencyMaterialRules.captureRefractionSpeeds();
+                boolean configured = false;
+                if (speeds.configured()) {
+                    var geometry = prepare();
+                    configured = geometry.missingCells() != 0;
+                    if (!configured) {
+                        for (var tile : geometry.tiles()) {
+                            if (tileMayRefract(tile, speeds)) {
+                                configured = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                requireRevision();
+                refractionPresence = configured ? 2 : 1;
+                return configured;
+            }
+        }
+
+        private static boolean tileMayRefract(WaveMaterialGeometry.CellGrid tile, FrequencyMaterialRules.RefractionSpeeds speeds) {
+            if (tile.geometry().missingCells() != 0) return true;
+            var materials = tile.materials();
+            var interfaces = tile.geometry().interfaces();
+            if (interfaces.size() < materials.length / 2) {
+                if (speeds.configured(materials[0])) return true;
+                for (var face : interfaces) {
+                    if (speeds.configured(face.negative()) || speeds.configured(face.positive())) return true;
+                }
+
+                return false;
+            }
+
+            ResourceLocation previous = null;
+            for (ResourceLocation material : materials) {
+                if (material == null) return true;
+                if (material == previous) continue;
+                if (speeds.configured(material)) return true;
+                previous = material;
+            }
+
+            return false;
+        }
+
+        Bounds planarProofBounds(FrequencyMaterialWorldSnapshot source) {
+            Prepared geometry = prepared;
+            return source == snapshot && owned == null && geometry != null && geometry.grid() != null && geometry.missingCells() == 0 && geometryRevisionCurrent() ? geometryBounds : null;
+        }
+
+        public boolean matchesMaterialInterface(int axis, double plane, double x, double y, double z, ResourceLocation negative, ResourceLocation positive) {
+            requireRevision();
+            Prepared geometry = prepared;
+            if (geometry == null) geometry = prepare();
+            return WaveMaterialGeometry.matchesMaterialInterface(geometry.tiles(), axis, plane, x, y, z, negative, positive);
+        }
+
+        ResourceLocation materialAt(int x, int y, int z) {
+            requireRevision();
+            Prepared geometry = prepared;
+            if (geometry == null) geometry = prepare();
+            var tiles = geometry.tiles();
+            for (int i = 0; i < tiles.size(); i++) {
+                var material = tiles.get(i).materialAt(x, y, z);
+                if (material != null) return material;
+            }
+            return null;
+        }
+
+        boolean matchesMaterialAt(double x, double y, double z, ResourceLocation material) {
+            requireRevision();
+            Prepared geometry = prepared;
+            if (geometry == null) geometry = prepare();
+            return WaveMaterialGeometry.matchesMaterialAt(geometry.tiles(), x, y, z, material);
+        }
+
+        boolean matchesShipInterface(Pose3d pose, Vector3d scratch, int signedAxis, double plane, double x, double y, double z, ResourceLocation before, ResourceLocation after) {
+            requireRevision();
+            if (owned == null) return false;
+            Prepared geometry = prepared;
+            if (geometry == null) geometry = prepare();
+            return WaveMaterialGeometry.matchesShipInterface(geometry.tiles(), pose, scratch, signedAxis, plane, x, y, z, before, after);
+        }
+
+        boolean geometryRevisionCurrent() {
+            return scope.active && revision == FrequencyMaterialRules.revision();
+        }
+
         private void requireRevision() {
-            if (!scope.active || revision != FrequencyMaterialRules.revision()) throw new IllegalStateException("Material rules changed during geometry preparation");
+            if (!geometryRevisionCurrent()) throw new IllegalStateException("Material rules changed during geometry preparation");
         }
 
         synchronized Prepared prepare() {
@@ -222,7 +347,7 @@ public final class WaveMaterialGeometryCache {
                 var previous = priorPrepared == null ? null : priorPrepared.tiles().get(i);
                 var grid = WaveMaterialGeometry.refresh(snapshot, tile.minX(), tile.minY(), tile.minZ(), tile.maxX(), tile.maxY(), tile.maxZ(), previous, owned);
                 grids.add(grid);
-                unchanged &= grid.reusedCells() == grid.geometry().cells();
+                unchanged &= previous != null && grid.geometry() == previous.geometry();
                 if (grid.geometry().missingCells() != 0) {
                     int w = grid.width(), h = grid.height(), d = grid.depth();
                     int ownedW = (long) tile.minX() + TILE_EDGE <= geometryBounds.maxX() ? w - 1 : w;
@@ -267,8 +392,7 @@ public final class WaveMaterialGeometryCache {
             if (region != null || reflectionProofUses.get() >= 32 || level.getServer().isSameThread()) return region;
             if (reflectionProofUses.incrementAndGet() == 32) {
                 if (!scope.active || revision != FrequencyMaterialRules.revision()) return null;
-                region = WaveMaterialLosslessIndex.reflectionRegion(snapshot, frequency,
-                        new WavePathGeometry.Point[]{tx}, new WavePathGeometry.Point[]{rx});
+                region = WaveMaterialLosslessIndex.reflectionRegion(snapshot, frequency, new WavePathGeometry.Point[]{tx}, new WavePathGeometry.Point[]{rx});
                 if (!scope.active || revision != FrequencyMaterialRules.revision()) return null;
                 reflectionRegion = region;
             }
@@ -294,19 +418,27 @@ public final class WaveMaterialGeometryCache {
     }
 
     synchronized Access acquire(ServerLevel level, Bounds geometryBounds, Bounds captureBounds, MinecraftWaveMediumResolver resolver, double frequency) {
-        return acquire(level, geometryBounds, captureBounds, resolver, frequency, null);
+        return acquire(level, geometryBounds, captureBounds, resolver, frequency, null, null);
     }
 
     Entry captureReflection(ServerLevel level, Bounds bounds, MinecraftWaveMediumResolver resolver) {
-        return acquire(level, bounds, bounds, resolver, GEOMETRY_REFERENCE_FREQUENCY).entry();
+        return captureReflection(level, bounds, resolver, null);
+    }
+
+    Entry captureReflection(ServerLevel level, Bounds bounds, MinecraftWaveMediumResolver resolver, FrequencyMaterialWorldSnapshot shared) {
+        return acquire(level, bounds, bounds, resolver, GEOMETRY_REFERENCE_FREQUENCY, null, shared).entry();
     }
 
     Entry captureShip(ServerLevel level, Bounds owned, MinecraftWaveMediumResolver resolver) {
-        var padded = new Bounds(Math.subtractExact(owned.minX(), 1), Math.subtractExact(owned.minY(), 1), Math.subtractExact(owned.minZ(), 1), Math.addExact(owned.maxX(), 1), Math.addExact(owned.maxY(), 1), Math.addExact(owned.maxZ(), 1));
-        return acquire(level, padded, owned, resolver, GEOMETRY_REFERENCE_FREQUENCY, owned).entry();
+        return captureShip(level, owned, resolver, null);
     }
 
-    private synchronized Access acquire(ServerLevel level, Bounds geometryBounds, Bounds captureBounds, MinecraftWaveMediumResolver resolver, double frequency, Bounds owned) {
+    Entry captureShip(ServerLevel level, Bounds owned, MinecraftWaveMediumResolver resolver, FrequencyMaterialWorldSnapshot shared) {
+        var padded = new Bounds(Math.subtractExact(owned.minX(), 1), Math.subtractExact(owned.minY(), 1), Math.subtractExact(owned.minZ(), 1), Math.addExact(owned.maxX(), 1), Math.addExact(owned.maxY(), 1), Math.addExact(owned.maxZ(), 1));
+        return acquire(level, padded, owned, resolver, GEOMETRY_REFERENCE_FREQUENCY, owned, shared).entry();
+    }
+
+    private synchronized Access acquire(ServerLevel level, Bounds geometryBounds, Bounds captureBounds, MinecraftWaveMediumResolver resolver, double frequency, Bounds owned, FrequencyMaterialWorldSnapshot shared) {
         if (!level.getServer().isSameThread()) throw new IllegalStateException("Wave geometry cache requires the server thread");
         java.util.Objects.requireNonNull(resolver);
         if (owned == null && !captureBounds.contains(geometryBounds)) throw new IllegalArgumentException("Geometry outside material coverage");
@@ -327,19 +459,36 @@ public final class WaveMaterialGeometryCache {
         boolean sameGeometry = entry != null && entry.revision == revision;
         var previousPrepared = sameGeometry ? entry.prepared : null;
         var previousProof = sameGeometry ? entry.proof : null;
-        var builder = FrequencyMaterialWorldSnapshot.builder(level).reuseSections(sameGeometry ? entry.snapshot : null);
-        long started = profile == null ? 0L : System.nanoTime();
-        builder.includeBounds(new Vec3(captureBounds.minX(), captureBounds.minY(), captureBounds.minZ()), new Vec3(captureBounds.maxX(), captureBounds.maxY(), captureBounds.maxZ()));
-        if (profile != null) profile.coverageNanos += System.nanoTime() - started;
-        var snapshot = builder.build();
-        if (revision != FrequencyMaterialRules.revision() || !validate(snapshot, profile)) {
-            throw new IllegalStateException("Material snapshot changed during capture");
+        FrequencyMaterialWorldSnapshot snapshot;
+        int reusedSections, refreshedSections;
+        int exact = !sameGeometry && shared != null ? shared.exactCoverageSections(level, captureBounds.minX(), captureBounds.minY(), captureBounds.minZ(), captureBounds.maxX(), captureBounds.maxY(), captureBounds.maxZ()) : -1;
+        if (exact >= 0 && validate(shared, profile)) {
+            snapshot = shared;
+            reusedSections = exact;
+            refreshedSections = 0;
+            if (profile != null) {
+                profile.sharedSnapshotReuses++;
+                profile.sharedSectionReuses += exact;
+            }
+        } else {
+            var builder = FrequencyMaterialWorldSnapshot.builder(level).reuseSections(sameGeometry ? entry.snapshot : null);
+            if (shared != null) builder.shareSections(shared);
+            long started = profile == null ? 0L : System.nanoTime();
+            builder.includeBounds(new Vec3(captureBounds.minX(), captureBounds.minY(), captureBounds.minZ()), new Vec3(captureBounds.maxX(), captureBounds.maxY(), captureBounds.maxZ()));
+            if (profile != null) profile.coverageNanos += System.nanoTime() - started;
+            snapshot = builder.build();
+            if (!validate(snapshot, profile)) throw new IllegalStateException("Material snapshot changed during capture");
+            reusedSections = builder.reusedSections();
+            refreshedSections = builder.refreshedSections();
         }
 
-        entry = new Entry(stationaryPaths, shipPreparation, level, geometryBounds, scopes.computeIfAbsent(level, ignored -> new Scope()), resolver, frequency, revision, snapshot, previousPrepared, previousProof, owned);
+        if (revision != FrequencyMaterialRules.revision()) throw new IllegalStateException("Material snapshot changed during capture");
+
+        Object jointPathScope = owned == null ? jointScopes.resolve(key, snapshot.jointPathStamp()) : null;
+        entry = new Entry(stationaryPaths, jointPaths, shipPreparation, level, geometryBounds, scopes.computeIfAbsent(level, ignored -> new Scope()), resolver, frequency, revision, snapshot, previousPrepared, previousProof, owned, jointPathScope);
         cached.put(key, entry);
         while (cached.size() > MAX_ENTRIES) cached.remove(cached.keySet().iterator().next());
-        return new Access(entry, reason, builder.reusedSections(), builder.refreshedSections());
+        return new Access(entry, reason, reusedSections, refreshedSections);
     }
 
     private static boolean validate(FrequencyMaterialWorldSnapshot snapshot, FrequencyMaterialCaptureProfile profile) {
@@ -358,13 +507,17 @@ public final class WaveMaterialGeometryCache {
         var scope = scopes.remove(level);
         if (scope != null) scope.active = false;
         cached.keySet().removeIf(key -> key.level() == level);
+        jointScopes.removeIf(key -> key.level() == level);
         stationaryPaths.clear();
+        jointPaths.clear();
     }
 
     public synchronized void clear() {
         for (var scope : scopes.values()) scope.active = false;
         scopes.clear();
         cached.clear();
+        jointScopes.clear();
         stationaryPaths.clear();
+        jointPaths.clear();
     }
 }

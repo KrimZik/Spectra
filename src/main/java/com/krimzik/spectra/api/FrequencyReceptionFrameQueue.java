@@ -88,11 +88,12 @@ final class FrequencyReceptionFrameQueue {
     private int runningComputations;
     private int outstanding;
     private boolean preferLatest;
+    private boolean admissionWaiting;
     private boolean profiling;
     private long measuredAtNanos;
     private long idleWithWorkSlotNanos;
     private int idleWithWorkSlots;
-    private int peakRunnableDepth;
+    private int peakRunnableDepth, peakComputing;
     private final IdentityHashMap<Thread, Long> workerComputationNanos = new IdentityHashMap<>();
 
     void enableWorkerDiagnostics() {
@@ -102,6 +103,7 @@ final class FrequencyReceptionFrameQueue {
             measuredAtNanos = System.nanoTime();
             idleWithWorkSlots = Math.min(pendingOneShot.size() + pendingLatest.size(), Math.max(0, workers - runningComputations));
             peakRunnableDepth = pendingOneShot.size() + pendingLatest.size();
+            peakComputing = runningComputations;
             idleWithWorkSlotNanos = 0L;
             workerComputationNanos.clear();
         }
@@ -119,7 +121,7 @@ final class FrequencyReceptionFrameQueue {
                 max = Math.max(max, nanos);
                 total += nanos;
             }
-            return String.format(java.util.Locale.ROOT, "peakRunnableDepth=%d idleWithWorkSlotMs=%.3f measuredWorkerThreads=%d minWorkerComputeMs=%.3f maxWorkerComputeMs=%.3f totalWorkerComputeMs=%.3f currentRunnableDepth=%d currentComputing=%d", peakRunnableDepth, idleWithWorkSlotNanos * 1.0e-6, workerComputationNanos.size(), (min == Long.MAX_VALUE ? 0L : min) * 1.0e-6, max * 1.0e-6, total * 1.0e-6, pendingOneShot.size() + pendingLatest.size(), runningComputations);
+            return String.format(java.util.Locale.ROOT, "peakRunnableDepth=%d peakComputing=%d idleWithWorkSlotMs=%.3f measuredWorkerThreads=%d minWorkerComputeMs=%.3f maxWorkerComputeMs=%.3f totalWorkerComputeMs=%.3f currentRunnableDepth=%d currentComputing=%d", peakRunnableDepth, peakComputing, idleWithWorkSlotNanos * 1.0e-6, workerComputationNanos.size(), (min == Long.MAX_VALUE ? 0L : min) * 1.0e-6, max * 1.0e-6, total * 1.0e-6, pendingOneShot.size() + pendingLatest.size(), runningComputations);
         }
     }
 
@@ -130,6 +132,7 @@ final class FrequencyReceptionFrameQueue {
         measuredAtNanos = now;
         int depth = pendingOneShot.size() + pendingLatest.size();
         peakRunnableDepth = Math.max(peakRunnableDepth, depth);
+        peakComputing = Math.max(peakComputing, runningComputations);
         idleWithWorkSlots = Math.min(depth, Math.max(0, workers - runningComputations));
     }
     private volatile boolean stopped;
@@ -376,6 +379,21 @@ final class FrequencyReceptionFrameQueue {
         return !finished.isEmpty() || !ready.isEmpty();
     }
 
+    boolean canAdmitGroup() {
+        checkThread();
+        synchronized (pendingLock) {
+            if (stopped) return false;
+            boolean available = admissionAvailable();
+            admissionWaiting = !available;
+            return available;
+        }
+    }
+
+    private boolean admissionAvailable() {
+        int queued = pendingOneShot.size() + pendingLatest.size();
+        return runningComputations + queued <= workers;
+    }
+
     int pendingCount() {
         checkThread();
         synchronized (pendingLock) {
@@ -466,6 +484,7 @@ final class FrequencyReceptionFrameQueue {
                 failure = exception;
             } finally {
                 boolean published = false;
+                boolean admissionReady = false;
 
                 synchronized (pendingLock) {
                     if (!stopped) {
@@ -474,6 +493,10 @@ final class FrequencyReceptionFrameQueue {
                     }
 
                     runningComputations--;
+                    if (published && admissionWaiting && admissionAvailable()) {
+                        admissionWaiting = false;
+                        admissionReady = true;
+                    }
                     if (profiling) {
                         workerComputationNanos.merge(Thread.currentThread(), System.nanoTime() - computationStarted, Long::sum);
                     }
@@ -482,7 +505,7 @@ final class FrequencyReceptionFrameQueue {
 
                 if (published) {
                     try {
-                        if (work.frame.notifyWhenPublished()) {
+                        if (work.frame.notifyWhenPublished() || admissionReady) {
                             completionSignal.run();
                         }
                     } catch (RuntimeException exception) {

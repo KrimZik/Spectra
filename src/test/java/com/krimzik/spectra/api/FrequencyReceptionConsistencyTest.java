@@ -3,6 +3,7 @@ package com.krimzik.spectra.api;
 import com.krimzik.spectra.api.TRx.FrequencyEmitter;
 import com.krimzik.spectra.api.TRx.FrequencyReceiver;
 import com.krimzik.spectra.api.material.FrequencyMaterialAttenuation;
+import com.krimzik.spectra.api.material.FrequencyMaterialClassifier;
 import com.krimzik.spectra.api.material.FrequencyMaterialRules;
 import com.krimzik.spectra.api.material.FrequencySableMaterialAttenuation;
 import net.minecraft.core.BlockPos;
@@ -35,14 +36,12 @@ class FrequencyReceptionConsistencyTest {
     @BeforeEach
     void setup() {
         FrequencyMaterialAttenuation.setEnabled(false);
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
         FrequencyMaterialRules.replaceOverrides(List.of());
     }
 
     @AfterEach
     void cleanup() {
         FrequencyMaterialAttenuation.setEnabled(false);
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
         FrequencyMaterialRules.replaceOverrides(List.of());
     }
 
@@ -105,12 +104,12 @@ class FrequencyReceptionConsistencyTest {
             double expected = FrequencyMaterialRules.amplitudeFactor(3.0);
             assertEquals(expected / 3.0, receivedAmplitude(f), EPSILON);
 
-            FrequencyMaterialRules.setEnvironmentLoss(0.25, 0.5);
+            FrequencyMaterialRules.replaceMaterials(List.of(), java.util.Map.of(FrequencyMaterialClassifier.AIR, new FrequencyMaterialRules.Properties(0.25, null, null)));
 
             expected = FrequencyMaterialRules.amplitudeFactor(3.5);
             assertEquals(expected / 3.0, receivedAmplitude(f), EPSILON);
 
-            FrequencyMaterialRules.replaceOverrides(List.of(FrequencyMaterialRules.block(ResourceLocation.parse("minecraft:stone"), 6.0)));
+            FrequencyMaterialRules.replaceMaterials(List.of(FrequencyMaterialRules.block(ResourceLocation.parse("minecraft:stone"), 6.0)), java.util.Map.of(FrequencyMaterialClassifier.AIR, new FrequencyMaterialRules.Properties(0.25, null, null)));
 
             expected = FrequencyMaterialRules.amplitudeFactor(6.5);
             assertEquals(expected / 3.0, receivedAmplitude(f), EPSILON);

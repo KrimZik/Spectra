@@ -3,6 +3,7 @@ package com.krimzik.spectra.api;
 import com.krimzik.spectra.api.TRx.FrequencyEmitter;
 import com.krimzik.spectra.api.TRx.FrequencyReceiver;
 import com.krimzik.spectra.math.FrequencyPropagation;
+import com.krimzik.spectra.api.material.FrequencyMaterialConfig;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 
@@ -10,6 +11,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 class FrequencyPowerReceptionTest {
     private static final double FREQUENCY = 915_000_000.0;
@@ -108,5 +111,39 @@ class FrequencyPowerReceptionTest {
         assertThrows(IllegalArgumentException.class, () -> FrequencySignal.rf(FREQUENCY, -1.0, 0.0));
         assertThrows(IllegalArgumentException.class, () -> new FrequencyReceiverProperties(-110.0, 0.0, 0.0, -1.0));
         assertThrows(IllegalArgumentException.class, () -> new FrequencyReceiverProperties(Double.NEGATIVE_INFINITY, 0.0));
+    }
+
+    @Test
+    void environmentalNoiseAddsExternalNoiseWithoutChangingReceiverThresholds() {
+        var properties = new FrequencyReceiverProperties(-110.0, 6.0, 10.0, 6.0);
+        double thermal = FrequencyPower.thermalNoiseWatts(1.0, 0.0);
+        double[] external = {1.0, 10.0, 100.0, 1000.0};
+        var baseline = properties.capture(1000.0, 200.0, FrequencyEnvironmentalNoise.NORMAL);
+        assertEquals(FrequencyPower.thermalNoiseWatts(1.0, 6.0) / 10.0 * 1200.0, baseline.noisePower(), 1.0e-28);
+        for (var environment : FrequencyEnvironmentalNoise.values()) {
+            var captured = properties.capture(1000.0, 200.0, environment);
+            double expected = thermal * (external[environment.ordinal()] + FrequencyPower.powerRatio(6.0) - 1.0) * 1200.0 / 10.0;
+            assertEquals(expected, captured.noisePower(), expected * 1.0e-12);
+            assertEquals(baseline.minimumPower(), captured.minimumPower());
+            assertEquals(baseline.minimumRatio(), captured.minimumRatio());
+            assertEquals(baseline.antennaGain(), captured.antennaGain());
+        }
+    }
+
+    @Test
+    void capturedNoisePresetChangesDecodabilityButNotSignalPower() {
+        var receiver = new Receiver();
+        try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS)) {
+            config.when(FrequencyMaterialConfig::environmentalNoise).thenReturn(FrequencyEnvironmentalNoise.NORMAL);
+            var normal = batch(receiver, 2.0e-14);
+            assertTrue(normal.isReceivable(0));
+            config.when(FrequencyMaterialConfig::environmentalNoise).thenReturn(FrequencyEnvironmentalNoise.EXTREME);
+            var noisy = batch(receiver, 2.0e-14);
+            assertTrue(noisy.isDetectable(0));
+            assertFalse(noisy.isReceivable(0));
+            assertTrue(normal.isReceivable(0));
+            assertEquals(normal.receivedPowerWatts(0), noisy.receivedPowerWatts(0));
+            assertTrue(noisy.quality().noisePower() > normal.quality().noisePower());
+        }
     }
 }

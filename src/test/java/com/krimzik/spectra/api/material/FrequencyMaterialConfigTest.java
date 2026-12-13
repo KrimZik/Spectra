@@ -1,5 +1,6 @@
 package com.krimzik.spectra.api.material;
 
+import com.krimzik.spectra.api.FrequencyEnvironmentalNoise;
 import net.neoforged.neoforge.common.ModConfigSpec;
 import org.junit.jupiter.api.Test;
 
@@ -8,6 +9,8 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class FrequencyMaterialConfigTest {
     @Test
@@ -33,5 +36,21 @@ class FrequencyMaterialConfigTest {
         assertTrue(bounces.test(2));
         assertTrue(bounces.test(3));
         assertFalse(bounces.test(4));
+    }
+
+    @Test
+    void refractionAndNoiseHaveDedicatedGroups() {
+        ModConfigSpec.ValueSpec refraction = FrequencyMaterialConfig.SPEC.getSpec().get(List.of("waves", "refraction", "refractionEnabled"));
+        assertNotNull(refraction);
+        assertTrue(refraction.test(true));
+        assertTrue(refraction.test(false));
+        assertNull(FrequencyMaterialConfig.SPEC.getSpec().get(List.of("waves", "diffractionEnabled")));
+        assertNull(FrequencyMaterialConfig.SPEC.getSpec().get(List.of("waves", "refractionEnabled")));
+
+        ModConfigSpec.ValueSpec noise = FrequencyMaterialConfig.SPEC.getSpec().get(List.of("reception", "environmentalNoise"));
+        assertNotNull(noise);
+        for (var preset : FrequencyEnvironmentalNoise.values()) assertTrue(noise.test(preset));
+        assertFalse(noise.test("INVALID_PRESET"));
+        assertEquals(Math.min(6, Math.max(1, Runtime.getRuntime().availableProcessors())), FrequencyMaterialConfig.workerThreads());
     }
 }

@@ -71,6 +71,10 @@ public final class FrequencyDevTransmitter {
         return level.getBlockEntity(pos) instanceof TestBlockEntity owner ? owner.emitter.signal() : null;
     }
 
+    static com.krimzik.spectra.api.motion.FrequencyMotionSnapshot motionAt(ServerLevel level, BlockPos pos) {
+        return level.getBlockEntity(pos) instanceof TestBlockEntity owner ? owner.emitter.motionSnapshot(level) : null;
+    }
+
     public static boolean isDevTransmitter(BlockEntity candidate) {
         return candidate instanceof TestBlockEntity;
     }

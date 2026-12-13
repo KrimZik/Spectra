@@ -97,7 +97,7 @@ public final class FrequencyMaterialClassifier {
             return AIR;
         }
 
-        if (state.getFluidState().is(FluidTags.WATER) && (state.getBlock() instanceof LiquidBlock || state.is(Blocks.BUBBLE_COLUMN))) {
+        if (state.is(Blocks.WATER) || state.is(Blocks.BUBBLE_COLUMN) || (state.getBlock() instanceof LiquidBlock && state.getFluidState().is(FluidTags.WATER))) {
             return WATER;
         }
 

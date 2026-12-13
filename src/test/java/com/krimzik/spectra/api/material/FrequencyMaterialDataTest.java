@@ -9,6 +9,9 @@ import net.minecraft.world.level.block.Blocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -22,8 +25,7 @@ class FrequencyMaterialDataTest {
 
     @AfterEach
     void cleanup() {
-        FrequencyMaterialRules.replaceOverrides(java.util.List.of());
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
+        FrequencyMaterialRules.replaceOverrides(List.of());
     }
 
     @Test
@@ -257,7 +259,7 @@ class FrequencyMaterialDataTest {
     void frequencyScalingPreservesBaseMaterialLoss() {
         listener.apply(
                 Map.of(
-                        ResourceLocation.parse("spectra:stone_frequency"),
+                        ResourceLocation.parse("spectra:stone"),
                         JsonParser.parseString("""
                             {
                               "material": "spectra:stone",
@@ -340,4 +342,55 @@ class FrequencyMaterialDataTest {
         assertEquals(1.0, properties.frequencyScaling().multiplier(1_000_000_000.0), 1.0e-12);
     }
 
+    @Test
+    void bundledMaterialDefinitionsPreserveExistingBalance() throws Exception {
+        String[] names = {"air", "water", "wool", "foliage", "logs", "wood", "glass", "stone", "metal", "generic"};
+        double[] speed = {1.0, 0.2, 0.9, 0.9, 0.65, 0.7, 0.45, 0.5, 1.0, 1.0};
+        double[] loss = {0.0, 0.5, 4.0, 0.2, 1.5, 1.0, 0.4, 3.0, 6.0, 0.5};
+        double[] impedance = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 3.0, 6.0, 1.0};
+        var definitions = new HashMap<ResourceLocation, com.google.gson.JsonElement>();
+        for (String name : names) {
+            try (var input = getClass().getResourceAsStream("/data/spectra/spectra/materials/" + name + ".json")) {
+                assertNotNull(input, name);
+                definitions.put(ResourceLocation.parse("spectra:" + name), JsonParser.parseReader(new InputStreamReader(input, StandardCharsets.UTF_8)));
+            }
+        }
+
+        listener.apply(definitions, resources, profiler);
+        var speeds = FrequencyMaterialRules.captureRefractionSpeeds();
+        assertTrue(speeds.configured());
+        for (int i = 0; i < names.length; i++) {
+            var material = ResourceLocation.parse("spectra:" + names[i]);
+            var properties = FrequencyMaterialRules.properties(material);
+            assertNotNull(properties);
+            assertEquals(speed[i] * 1000.0, speeds.speed(material, 1000.0), 1.0e-12);
+            assertEquals(impedance[i], properties.impedance().doubleValue());
+            assertEquals(loss[i], properties.decibelsPerMeter().doubleValue());
+            if (i > 0) assertEquals(1.0, properties.frequencyScaling().multiplier(1_000_000_000.0));
+        }
+
+        assertTrue(FrequencyMaterialRules.canSkipAirSections());
+        assertEquals(0.0, FrequencyMaterialRules.airLossDbPerMeter());
+        assertEquals(0.5, FrequencyMaterialRules.waterLossDbPerMeter());
+        long revision = FrequencyMaterialRules.revision();
+        definitions.get(ResourceLocation.parse("spectra:air")).getAsJsonObject().addProperty("db_loss", 0.25);
+        definitions.get(ResourceLocation.parse("spectra:water")).getAsJsonObject().addProperty("db_loss", 2.0);
+        listener.apply(definitions, resources, profiler);
+        assertTrue(FrequencyMaterialRules.revision() > revision);
+        assertTrue(FrequencyMaterialRules.canSkipAirSections());
+        assertEquals(0.25, FrequencyMaterialRules.airLossDbPerMeter());
+        assertEquals(2.0, FrequencyMaterialRules.decibelsPerMeter(Blocks.WATER.defaultBlockState()));
+        assertEquals(0.25, FrequencyMaterialRules.decibelsPerMeter(Blocks.AIR.defaultBlockState()));
+        assertEquals(2.0, FrequencyMaterialRules.waterLossDbPerMeter());
+        assertEquals(3.0, FrequencyMaterialRules.decibelsPerMeter(Blocks.STONE.defaultBlockState()));
+        assertEquals(4.0, FrequencyMaterialRules.properties(FrequencyMaterialClassifier.WATER).frequencyScaling().multiplier(100_000_000_000.0));
+        definitions.put(ResourceLocation.parse("spectra:air_override"), JsonParser.parseString("{\"block\":\"minecraft:cave_air\",\"db_loss\":3.0}"));
+        listener.apply(definitions, resources, profiler);
+        assertFalse(FrequencyMaterialRules.canSkipAirSections());
+        assertEquals(3.0, FrequencyMaterialRules.decibelsPerMeter(Blocks.CAVE_AIR.defaultBlockState()));
+        assertEquals(0.25, FrequencyMaterialRules.airLossDbPerMeter());
+        listener.apply(Map.of(), resources, profiler);
+        assertEquals(0.0, FrequencyMaterialRules.airLossDbPerMeter());
+        assertEquals(0.5, FrequencyMaterialRules.waterLossDbPerMeter());
+    }
 }

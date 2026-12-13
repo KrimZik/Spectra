@@ -58,4 +58,52 @@ class FrequencyMaterialCapturedProfilesTest {
             FrequencyMaterialRules.replaceOverrides(List.of());
         }
     }
+
+    @Test
+    void broadbandBreakpointsRespectCapturedProfilesAndFlatRegions() {
+        ResourceLocation material = ResourceLocation.parse("test:band");
+        var curve = new FrequencyMaterialFrequencyCurve(new double[]{100.0, 200.0, 400.0}, new double[]{1.0, 2.0, 1.0});
+        try {
+            FrequencyMaterialRules.replaceMaterials(List.of(), Map.of(material, new FrequencyMaterialRules.Properties(1.0, null, null, curve)));
+            assertArrayEquals(new double[]{200.0}, FrequencyMaterialRules.frequencyBandBreakpoints(100.0, 400.0), 0.0);
+            assertArrayEquals(new double[0], FrequencyMaterialRules.frequencyBandBreakpoints(110.0, 150.0), 0.0);
+            assertNull(FrequencyMaterialRules.frequencyBandBreakpoints(0.0, 90.0));
+            assertNull(FrequencyMaterialRules.frequencyBandBreakpoints(500.0, 600.0));
+            var captured = FrequencyMaterialRules.captureFrequencyProfiles();
+            FrequencyMaterialRules.replaceOverrides(List.of());
+            assertNull(FrequencyMaterialRules.frequencyBandBreakpoints(100.0, 400.0));
+            FrequencyMaterialRules.useCapturedFrequencyProfiles(captured);
+            assertArrayEquals(new double[]{200.0}, FrequencyMaterialRules.frequencyBandBreakpoints(100.0, 400.0), 0.0);
+        } finally {
+            FrequencyMaterialRules.clearCapturedFrequencyProfiles();
+            FrequencyMaterialRules.replaceOverrides(List.of());
+        }
+    }
+
+
+    @Test
+    void movingBandUsesScaledKnotsAndRestoresNestedScope() {
+        var material = ResourceLocation.parse("test:moving");
+        var curve = new FrequencyMaterialFrequencyCurve(new double[]{100, 200, 400}, new double[]{1, 3, 1});
+        try {
+            FrequencyMaterialRules.replaceMaterials(List.of(), Map.of(material, new FrequencyMaterialRules.Properties(1.0, null, null, curve)));
+            try (var outer = FrequencyMaterialRules.beginMovingBand(50, 150)) {
+                assertEquals(6.0, FrequencyMaterialRules.lossInMaterialFrame(material, 2.0, 100.0, 200.0), 0.0);
+                assertArrayEquals(new double[]{100}, outer.breakpoints(), 0.0);
+                try (var inner = FrequencyMaterialRules.beginMovingBand(100, 300)) {
+                    assertEquals(2.0, FrequencyMaterialRules.lossInMaterialFrame(material, 2.0, 100.0, 50.0), 0.0);
+                    assertArrayEquals(new double[]{200}, inner.breakpoints(), 0.0);
+                }
+                FrequencyMaterialRules.lossInMaterialFrame(material, 1.0, 100.0, 250.0);
+                assertArrayEquals(new double[]{80, 100}, outer.breakpoints(), 0.0);
+            }
+            try (var flat = FrequencyMaterialRules.beginMovingBand(10, 20)) {
+                FrequencyMaterialRules.lossInMaterialFrame(material, 1.0, 15.0, 30.0);
+                assertNull(flat.breakpoints());
+            }
+        } finally {
+            FrequencyMaterialRules.replaceOverrides(List.of());
+        }
+    }
+
 }

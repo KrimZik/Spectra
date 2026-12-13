@@ -18,7 +18,6 @@ import static org.mockito.Mockito.*;
 class FrequencyMaterialSectionCacheTest {
     @AfterEach
     void cleanup() {
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
         FrequencyMaterialRules.replaceOverrides(List.of());
     }
 
@@ -80,7 +79,7 @@ class FrequencyMaterialSectionCacheTest {
         assertNotNull(original);
         assertEquals(0.0, original.sectionLoss(), 0.0);
 
-        FrequencyMaterialRules.setEnvironmentLoss(0.25, 0.5);
+        FrequencyMaterialRules.replaceMaterials(List.of(), java.util.Map.of(FrequencyMaterialClassifier.AIR, new FrequencyMaterialRules.Properties(0.25, null, null)));
 
         assertFalse(original.current());
 

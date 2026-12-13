@@ -44,8 +44,8 @@ public final class FrequencyReceiverProperties {
         return noiseFigureDb;
     }
 
-    FrequencyReceptionRequirements capture(double bandwidthHz, double skirtHz) {
-        double noise = noisePerHz * Math.max(1.0, bandwidthHz + skirtHz);
+    FrequencyReceptionRequirements capture(double bandwidthHz, double skirtHz, FrequencyEnvironmentalNoise environment) {
+        double noise = (noisePerHz + environment.additionalNoisePerHz() / antennaGain) * Math.max(1.0, bandwidthHz + skirtHz);
         if (!Double.isFinite(noise) || noise <= 0.0) throw new IllegalArgumentException("Invalid receiver noise power");
         return new FrequencyReceptionRequirements(minimumPower, minimumRatio, antennaGain, noise);
     }

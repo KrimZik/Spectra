@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -41,7 +42,6 @@ class FrequencySableReceptionSnapshotFrequencyTest {
         when(level.getMinBuildHeight()).thenReturn(-64);
         when(level.getMaxBuildHeight()).thenReturn(320);
         FrequencyMaterialRules.replaceOverrides(List.of());
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
         FrequencyMaterialAttenuation.setEnabled(true);
     }
 
@@ -51,7 +51,6 @@ class FrequencySableReceptionSnapshotFrequencyTest {
         FrequencySableReceptionSnapshot.endStageProfiling();
         FrequencyMaterialAttenuation.setEnabled(false);
         FrequencyMaterialRules.replaceOverrides(List.of());
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
     }
 
     private void stoneChunk() {
@@ -74,6 +73,27 @@ class FrequencySableReceptionSnapshotFrequencyTest {
         sections[8] = section;
         when(owner.getSections()).thenReturn(sections);
         when(source.getChunkNow(0, 0)).thenReturn(owner);
+    }
+
+    @Test
+    void equivalentBatchRowsRequireTheSameCapturedPaths() {
+        stoneChunk();
+        Vec3 receiver = new Vec3(2.5, 64.5, 0.5);
+        Vec3 emitter = new Vec3(0.5, 64.5, 0.5);
+        Vec3 other = new Vec3(0.5, 64.5, 1.5);
+        var first = new FrequencySableReceptionSnapshot.BatchInput(receiver, List.of(emitter, other), List.of());
+        var equivalent = new FrequencySableReceptionSnapshot.BatchInput(new Vec3(2.5, 64.5, 0.5), List.of(new Vec3(0.5, 64.5, 0.5), other), List.of());
+        var reordered = new FrequencySableReceptionSnapshot.BatchInput(receiver, List.of(other, emitter), List.of());
+        var movedReceiver = new FrequencySableReceptionSnapshot.BatchInput(new Vec3(Math.nextUp(2.5), 64.5, 0.5), List.of(emitter, other), List.of());
+        var movedEmitter = new FrequencySableReceptionSnapshot.BatchInput(receiver, List.of(emitter, new Vec3(0.5, 64.5, Math.nextUp(1.5))), List.of());
+        var snapshots = FrequencySableReceptionSnapshot.captureBatch(level, List.of(first, equivalent, reordered, movedReceiver, movedEmitter));
+        assertTrue(snapshots.get(0).samePropagationInputs(snapshots.get(1)));
+        assertTrue(snapshots.get(1).samePropagationInputs(snapshots.get(0)));
+        for (int i = 2; i < snapshots.size(); i++) assertFalse(snapshots.get(0).samePropagationInputs(snapshots.get(i)));
+        assertFalse(snapshots.get(0).samePropagationInputs(FrequencySableReceptionSnapshot.capture(level, receiver, List.of(emitter, other), List.of())));
+        for (int path = 0; path < 2; path++) {
+            assertEquals(Double.doubleToLongBits(snapshots.get(0).factor(path, 915e6, false, null)), Double.doubleToLongBits(snapshots.get(1).factor(path, 915e6, false, null)));
+        }
     }
 
     @Test

@@ -38,7 +38,6 @@ class FrequencySableMaterialAttenuationTest {
 
     @BeforeEach
     void setup() {
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
         FrequencyMaterialRules.replaceOverrides(List.of());
         FrequencyMaterialAttenuation.setEnabled(true);
 
@@ -77,7 +76,6 @@ class FrequencySableMaterialAttenuationTest {
     @AfterEach
     void cleanup() {
         FrequencyMaterialAttenuation.setEnabled(false);
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
         FrequencyMaterialRules.replaceOverrides(List.of());
     }
 

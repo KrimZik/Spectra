@@ -14,14 +14,58 @@ public final class WaveParallelPathSolver {
         private double[] coordinates = new double[0];
         private double distance = Double.NaN;
         private double delaySeconds = Double.NaN;
+        private double slabOuterLength = Double.NaN, slabInnerLength = Double.NaN;
         private int count;
 
         public double distance() { return distance; }
         public double delaySeconds() { return delaySeconds; }
         public int count() { return count; }
+        public double slabOuterLength() { return slabOuterLength; }
+        public double slabInnerLength() { return slabInnerLength; }
         public double x(int index) { return coordinates[Objects.checkIndex(index, count) * 3]; }
         public double y(int index) { return coordinates[Objects.checkIndex(index, count) * 3 + 1]; }
         public double z(int index) { return coordinates[Objects.checkIndex(index, count) * 3 + 2]; }
+
+        public void clear() {
+            count = 0;
+            distance = Double.NaN;
+            delaySeconds = slabOuterLength = slabInnerLength = Double.NaN;
+        }
+
+        void setSolved(double[] values, int count, double distance, double delay) {
+            slabOuterLength = slabInnerLength = Double.NaN;
+            ensureCapacity(count);
+            System.arraycopy(values, 0, coordinates, 0, count * 3);
+            this.count = count;
+            this.distance = distance;
+            this.delaySeconds = delay;
+        }
+
+        double[] prepareCoordinates(int count) {
+            ensureCapacity(count);
+            return coordinates;
+        }
+
+        void commitCoordinates(int count, double distance, double delay) {
+            slabOuterLength = slabInnerLength = Double.NaN;
+            this.count = count;
+            this.distance = distance;
+            this.delaySeconds = delay;
+        }
+
+        void setSolvedTwo(double x0, double y0, double z0, double x1, double y1, double z1, double distance, double delay) {
+            slabOuterLength = slabInnerLength = Double.NaN;
+            ensureCapacity(2);
+            coordinates[0] = x0;
+            coordinates[1] = y0;
+            coordinates[2] = z0;
+            coordinates[3] = x1;
+            coordinates[4] = y1;
+            coordinates[5] = z1;
+            this.count = 2;
+            this.distance = distance;
+            this.delaySeconds = delay;
+        }
 
         private void ensureCapacity(int count) {
             if (coordinates.length < count * 3) coordinates = new double[count * 3];
@@ -162,6 +206,41 @@ public final class WaveParallelPathSolver {
         }
     }
 
+    private static final class SlabCoefficients {
+        double first, second, normalDistance, outerSpeed, innerSpeed;
+        double a, innerHeight, outerHeight, height, weight, ratio, contrast, lower, upper, seed2, seed3;
+        boolean outerFast, valid;
+
+        boolean prepare(double first, double second, double normalDistance, double outerSpeed, double innerSpeed) {
+            if (valid && this.first == first && this.second == second && this.normalDistance == normalDistance && this.outerSpeed == outerSpeed && this.innerSpeed == innerSpeed) return true;
+            valid = false;
+            if (!(outerSpeed > 0.0 && innerSpeed > 0.0 && Double.isFinite(outerSpeed) && Double.isFinite(innerSpeed) && Double.isFinite(normalDistance))) return false;
+            if (!(normalDistance > 0.0 ? first > 0.0 && second > first && normalDistance > second : first < 0.0 && second < first && normalDistance < second)) return false;
+            a = Math.abs(first);
+            innerHeight = Math.abs(second - first);
+            outerHeight = a + Math.abs(normalDistance - second);
+            outerFast = outerSpeed >= innerSpeed;
+            ratio = outerFast ? innerSpeed / outerSpeed : outerSpeed / innerSpeed;
+            height = outerFast ? outerHeight : innerHeight;
+            weight = (outerFast ? innerHeight : outerHeight) * ratio;
+            if (!(ratio > 0.0 && height >= 1.0e-100 && height <= 1.0e100 && weight >= 1.0e-100 && weight <= 1.0e100)) return false;
+            contrast = (1.0 - ratio) * (1.0 + ratio);
+            lower = 1.0 / (height + weight);
+            upper = 1.0 / height;
+            double k = weight * lower;
+            seed2 = (3.0 - 4.0 * k) * 0.125;
+            seed3 = ((18.0 - 14.0 * k) * k - 5.0) * 0.0625;
+            this.first = first;
+            this.second = second;
+            this.normalDistance = normalDistance;
+            this.outerSpeed = outerSpeed;
+            this.innerSpeed = innerSpeed;
+            valid = true;
+            return true;
+        }
+    }
+
+    private SlabCoefficients slabCoefficients;
     private WarmStart activeWarm;
     private double solvedInverse;
     private double[] heights = new double[0];
@@ -172,15 +251,198 @@ public final class WaveParallelPathSolver {
     private double[] slowWeights = new double[0];
 
     public boolean solveInto(WavePathGeometry.Point source, WavePathGeometry.Point receiver, WavePathGeometry.Point normal, double[] planeOffsetsFromSource, double[] segmentSpeeds, Path path) {
-        return solve(source, receiver, normal, planeOffsetsFromSource, segmentSpeeds, null, null, path);
+        if (segmentSpeeds.length != planeOffsetsFromSource.length + 1) {
+            path.clear();
+            throw new IllegalArgumentException("Invalid parallel path buffers");
+        }
+
+        return solveInto(source, receiver, normal, planeOffsetsFromSource, segmentSpeeds, planeOffsetsFromSource.length, path);
+    }
+
+    public boolean solveInto(WavePathGeometry.Point source, WavePathGeometry.Point receiver, WavePathGeometry.Point normal, double[] planeOffsetsFromSource, double[] segmentSpeeds, int count, Path path) {
+        return solve(source.x(), source.y(), source.z(), receiver.x(), receiver.y(), receiver.z(), normal, planeOffsetsFromSource, segmentSpeeds, count, null, null, path);
+    }
+
+    boolean solveValidatedInto(double startX, double startY, double startZ, double endX, double endY, double endZ, WavePathGeometry.Point normal, double[] planeOffsetsFromSource, double[] segmentSpeeds, int count, Path path) {
+        return solve(startX, startY, startZ, endX, endY, endZ, normal, planeOffsetsFromSource, segmentSpeeds, count, null, null, path);
+    }
+
+    public boolean solveCardinalInto(double startX, double startY, double startZ, double endX, double endY, double endZ, int axis, double[] planeOffsetsFromSource, double[] segmentSpeeds, int count, Path path) {
+        var normal = WaveInterfaceNormals.cardinal(axis);
+        if (normal == null) {
+            path.clear();
+            return false;
+        }
+        return solve(startX, startY, startZ, endX, endY, endZ, normal, planeOffsetsFromSource, segmentSpeeds, count, null, null, path);
+    }
+
+    public boolean solveCardinalSlabInto(double startX, double startY, double startZ, double endX, double endY, double endZ, int axis, double[] offsets, double[] speeds, Path path) {
+        if (offsets.length < 2 || speeds.length < 3 || speeds[0] != speeds[2]) {
+            path.clear();
+            return false;
+        }
+        return solveCardinalSlabInto(startX, startY, startZ, endX, endY, endZ, axis, offsets[0], offsets[1], speeds[0], speeds[1], path);
+    }
+
+    public boolean solveCardinalSlabInto(double startX, double startY, double startZ, double endX, double endY, double endZ, int axis, double first, double second, double outerSpeed, double innerSpeed, Path path) {
+        path.clear();
+        double dx = endX - startX, dy = endY - startY, dz = endZ - startZ;
+        double normalDistance, lateralSquared;
+        if (axis == 1) {
+            normalDistance = dx;
+            lateralSquared = Math.fma(dy, dy, dz * dz);
+        } else if (axis == 2) {
+            normalDistance = dy;
+            lateralSquared = Math.fma(dx, dx, dz * dz);
+        } else if (axis == 4) {
+            normalDistance = dz;
+            lateralSquared = Math.fma(dx, dx, dy * dy);
+        } else return false;
+        if (slabCoefficients == null) slabCoefficients = new SlabCoefficients();
+        SlabCoefficients coefficients = slabCoefficients;
+        if (!coefficients.prepare(first, second, normalDistance, outerSpeed, innerSpeed) || !(Double.isFinite(lateralSquared) && (lateralSquared >= Double.MIN_NORMAL || lateralSquared == 0.0 && (axis == 1 ? dy == 0.0 && dz == 0.0 : axis == 2 ? dx == 0.0 && dz == 0.0 : dx == 0.0 && dy == 0.0)) && lateralSquared * coefficients.upper * coefficients.upper <= 1.0e100)) return solveCardinalSlabFallback(startX, startY, startZ, endX, endY, endZ, axis, first, second, outerSpeed, innerSpeed, path);
+        double slope, inverse;
+        if (lateralSquared == 0.0 || coefficients.ratio == 1.0) {
+            slope = coefficients.lower;
+            inverse = 1.0;
+        } else {
+            slope = solveNormalizedSlab(coefficients, coefficients.contrast * lateralSquared);
+            if (!Double.isFinite(slope)) return solveCardinalSlabFallback(startX, startY, startZ, endX, endY, endZ, axis, first, second, outerSpeed, innerSpeed, path);
+            inverse = solvedInverse;
+        }
+        boolean outerFast = coefficients.outerFast;
+        double outerHeight = coefficients.outerHeight, innerHeight = coefficients.innerHeight, ratio = coefficients.ratio, a = coefficients.a;
+        double scale = Math.sqrt(Math.fma(lateralSquared, slope * slope, 1.0));
+        double outerLength = outerHeight * (outerFast ? scale : scale * inverse);
+        double innerLength = innerHeight * (outerFast ? scale * inverse : scale);
+        double distance = outerLength + innerLength, delay = outerLength / outerSpeed + innerLength / innerSpeed;
+        if (!(Double.isFinite(distance) && Double.isFinite(delay))) return false;
+        double slowSlope = ratio * (slope * inverse);
+        double fraction1 = a * (outerFast ? slope : slowSlope);
+        double fraction2 = fraction1 + innerHeight * (outerFast ? slowSlope : slope);
+        path.ensureCapacity(2);
+        double[] coordinates = path.coordinates;
+        coordinates[0] = axis == 1 ? startX + first : Math.fma(dx, fraction1, startX);
+        coordinates[1] = axis == 2 ? startY + first : Math.fma(dy, fraction1, startY);
+        coordinates[2] = axis == 4 ? startZ + first : Math.fma(dz, fraction1, startZ);
+        coordinates[3] = axis == 1 ? startX + second : Math.fma(dx, fraction2, startX);
+        coordinates[4] = axis == 2 ? startY + second : Math.fma(dy, fraction2, startY);
+        coordinates[5] = axis == 4 ? startZ + second : Math.fma(dz, fraction2, startZ);
+        if (!(Double.isFinite(coordinates[0]) && Double.isFinite(coordinates[1]) && Double.isFinite(coordinates[2]) && Double.isFinite(coordinates[3]) && Double.isFinite(coordinates[4]) && Double.isFinite(coordinates[5]))) return false;
+        path.count = 2;
+        path.distance = distance;
+        path.delaySeconds = delay;
+        path.slabOuterLength = outerLength;
+        path.slabInnerLength = innerLength;
+        return true;
+    }
+
+    private double solveNormalizedSlab(SlabCoefficients coefficients, double contrastSquared) {
+        return solveNormalizedTwoMedia(coefficients.height, coefficients.weight, coefficients.lower, coefficients.upper, coefficients.seed2, coefficients.seed3, contrastSquared);
+    }
+
+    private double solveNormalizedTwoMedia(double height, double weight, double lower, double upper, double seed2, double seed3, double contrastSquared) {
+        double reduced = contrastSquared * lower * lower;
+        if (reduced <= 0.5 && weight <= height) {
+            double q = Math.fma(reduced, Math.fma(reduced, Math.fma(reduced, seed3, seed2), -0.5), 1.0);
+            for (int i = 0; i < 5; i++) {
+                double sum = Math.fma(weight, q, height);
+                double square = sum * sum;
+                double q2 = q * q;
+                double error = Math.fma(q2 - 1.0, square, contrastSquared * q2);
+                if (Math.abs(error) <= square * 1.0e-14 && q > 0.0 && q <= 1.0) {
+                    solvedInverse = q;
+                    return 1.0 / sum;
+                }
+                double derivative = 2.0 * (q * (square + contrastSquared) + (q2 - 1.0) * sum * weight);
+                double next = q - error / derivative;
+                if (!(next > 0.0 && next <= 1.0)) break;
+                q = next;
+            }
+        }
+        double slope = lower;
+        for (int i = 0; i < MAX_ITERATIONS; i++) {
+            double inverse = 1.0 / Math.sqrt(Math.fma(contrastSquared, slope * slope, 1.0));
+            double scaledWeight = weight * inverse;
+            double error = Math.fma(height + scaledWeight, slope, -1.0);
+            if (Math.abs(error) <= RELATIVE_TOLERANCE) {
+                solvedInverse = inverse;
+                return slope;
+            }
+            if (error < 0.0) lower = slope;
+            else upper = slope;
+            double next = slope - error / Math.fma(scaledWeight, inverse * inverse, height);
+            if (!(next > lower && next < upper)) next = lower + (upper - lower) * 0.5;
+            if (next == slope) return Double.NaN;
+            slope = next;
+        }
+        return Double.NaN;
+    }
+
+    boolean solveSingleInterfaceInto(double sx, double sy, double sz, double rx, double ry, double rz, double nx, double ny, double nz, double offset, double firstSpeed, double secondSpeed, Path path) {
+        boolean firstFast = firstSpeed >= secondSpeed;
+        double ratio = firstFast ? secondSpeed / firstSpeed : firstSpeed / secondSpeed;
+        return solveSingleInterfacePreparedInto(sx, sy, sz, rx, ry, rz, nx, ny, nz, offset, firstSpeed, secondSpeed, firstFast, ratio, (1.0 - ratio) * (1.0 + ratio), path);
+    }
+
+    boolean solveSingleInterfacePreparedInto(double sx, double sy, double sz, double rx, double ry, double rz, double nx, double ny, double nz, double offset, double firstSpeed, double secondSpeed, boolean firstFast, double ratio, double contrast, Path path) {
+        path.clear();
+        double dx = rx - sx, dy = ry - sy, dz = rz - sz;
+        double normalDistance = dot(dx, dy, dz, nx, ny, nz);
+        if (!(normalDistance > 0.0 ? offset > 0.0 && offset < normalDistance : offset < 0.0 && offset > normalDistance)) return false;
+        double tx = Math.fma(-normalDistance, nx, dx), ty = Math.fma(-normalDistance, ny, dy), tz = Math.fma(-normalDistance, nz, dz);
+        double lateralSquared = dot(tx, ty, tz, tx, ty, tz);
+        double firstHeight = Math.abs(offset), secondHeight = Math.abs(normalDistance - offset);
+        double height = firstFast ? firstHeight : secondHeight, weight = (firstFast ? secondHeight : firstHeight) * ratio;
+        if (!(ratio > 0.0 && height >= 1.0e-100 && height <= 1.0e100 && weight >= 1.0e-100 && weight <= 1.0e100 && Double.isFinite(lateralSquared) && (lateralSquared >= Double.MIN_NORMAL || tx == 0.0 && ty == 0.0 && tz == 0.0))) return false;
+        double lower = 1.0 / (height + weight), upper = 1.0 / height;
+        if (!(lateralSquared * upper * upper <= 1.0e100)) return false;
+        double slope = lower, inverse = 1.0;
+        if (lateralSquared != 0.0 && ratio != 1.0) {
+            double k = weight * lower;
+            double seed2 = (3.0 - 4.0 * k) * 0.125, seed3 = ((18.0 - 14.0 * k) * k - 5.0) * 0.0625;
+            slope = solveNormalizedTwoMedia(height, weight, lower, upper, seed2, seed3, contrast * lateralSquared);
+            if (!Double.isFinite(slope)) return false;
+            inverse = solvedInverse;
+        }
+        double scale = Math.sqrt(Math.fma(lateralSquared, slope * slope, 1.0));
+        double firstLength = firstHeight * (firstFast ? scale : scale * inverse);
+        double secondLength = secondHeight * (firstFast ? scale * inverse : scale);
+        double distance = firstLength + secondLength, delay = firstLength / firstSpeed + secondLength / secondSpeed;
+        if (!(Double.isFinite(distance) && Double.isFinite(delay))) return false;
+        double fraction = firstHeight * (firstFast ? slope : ratio * slope * inverse);
+        path.ensureCapacity(1);
+        if (!writeCrossing(path, 0, sx, sy, sz, nx, ny, nz, tx, ty, tz, offset, fraction)) return false;
+        path.count = 1;
+        path.distance = distance;
+        path.delaySeconds = delay;
+        return true;
+    }
+
+    private boolean solveCardinalSlabFallback(double startX, double startY, double startZ, double endX, double endY, double endZ, int axis, double first, double second, double outerSpeed, double innerSpeed, Path path) {
+        if (!(outerSpeed > 0.0 && innerSpeed > 0.0 && Double.isFinite(outerSpeed) && Double.isFinite(innerSpeed))) return false;
+        double direction = axis == 1 ? endX - startX : axis == 2 ? endY - startY : axis == 4 ? endZ - startZ : 0.0;
+        if (!(direction > 0.0 ? first > 0.0 && second > first && direction > second : first < 0.0 && second < first && direction < second)) return false;
+        ensureCapacity(3);
+        heights[0] = first;
+        heights[1] = second;
+        weights[0] = weights[2] = outerSpeed;
+        weights[1] = innerSpeed;
+        return solveCardinalInto(startX, startY, startZ, endX, endY, endZ, axis, heights, weights, 2, path);
+    }
+
+    public static boolean solveUniformInto(double dx, double dy, double dz, double speed, Path path) {
+        path.clear();
+        if (!(speed > 0.0 && Double.isFinite(speed))) return false;
+        return solveUniform(dx, dy, dz, speed, path);
     }
 
     public boolean solvePreparedInto(WavePathGeometry.Point source, WavePathGeometry.Point receiver, WavePathGeometry.Point normal, double[] planeOffsetsFromSource, PreparedMedia media, Path path) {
-        return solve(source, receiver, normal, planeOffsetsFromSource, media.speeds, media, null, path);
+        return solve(source.x(), source.y(), source.z(), receiver.x(), receiver.y(), receiver.z(), normal, planeOffsetsFromSource, media.speeds, planeOffsetsFromSource.length, media, null, path);
     }
 
     public boolean solvePreparedChainInto(WavePathGeometry.Point source, WavePathGeometry.Point receiver, WavePathGeometry.Point normal, PreparedChain chain, Path path) {
-        return solve(source, receiver, normal, chain.offsets, chain.media.speeds, chain.media, chain, path);
+        return solve(source.x(), source.y(), source.z(), receiver.x(), receiver.y(), receiver.z(), normal, chain.offsets, chain.media.speeds, chain.offsets.length, chain.media, chain, path);
     }
 
     public boolean solveCoherentInto(WavePathGeometry.Point source, WavePathGeometry.Point receiver, WavePathGeometry.Point normal, PreparedChain chain, WarmStart warmStart, Path path) {
@@ -206,12 +468,24 @@ public final class WaveParallelPathSolver {
         }
     }
 
-    private boolean solve(WavePathGeometry.Point source, WavePathGeometry.Point receiver, WavePathGeometry.Point normal, double[] planeOffsetsFromSource, double[] segmentSpeeds, PreparedMedia media, PreparedChain chain, Path path) {
-        path.count = 0;
-        path.distance = Double.NaN;
-        path.delaySeconds = Double.NaN;
-        int count = planeOffsetsFromSource.length;
-        if (segmentSpeeds.length != count + 1) {
+    static boolean uniformInto(double dx, double dy, double dz, double speed, Path path) {
+        path.clear();
+        return solveUniform(dx, dy, dz, speed, path);
+    }
+
+    private static boolean solveUniform(double dx, double dy, double dz, double speed, Path path) {
+        double squared = dot(dx, dy, dz, dx, dy, dz);
+        double distance = squared >= Double.MIN_NORMAL && Double.isFinite(squared) ? Math.sqrt(squared) : Math.hypot(Math.hypot(dx, dy), dz);
+        double delay = distance / speed;
+        if (!Double.isFinite(delay)) return false;
+        path.distance = distance;
+        path.delaySeconds = delay;
+        return true;
+    }
+
+    private boolean solve(double startX, double startY, double startZ, double endX, double endY, double endZ, WavePathGeometry.Point normal, double[] planeOffsetsFromSource, double[] segmentSpeeds, int count, PreparedMedia media, PreparedChain chain, Path path) {
+        path.clear();
+        if (count < 0 || count > planeOffsetsFromSource.length || count >= segmentSpeeds.length || (media != null && media.speeds.length != count + 1)) {
             throw new IllegalArgumentException("Invalid parallel path buffers");
         }
 
@@ -226,7 +500,8 @@ public final class WaveParallelPathSolver {
             fastest = media.fastest;
             slowest = media.slowest;
         } else {
-            for (double speed : segmentSpeeds) {
+            for (int i = 0; i <= count; i++) {
+                double speed = segmentSpeeds[i];
                 if (!(Double.isFinite(speed) && speed > 0.0)) throw new IllegalArgumentException("Invalid medium speed");
                 if (speed > fastest) fastest = speed;
                 if (speed < slowest) slowest = speed;
@@ -234,17 +509,10 @@ public final class WaveParallelPathSolver {
         }
 
         if (count == 0) {
-            double dx = receiver.x() - source.x(), dy = receiver.y() - source.y(), dz = receiver.z() - source.z();
-            double squared = dot(dx, dy, dz, dx, dy, dz);
-            double distance = squared >= Double.MIN_NORMAL && Double.isFinite(squared) ? Math.sqrt(squared) : Math.hypot(Math.hypot(dx, dy), dz);
-            double delay = distance / fastest;
-            if (!Double.isFinite(delay)) return false;
-            path.distance = distance;
-            path.delaySeconds = delay;
-            return true;
+            return solveUniform(endX - startX, endY - startY, endZ - startZ, fastest, path);
         }
 
-        double dx = receiver.x() - source.x(), dy = receiver.y() - source.y(), dz = receiver.z() - source.z();
+        double dx = endX - startX, dy = endY - startY, dz = endZ - startZ;
         double normalDistance, tx, ty, tz;
         if (xAxis) {
             normalDistance = nx * dx;
@@ -275,15 +543,16 @@ public final class WaveParallelPathSolver {
         if (!((media == null ? slowest / fastest : media.speedRatio) > 0.0)) return false;
 
         boolean uniformSpeed = fastest == slowest;
-        if (uniformSpeed || lateral == 0.0) return solveStraight(source, nx, ny, nz, normalDistance, tx, ty, tz, lateral, planeOffsetsFromSource, segmentSpeeds, uniformSpeed, path);
-        if (chain != null && normalDistance == chain.normalDistance && chain.groupedMetrics) return solveFixedChain(source, nx, ny, nz, tx, ty, tz, lateral, chain, path);
+        if (uniformSpeed || lateral == 0.0) return solveStraight(startX, startY, startZ, nx, ny, nz, normalDistance, tx, ty, tz, lateral, planeOffsetsFromSource, segmentSpeeds, count, uniformSpeed, path);
+        if (chain != null && normalDistance == chain.normalDistance && chain.groupedMetrics) return solveFixedChain(startX, startY, startZ, nx, ny, nz, tx, ty, tz, lateral, chain, path);
         boolean slab = media != null ? media.slab : (count == 2 || count == 3) && segmentSpeeds[0] == segmentSpeeds[count] && (count == 2 || segmentSpeeds[1] == segmentSpeeds[2]);
-        if (slab) return solveSlab(source, nx, ny, nz, normalDistance, tx, ty, tz, lateral, planeOffsetsFromSource, segmentSpeeds[0], segmentSpeeds[1], path);
+        if (slab) return solveSlab(startX, startY, startZ, nx, ny, nz, normalDistance, tx, ty, tz, lateral, planeOffsetsFromSource, count, segmentSpeeds[0], segmentSpeeds[1], path);
         boolean twoMedia = true;
         if (media != null) {
             twoMedia = media.twoMedia;
         } else {
-            for (double speed : segmentSpeeds) {
+            for (int i = 0; i <= count; i++) {
+                double speed = segmentSpeeds[i];
                 if (speed != fastest && speed != slowest) {
                     twoMedia = false;
                     break;
@@ -291,7 +560,7 @@ public final class WaveParallelPathSolver {
             }
         }
 
-        if (twoMedia) return solveTwoMedia(source, nx, ny, nz, normalDistance, tx, ty, tz, lateral, planeOffsetsFromSource, segmentSpeeds, fastest, slowest, path);
+        if (twoMedia) return solveTwoMedia(startX, startY, startZ, nx, ny, nz, normalDistance, tx, ty, tz, lateral, planeOffsetsFromSource, segmentSpeeds, count, fastest, slowest, path);
 
         ensureCapacity(count + 1);
         double previous = 0.0, previousStep = 0.0, fastestHeight = 0.0, totalHeight = 0.0, totalWeight = 0.0, delay = 0.0;
@@ -394,7 +663,7 @@ public final class WaveParallelPathSolver {
         for (int i = 0; i < count; i++) {
             horizontal += weights[i];
             double offset = planeOffsetsFromSource[i];
-            if (!writeCrossing(path, i, source, nx, ny, nz, tx, ty, tz, offset, horizontal)) return false;
+            if (!writeCrossing(path, i, startX, startY, startZ, nx, ny, nz, tx, ty, tz, offset, horizontal)) return false;
         }
 
         path.count = count;
@@ -403,11 +672,11 @@ public final class WaveParallelPathSolver {
         return true;
     }
 
-    private boolean solveFixedChain(WavePathGeometry.Point source, double nx, double ny, double nz, double tx, double ty, double tz, double lateral, PreparedChain chain, Path path) {
+    private boolean solveFixedChain(double startX, double startY, double startZ, double nx, double ny, double nz, double tx, double ty, double tz, double lateral, PreparedChain chain, Path path) {
         PreparedMedia media = chain.media;
         int count = chain.offsets.length;
         int slowCount = media.contrasts.length;
-        if (slowCount == 1) return solveFixedTwoMedia(source, nx, ny, nz, tx, ty, tz, lateral, chain, path);
+        if (slowCount == 1) return solveFixedTwoMedia(startX, startY, startZ, nx, ny, nz, tx, ty, tz, lateral, chain, path);
         ensureCapacity(count + 1);
         double tangent = activeWarm == null ? solveTangent(slowCount, lateral, chain.totalWeight, chain.fastestHeight, media.contrasts, chain.groupedWeights) : solveCoherentTangent(slowCount, lateral, chain, activeWarm);
         if (!Double.isFinite(tangent)) return false;
@@ -439,7 +708,7 @@ public final class WaveParallelPathSolver {
             int medium = media.indices[i];
             double inverse = medium < 0 ? 1.0 : slowInverses[medium];
             horizontal += chain.weights[i] * (tangent * inverse);
-            if (!writeCrossing(path, i, source, nx, ny, nz, tx, ty, tz, chain.offsets[i], horizontal)) return false;
+            if (!writeCrossing(path, i, startX, startY, startZ, nx, ny, nz, tx, ty, tz, chain.offsets[i], horizontal)) return false;
         }
 
         path.count = count;
@@ -448,7 +717,7 @@ public final class WaveParallelPathSolver {
         return true;
     }
 
-    private boolean solveFixedTwoMedia(WavePathGeometry.Point source, double nx, double ny, double nz, double tx, double ty, double tz, double lateral, PreparedChain chain, Path path) {
+    private boolean solveFixedTwoMedia(double startX, double startY, double startZ, double nx, double ny, double nz, double tx, double ty, double tz, double lateral, PreparedChain chain, Path path) {
         double tangent;
         if (activeWarm == null) {
             tangent = solveSingleMedium(lateral, chain.fastestHeight, chain.groupedWeights[0], chain.media.contrasts[0]);
@@ -482,7 +751,7 @@ public final class WaveParallelPathSolver {
         double horizontal = 0.0, slowTangent = tangent * inverse;
         for (int i = 0; i < count; i++) {
             horizontal += chain.weights[i] * (chain.media.indices[i] < 0 ? tangent : slowTangent);
-            if (!writeCrossing(path, i, source, nx, ny, nz, tx, ty, tz, chain.offsets[i], horizontal)) return false;
+            if (!writeCrossing(path, i, startX, startY, startZ, nx, ny, nz, tx, ty, tz, chain.offsets[i], horizontal)) return false;
         }
 
         path.count = count;
@@ -491,8 +760,7 @@ public final class WaveParallelPathSolver {
         return true;
     }
 
-    private static boolean solveStraight(WavePathGeometry.Point source, double nx, double ny, double nz, double normalDistance, double tx, double ty, double tz, double lateral, double[] offsets, double[] speeds, boolean uniformSpeed, Path path) {
-        int count = offsets.length;
+    private static boolean solveStraight(double startX, double startY, double startZ, double nx, double ny, double nz, double normalDistance, double tx, double ty, double tz, double lateral, double[] offsets, double[] speeds, int count, boolean uniformSpeed, Path path) {
         double previous = 0.0, previousStep = 0.0, totalHeight = 0.0, delay = 0.0;
         for (int i = 0; i <= count; i++) {
             double next = i == count ? normalDistance : offsets[i];
@@ -517,7 +785,7 @@ public final class WaveParallelPathSolver {
             double offset = offsets[i];
             horizontal += Math.abs(offset - previous);
             double fraction = Double.isFinite(inverseHeight) ? horizontal * inverseHeight : horizontal / totalHeight;
-            if (!writeCrossing(path, i, source, nx, ny, nz, tx, ty, tz, offset, fraction)) return false;
+            if (!writeCrossing(path, i, startX, startY, startZ, nx, ny, nz, tx, ty, tz, offset, fraction)) return false;
             previous = offset;
         }
 
@@ -527,10 +795,10 @@ public final class WaveParallelPathSolver {
         return true;
     }
 
-    private static boolean writeCrossing(Path path, int index, WavePathGeometry.Point source, double nx, double ny, double nz, double tx, double ty, double tz, double offset, double fraction) {
-        double x = Math.fma(tx, fraction, Math.fma(nx, offset, source.x()));
-        double y = Math.fma(ty, fraction, Math.fma(ny, offset, source.y()));
-        double z = Math.fma(tz, fraction, Math.fma(nz, offset, source.z()));
+    private static boolean writeCrossing(Path path, int index, double startX, double startY, double startZ, double nx, double ny, double nz, double tx, double ty, double tz, double offset, double fraction) {
+        double x = Math.fma(tx, fraction, Math.fma(nx, offset, startX));
+        double y = Math.fma(ty, fraction, Math.fma(ny, offset, startY));
+        double z = Math.fma(tz, fraction, Math.fma(nz, offset, startZ));
         if (!(Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z))) return false;
         int base = index * 3;
         path.coordinates[base] = x;
@@ -539,8 +807,7 @@ public final class WaveParallelPathSolver {
         return true;
     }
 
-    private boolean solveSlab(WavePathGeometry.Point source, double nx, double ny, double nz, double normalDistance, double tx, double ty, double tz, double lateral, double[] offsets, double outerSpeed, double innerSpeed, Path path) {
-        int count = offsets.length;
+    private boolean solveSlab(double startX, double startY, double startZ, double nx, double ny, double nz, double normalDistance, double tx, double ty, double tz, double lateral, double[] offsets, int count, double outerSpeed, double innerSpeed, Path path) {
         double first = offsets[0], second = offsets[1], last = offsets[count - 1];
         double a = first, b = second - first, c = normalDistance - last;
         if (!(Double.isFinite(a) && Double.isFinite(b) && Double.isFinite(c) && a != 0.0 && b != 0.0 && c != 0.0)) return false;
@@ -586,18 +853,17 @@ public final class WaveParallelPathSolver {
 
         path.ensureCapacity(count);
         double horizontal = Math.abs(a) * outerTangent;
-        if (!writeCrossing(path, 0, source, nx, ny, nz, tx, ty, tz, first, horizontal)) return false;
+        if (!writeCrossing(path, 0, startX, startY, startZ, nx, ny, nz, tx, ty, tz, first, horizontal)) return false;
         horizontal += Math.abs(b) * innerTangent;
-        if (!writeCrossing(path, 1, source, nx, ny, nz, tx, ty, tz, second, horizontal)) return false;
-        if (count == 3 && !writeCrossing(path, 2, source, nx, ny, nz, tx, ty, tz, last, horizontal + Math.abs(last - second) * innerTangent)) return false;
+        if (!writeCrossing(path, 1, startX, startY, startZ, nx, ny, nz, tx, ty, tz, second, horizontal)) return false;
+        if (count == 3 && !writeCrossing(path, 2, startX, startY, startZ, nx, ny, nz, tx, ty, tz, last, horizontal + Math.abs(last - second) * innerTangent)) return false;
         path.count = count;
         path.distance = distance;
         path.delaySeconds = delay;
         return true;
     }
 
-    private boolean solveTwoMedia(WavePathGeometry.Point source, double nx, double ny, double nz, double normalDistance, double tx, double ty, double tz, double lateral, double[] offsets, double[] speeds, double fastest, double slowest, Path path) {
-        int count = offsets.length;
+    private boolean solveTwoMedia(double startX, double startY, double startZ, double nx, double ny, double nz, double normalDistance, double tx, double ty, double tz, double lateral, double[] offsets, double[] speeds, int count, double fastest, double slowest, Path path) {
         double previous = 0.0, previousStep = 0.0, fastestHeight = 0.0, slowestHeight = 0.0;
         for (int i = 0; i <= count; i++) {
             double next = i == count ? normalDistance : offsets[i];
@@ -644,7 +910,7 @@ public final class WaveParallelPathSolver {
         for (int i = 0; i < count; i++) {
             double offset = offsets[i];
             horizontal += Math.abs(offset - previous) * (speeds[i] == fastest ? tangent : slowTangent);
-            if (!writeCrossing(path, i, source, nx, ny, nz, tx, ty, tz, offset, horizontal)) return false;
+            if (!writeCrossing(path, i, startX, startY, startZ, nx, ny, nz, tx, ty, tz, offset, horizontal)) return false;
             previous = offset;
         }
 

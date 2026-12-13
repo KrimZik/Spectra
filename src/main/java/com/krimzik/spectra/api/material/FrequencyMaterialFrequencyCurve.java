@@ -3,6 +3,7 @@ package com.krimzik.spectra.api.material;
 import java.util.Arrays;
 
 public final class FrequencyMaterialFrequencyCurve {
+    private final double[] frequenciesHz;
     private final double[] logFrequencies;
     private final double[] multipliers;
     private final double[] slopes;
@@ -12,6 +13,7 @@ public final class FrequencyMaterialFrequencyCurve {
             throw new IllegalArgumentException("Invalid frequency curve");
         }
 
+        this.frequenciesHz = frequenciesHz.clone();
         this.logFrequencies = new double[frequenciesHz.length];
         this.multipliers = multipliers.clone();
         this.slopes = new double[frequenciesHz.length - 1];
@@ -63,6 +65,27 @@ public final class FrequencyMaterialFrequencyCurve {
 
         index = -index - 2;
         return Math.max(0.0, Math.fma(slopes[index], logFrequency - logFrequencies[index], multipliers[index]));
+    }
+
+    boolean bandVaries(double low, double high) {
+        double start = low == 0.0 ? multipliers[0] : multiplier(low);
+        if (start != multiplier(high)) return true;
+        for (int i = 0; i < frequenciesHz.length; i++) {
+            if (frequenciesHz[i] > low && frequenciesHz[i] < high && multipliers[i] != start) return true;
+        }
+        return false;
+    }
+
+    void addBandBreakpoints(double low, double high, java.util.Set<Double> points) {
+        for (double frequency : frequenciesHz) if (frequency > low && frequency < high) points.add(frequency);
+    }
+
+    void addScaledBandBreakpoints(double low, double high, double scale, java.util.Set<Double> points) {
+        if (!(scale > 0.0 && Double.isFinite(scale))) throw new IllegalArgumentException("Invalid material frequency scale");
+        for (double frequency : frequenciesHz) {
+            double emitted = frequency / scale;
+            if (emitted > low && emitted < high) points.add(emitted);
+        }
     }
 
     @Override

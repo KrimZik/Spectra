@@ -37,6 +37,7 @@ class FrequencyAutomaticDopplerEngineTest extends FrequencyEngineFixture {
         try (var space = mockWorldSpace(level); var config = mockStatic(FrequencyMaterialConfig.class); var material = mockStatic(FrequencyMaterialAttenuation.class)) {
             config.when(FrequencyMaterialConfig::reflectionEnabled).thenReturn(false);
             config.when(FrequencyMaterialConfig::workerThreads).thenReturn(0);
+            config.when(FrequencyMaterialConfig::environmentalNoise).thenReturn(FrequencyEnvironmentalNoise.NORMAL);
             material.when(FrequencyMaterialAttenuation::enabled).thenReturn(false);
             engine.register(emitter);
             engine.registerReceiver(receiver);
@@ -64,7 +65,7 @@ class FrequencyAutomaticDopplerEngineTest extends FrequencyEngineFixture {
                 engine.processCompletedReceptionBatches();
                 Thread.sleep(1);
             }
-            assertNotNull(batch.get());
+            assertNotNull(batch.get(), engine.receptionDebugState());
             assertEquals(1, batch.get().size());
             assertEquals(expected, batch.get().sampleReceived(0, 123 / 20.0 + elapsed), 1e-11);
             when(receiver.tunedFrequencyHz()).thenReturn(1000.0);

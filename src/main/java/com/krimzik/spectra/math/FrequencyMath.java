@@ -30,9 +30,9 @@ public final class FrequencyMath {
             throw new IllegalArgumentException("Invalid phase parameters");
         }
 
-        double timeCycles = fractionalProduct(hz, timeSeconds);
+        double timeCycles = timeSeconds == 0.0 ? 0.0 : fractionalProduct(hz, timeSeconds);
         double delayCycles = delaySeconds == 0.0 ? 0.0 : fractionalProduct(hz, delaySeconds);
-        double initialCycles = fractionalCycles((initialPhase % TWO_PI) / TWO_PI);
+        double initialCycles = fractionalCycles((Math.abs(initialPhase) < TWO_PI ? initialPhase : initialPhase % TWO_PI) / TWO_PI);
 
         return fractionalCycles(timeCycles - delayCycles + initialCycles) * TWO_PI;
     }
@@ -64,7 +64,7 @@ public final class FrequencyMath {
 
         double tickCycles = tickCycleFraction(hz, tick);
         double delayCycles = delaySeconds == 0.0 ? 0.0 : fractionalProduct(hz, delaySeconds);
-        double initialCycles = fractionalCycles((initialPhase % TWO_PI) / TWO_PI);
+        double initialCycles = fractionalCycles((Math.abs(initialPhase) < TWO_PI ? initialPhase : initialPhase % TWO_PI) / TWO_PI);
         double cycles = fractionalCycles(tickCycles - delayCycles + initialCycles);
 
         return cycles * TWO_PI;
@@ -125,7 +125,13 @@ public final class FrequencyMath {
 
         double error = Math.fma(a, b, -product);
 
-        return fractionalCycles((product % 1.0) + (error % 1.0));
+        return fractionalCycles(unitRemainder(product) + unitRemainder(error));
+    }
+
+    private static double unitRemainder(double value) {
+        if (Math.abs(value) < 1.0) return value;
+        if (Math.abs(value) < 0x1.0p52) return value - (long) value;
+        return Math.copySign(0.0, value);
     }
 
     private static double fractionalCycles(double cycles) {
@@ -142,5 +148,40 @@ public final class FrequencyMath {
         }
 
         return propagationSpeed / hz;
+    }
+
+    public static double windowSelf(double frequency, double real, double imaginary, double windowSeconds) {
+        double realSquared = real * real;
+        double imaginarySquared = imaginary * imaginary;
+        return 0.5 * (realSquared + imaginarySquared - (realSquared - imaginarySquared) * sincWindow(2.0 * frequency, windowSeconds));
+    }
+
+    public static double windowCross(double frequencyA, double realA, double imaginaryA, double frequencyB, double realB, double imaginaryB, double windowSeconds) {
+        double difference = Math.abs(frequencyA - frequencyB);
+        double sum = frequencyA + frequencyB;
+
+        double differenceComponent = Math.fma(realA, realB, imaginaryA * imaginaryB);
+        double sumComponent = Math.fma(realA, realB, -imaginaryA * imaginaryB);
+
+        return differenceComponent * sincWindow(difference, windowSeconds) - sumComponent * sincWindow(sum, windowSeconds);
+    }
+
+    public static double sincWindow(double frequency, double windowSeconds) {
+        if (frequency == 0.0) {
+            return 1.0;
+        }
+
+        double x = Math.PI * frequency * windowSeconds;
+        if (!Double.isFinite(x)) {
+            return 0.0;
+        }
+
+        if (Math.abs(x) <= Math.PI * 0.25) {
+            double x2 = x * x;
+            return 1.0 + x2 * (-1.0 / 6.0 + x2 * (1.0 / 120.0 + x2 * (-1.0 / 5040.0 + x2 * (1.0 / 362880.0 + x2 * (-1.0 / 39916800.0 + x2 * (1.0 / 6227020800.0 - x2 / 1307674368000.0))))));
+        }
+
+        double phase = phaseAdvanceRadians(frequency, windowSeconds * 0.5);
+        return Math.sin(phase) / x;
     }
 }

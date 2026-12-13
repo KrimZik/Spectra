@@ -14,7 +14,6 @@ class FrequencyMaterialRulesTest {
     @AfterEach
     void cleanup() {
         FrequencyMaterialRules.replaceOverrides(List.of());
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
         FrequencyMaterialAttenuation.setEnabled(false);
     }
 
@@ -64,13 +63,13 @@ class FrequencyMaterialRulesTest {
     void cachedEnvironmentLossUpdatesWhenSettingsChange() {
         var air = Blocks.AIR.defaultBlockState();
 
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
+        FrequencyMaterialRules.replaceOverrides(List.of());
         assertEquals(0.0, FrequencyMaterialRules.decibelsPerMeter(air), 0.0);
 
-        FrequencyMaterialRules.setEnvironmentLoss(1.5, 2.0);
+        FrequencyMaterialRules.replaceMaterials(List.of(), Map.of(FrequencyMaterialClassifier.AIR, new FrequencyMaterialRules.Properties(1.5, null, null), FrequencyMaterialClassifier.WATER, new FrequencyMaterialRules.Properties(2.0, null, null)));
         assertEquals(1.5, FrequencyMaterialRules.decibelsPerMeter(air), 0.0);
 
-        FrequencyMaterialRules.setEnvironmentLoss(0.25, 0.5);
+        FrequencyMaterialRules.replaceMaterials(List.of(), Map.of(FrequencyMaterialClassifier.AIR, new FrequencyMaterialRules.Properties(0.25, null, null)));
         assertEquals(0.25, FrequencyMaterialRules.decibelsPerMeter(air), 0.0);
     }
 

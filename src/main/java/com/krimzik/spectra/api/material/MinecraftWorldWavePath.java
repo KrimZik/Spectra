@@ -1,7 +1,5 @@
 package com.krimzik.spectra.api.material;
 
-import com.krimzik.spectra.propagation.WaveBoundaryAccumulator;
-import com.krimzik.spectra.propagation.WaveMedium;
 import com.krimzik.spectra.propagation.geometry.MaterialBoundaryScanner;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
@@ -11,10 +9,8 @@ import java.util.Objects;
 public final class MinecraftWorldWavePath implements MaterialBoundaryScanner.BoundaryConsumer<ResourceLocation> {
     private final MinecraftMaterialPropagation propagation;
     private final MinecraftWaveMediumResolver resolver;
-    private final WaveBoundaryAccumulator boundaries = new WaveBoundaryAccumulator();
+    private final MaterialWaveAccumulator accumulation = new MaterialWaveAccumulator();
 
-    private double frequencyHz;
-    private boolean reflectionEnabled;
     private double attenuationFactor = Double.NaN;
 
     public MinecraftWorldWavePath(MinecraftMaterialPropagation propagation, MinecraftWaveMediumResolver resolver) {
@@ -38,27 +34,23 @@ public final class MinecraftWorldWavePath implements MaterialBoundaryScanner.Bou
             throw new IllegalArgumentException("Invalid frequency");
         }
 
-        this.frequencyHz = frequencyHz;
-        this.reflectionEnabled = reflectionEnabled;
         this.attenuationFactor = Double.NaN;
-        boundaries.reset();
+        accumulation.beginBoundaries(resolver, frequencyHz, reflectionEnabled, true);
 
-        double attenuation = propagation.factorWithWorldBoundaries(start, end, this);
+        try {
+            double attenuation = propagation.factorWithWorldBoundaries(start, end, this);
+            if (!Double.isFinite(attenuation)) return Double.NaN;
 
-        if (!Double.isFinite(attenuation)) {
-            return Double.NaN;
+            attenuationFactor = attenuation;
+            return attenuation * accumulation.boundaries.directAmplitudeFactor();
+        } finally {
+            accumulation.end();
         }
-
-        attenuationFactor = attenuation;
-        return attenuation * boundaries.directAmplitudeFactor();
     }
 
     @Override
     public void onBoundary(ResourceLocation from, ResourceLocation to, double fraction, int crossedAxes) {
-        WaveMedium first = resolver.resolveMaterial(from, frequencyHz);
-        WaveMedium second = resolver.resolveMaterial(to, frequencyHz);
-
-        boundaries.crossNormal(first, second, reflectionEnabled);
+        accumulation.cross(from, to);
     }
 
     public double attenuationFactor() {
@@ -66,18 +58,18 @@ public final class MinecraftWorldWavePath implements MaterialBoundaryScanner.Bou
     }
 
     public double transmissionAmplitudeFactor() {
-        return boundaries.directAmplitudeFactor();
+        return accumulation.boundaries.directAmplitudeFactor();
     }
 
     public double transmittedEnergyFraction() {
-        return boundaries.transmittedEnergyFraction();
+        return accumulation.boundaries.transmittedEnergyFraction();
     }
 
     public double reflectedEnergyFraction() {
-        return boundaries.reflectedEnergyFraction();
+        return accumulation.boundaries.reflectedEnergyFraction();
     }
 
     public int boundaryCount() {
-        return boundaries.boundaryCount();
+        return accumulation.boundaries.boundaryCount();
     }
 }

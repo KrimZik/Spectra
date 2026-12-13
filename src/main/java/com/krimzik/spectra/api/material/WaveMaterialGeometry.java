@@ -4,6 +4,9 @@ import com.krimzik.spectra.math.WaveBoundaryMath;
 import com.krimzik.spectra.math.WavePathGeometry;
 import com.krimzik.spectra.math.WavePathSolver;
 import net.minecraft.resources.ResourceLocation;
+import dev.ryanhcode.sable.companion.math.Pose3d;
+import dev.ryanhcode.sable.companion.math.Pose3dc;
+import org.joml.Vector3d;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -15,6 +18,30 @@ final class WaveMaterialGeometry {
     private static final WavePathGeometry.Point Y = new WavePathGeometry.Point(0.0, 1.0, 0.0);
     private static final WavePathGeometry.Point Z = new WavePathGeometry.Point(0.0, 0.0, 1.0);
     private static final int MAX_CELLS = 32_768;
+
+    record ShipFrame(Object source, Pose3d pose) {
+        boolean matches(Object source, Pose3dc pose) {
+            return this.source == source && samePose(this.pose, pose);
+        }
+    }
+
+    static boolean samePose(Pose3dc a, Pose3dc b) {
+        return a != null && b != null && a.position().equals(b.position()) && a.orientation().equals(b.orientation()) && a.rotationPoint().equals(b.rotationPoint()) && a.scale().equals(b.scale());
+    }
+
+    static WavePathGeometry.Point transformedNormal(Pose3dc pose, WavePathGeometry.Point normal, Vector3d scratch) {
+        var scale = pose.scale();
+        if (!(Double.isFinite(scale.x()) && Double.isFinite(scale.y()) && Double.isFinite(scale.z()) && scale.x() != 0.0 && scale.y() != 0.0 && scale.z() != 0.0)) return null;
+        if (Math.abs(normal.x()) + Math.abs(normal.y()) + Math.abs(normal.z()) == 1.0 && (Math.abs(normal.x()) == 1.0 || Math.abs(normal.y()) == 1.0 || Math.abs(normal.z()) == 1.0)) {
+            scratch.set(normal.x() * Math.copySign(1.0, scale.x()), normal.y() * Math.copySign(1.0, scale.y()), normal.z() * Math.copySign(1.0, scale.z()));
+        } else {
+            scratch.set(normal.x() / scale.x(), normal.y() / scale.y(), normal.z() / scale.z());
+        }
+        pose.orientation().transform(scratch);
+        double length = Math.sqrt(Math.fma(scratch.x, scratch.x, Math.fma(scratch.y, scratch.y, scratch.z * scratch.z)));
+        if (!(length > 0.0 && Double.isFinite(length))) return null;
+        return new WavePathGeometry.Point(scratch.x / length, scratch.y / length, scratch.z / length);
+    }
 
     record Interface(int x, int y, int z, int axis, ResourceLocation negative, ResourceLocation positive) {}
     record Geometry(List<Interface> interfaces, int cells, int missingCells) {
@@ -38,7 +65,87 @@ final class WaveMaterialGeometry {
         }
     }
 
-    record CellGrid(Geometry geometry, ResourceLocation[] materials, Object[] identities, int reusedCells, int minX, int minY, int minZ, int width, int height, int depth) {}
+    record CellGrid(Geometry geometry, ResourceLocation[] materials, Object[] identities, int reusedCells, int minX, int minY, int minZ, int width, int height, int depth) {
+        ResourceLocation materialAt(int x, int y, int z) {
+            if (x < minX || y < minY || z < minZ || (long) x >= (long) minX + width || (long) y >= (long) minY + height || (long) z >= (long) minZ + depth) return null;
+            int ix = x - minX, iy = y - minY, iz = z - minZ;
+            return materials[(iy * depth + iz) * width + ix];
+        }
+
+        boolean matchesFace(int axis, int x, int y, int z, ResourceLocation negative, ResourceLocation positive) {
+            return negative.equals(materialAt(x, y, z)) && positive.equals(materialAt(x + (axis == 1 ? 1 : 0), y + (axis == 2 ? 1 : 0), z + (axis == 4 ? 1 : 0)));
+        }
+    }
+
+    static boolean matchesMaterialInterface(List<CellGrid> tiles, int axis, double plane, double x, double y, double z, ResourceLocation negative, ResourceLocation positive) {
+        return matchesMaterialInterface(tiles, null, axis, plane, x, y, z, negative, positive);
+    }
+
+    static boolean matchesMaterialInterface(FrequencyMaterialWorldSnapshot snapshot, int axis, double plane, double x, double y, double z, ResourceLocation negative, ResourceLocation positive) {
+        return matchesMaterialInterface(null, snapshot, axis, plane, x, y, z, negative, positive);
+    }
+
+    private static boolean matchesMaterialInterface(List<CellGrid> tiles, FrequencyMaterialWorldSnapshot snapshot, int axis, double plane, double x, double y, double z, ResourceLocation negative, ResourceLocation positive) {
+        if (negative.equals(positive) || !(axis == 1 || axis == 2 || axis == 4) || !(Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z) && Double.isFinite(plane))) return false;
+        double rounded = Math.rint(plane);
+        double coordinate = axis == 1 ? x : axis == 2 ? y : z;
+        double tolerance = Math.max(1.0e-9, 8.0 * Math.ulp(rounded));
+        if (Math.abs(plane - rounded) > tolerance || Math.abs(coordinate - rounded) > tolerance || rounded <= Integer.MIN_VALUE || rounded >= Integer.MAX_VALUE || x <= Integer.MIN_VALUE || x >= Integer.MAX_VALUE || y <= Integer.MIN_VALUE || y >= Integer.MAX_VALUE || z <= Integer.MIN_VALUE || z >= Integer.MAX_VALUE) return false;
+        int bx = axis == 1 ? (int) rounded - 1 : (int) Math.floor(x);
+        int by = axis == 2 ? (int) rounded - 1 : (int) Math.floor(y);
+        int bz = axis == 4 ? (int) rounded - 1 : (int) Math.floor(z);
+        if (x <= Integer.MIN_VALUE + 1.0 || y <= Integer.MIN_VALUE + 1.0 || z <= Integer.MIN_VALUE + 1.0 || x >= Integer.MAX_VALUE - 1.0 || y >= Integer.MAX_VALUE - 1.0 || z >= Integer.MAX_VALUE - 1.0) return false;
+        int adjacentX = axis == 1 ? bx : seamNeighbor(x, bx), adjacentY = axis == 2 ? by : seamNeighbor(y, by), adjacentZ = axis == 4 ? bz : seamNeighbor(z, bz);
+        int minX = Math.min(bx, adjacentX), maxX = Math.max(bx, adjacentX);
+        int minY = Math.min(by, adjacentY), maxY = Math.max(by, adjacentY);
+        int minZ = Math.min(bz, adjacentZ), maxZ = Math.max(bz, adjacentZ);
+        int dx = axis == 1 ? 1 : 0, dy = axis == 2 ? 1 : 0, dz = axis == 4 ? 1 : 0;
+        for (int ix = minX; ix <= maxX; ix++) for (int iy = minY; iy <= maxY; iy++) for (int iz = minZ; iz <= maxZ; iz++) {
+            if (snapshot != null) {
+                if (!negative.equals(material(snapshot, ix, iy, iz)) || !positive.equals(material(snapshot, ix + dx, iy + dy, iz + dz))) return false;
+            } else {
+                boolean found = false;
+                for (int i = 0; i < tiles.size(); i++) {
+                    if (tiles.get(i).matchesFace(axis, ix, iy, iz, negative, positive)) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) return false;
+            }
+        }
+        return true;
+    }
+
+    static boolean matchesMaterialAt(List<CellGrid> tiles, double x, double y, double z, ResourceLocation material) {
+        if (!(x > Integer.MIN_VALUE + 1.0 && x < Integer.MAX_VALUE - 1.0 && y > Integer.MIN_VALUE + 1.0 && y < Integer.MAX_VALUE - 1.0 && z > Integer.MIN_VALUE + 1.0 && z < Integer.MAX_VALUE - 1.0)) return false;
+        int bx = (int) Math.floor(x), by = (int) Math.floor(y), bz = (int) Math.floor(z);
+        int ax = seamNeighbor(x, bx), ay = seamNeighbor(y, by), az = seamNeighbor(z, bz);
+        for (int ix = Math.min(bx, ax); ix <= Math.max(bx, ax); ix++) for (int iy = Math.min(by, ay); iy <= Math.max(by, ay); iy++) for (int iz = Math.min(bz, az); iz <= Math.max(bz, az); iz++) {
+            boolean found = false;
+            for (int i = 0; i < tiles.size(); i++) {
+                if (material.equals(tiles.get(i).materialAt(ix, iy, iz))) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) return false;
+        }
+        return true;
+    }
+
+    static boolean matchesShipInterface(List<CellGrid> tiles, Pose3d pose, Vector3d scratch, int signedAxis, double plane, double x, double y, double z, ResourceLocation before, ResourceLocation after) {
+        if (signedAxis == 0) return false;
+        scratch.set(x, y, z);
+        pose.transformPositionInverse(scratch);
+        return matchesMaterialInterface(tiles, Math.abs(signedAxis), plane, scratch.x(), scratch.y(), scratch.z(), signedAxis > 0 ? before : after, signedAxis > 0 ? after : before);
+    }
+
+    private static int seamNeighbor(double coordinate, int floor) {
+        double rounded = Math.rint(coordinate);
+        if (Math.abs(coordinate - rounded) > Math.max(1.0e-9, 8.0 * Math.ulp(rounded))) return floor;
+        return floor < rounded ? (int) rounded : (int) rounded - 1;
+    }
 
     static CellGrid refresh(FrequencyMaterialWorldSnapshot snapshot, int minX, int minY, int minZ, int maxX, int maxY, int maxZ, CellGrid previous) {
         return refresh(snapshot, minX, minY, minZ, maxX, maxY, maxZ, previous, null);
@@ -55,6 +162,7 @@ final class WaveMaterialGeometry {
         ResourceLocation[] materials = new ResourceLocation[count];
         Object[] identities = new Object[count];
         int reused = 0, missing = 0;
+        boolean sameMaterials = previous != null;
         for (int y = 0; y < h; y++) for (int z = 0; z < d; z++) for (int x = 0; x < w; x++) {
             int index = (y * d + z) * w + x;
             int bx = minX + x, by = minY + y, bz = minZ + z;
@@ -65,11 +173,17 @@ final class WaveMaterialGeometry {
                 materials[index] = previous.materials[index];
                 reused++;
             } else {
-                materials[index] = outside ? FrequencyMaterialClassifier.AIR : material(snapshot, bx, by, bz);
+                if (previous != null && identity instanceof FrequencyMaterialWorldSnapshot.Section section && previous.identities[index] instanceof FrequencyMaterialWorldSnapshot.Section prior && !section.onlyAir() && !prior.onlyAir() && section.snapshot() != null && section.snapshot().unchangedFrom(prior.snapshot(), bx & 15, by & 15, bz & 15)) {
+                    materials[index] = previous.materials[index];
+                } else {
+                    materials[index] = outside ? FrequencyMaterialClassifier.AIR : material(snapshot, bx, by, bz);
+                }
+
+                sameMaterials &= previous != null && java.util.Objects.equals(materials[index], previous.materials[index]);
             }
             if (materials[index] == null) missing++;
         }
-        return new CellGrid(reused == count ? previous.geometry : interfaces(materials, w, h, d, minX, minY, minZ, missing), materials, identities, reused, minX, minY, minZ, w, h, d);
+        return new CellGrid(sameMaterials ? previous.geometry : interfaces(materials, w, h, d, minX, minY, minZ, missing), materials, identities, reused, minX, minY, minZ, w, h, d);
     }
 
     @FunctionalInterface
@@ -122,7 +236,7 @@ final class WaveMaterialGeometry {
         if (second != null && !first.equals(second)) interfaces.add(new Interface(x, y, z, axis, first, second));
     }
 
-    private static ResourceLocation material(FrequencyMaterialWorldSnapshot snapshot, int x, int y, int z) {
+    static ResourceLocation material(FrequencyMaterialWorldSnapshot snapshot, int x, int y, int z) {
         if (y < snapshot.minY() || y >= snapshot.maxY()) return null;
         try {
             var chunk = snapshot.chunk(x >> 4, z >> 4);

@@ -38,9 +38,13 @@ public final class FrequencyMaterialRules {
         }
     }
 
-    public record Properties(Double decibelsPerMeter, Double speedMetersPerSecond, Double impedance, FrequencyMaterialFrequencyCurve frequencyScaling) {
+    public record Properties(Double decibelsPerMeter, Double speedMetersPerSecond, Double impedance, FrequencyMaterialFrequencyCurve frequencyScaling, Double speedFactor) {
         public Properties(Double decibelsPerMeter, Double speedMetersPerSecond, Double impedance) {
-            this(decibelsPerMeter, speedMetersPerSecond, impedance, null);
+            this(decibelsPerMeter, speedMetersPerSecond, impedance, null, null);
+        }
+
+        public Properties(Double decibelsPerMeter, Double speedMetersPerSecond, Double impedance, FrequencyMaterialFrequencyCurve frequencyScaling) {
+            this(decibelsPerMeter, speedMetersPerSecond, impedance, frequencyScaling, null);
         }
 
         public Properties {
@@ -52,13 +56,17 @@ public final class FrequencyMaterialRules {
                 throw new IllegalArgumentException("Invalid propagation speed");
             }
 
+            if (speedFactor != null && (!Double.isFinite(speedFactor) || speedFactor <= 0.0 || speedMetersPerSecond != null)) {
+                throw new IllegalArgumentException("Invalid relative propagation speed");
+            }
+
             if (impedance != null && (!Double.isFinite(impedance) || impedance <= 0.0)) {
                 throw new IllegalArgumentException("Invalid impedance");
             }
         }
 
         public Properties merge(Properties other) {
-            return new Properties(combine(decibelsPerMeter, other.decibelsPerMeter), combine(speedMetersPerSecond, other.speedMetersPerSecond), combine(impedance, other.impedance), combine(frequencyScaling, other.frequencyScaling));
+            return new Properties(combine(decibelsPerMeter, other.decibelsPerMeter), combine(speedMetersPerSecond, other.speedMetersPerSecond), combine(impedance, other.impedance), combine(frequencyScaling, other.frequencyScaling), combine(speedFactor, other.speedFactor));
         }
 
         private static <T> T combine(T first, T second) {
@@ -77,21 +85,23 @@ public final class FrequencyMaterialRules {
     private static volatile double airLossDbPerMeter;
     private static volatile double waterLossDbPerMeter = 0.5;
     private static volatile long materialRevision;
-    private static volatile MaterialProfiles frequencyProfiles = MaterialProfiles.EMPTY;
+    private static volatile FrequencyProfileSnapshot profileSnapshot = new FrequencyProfileSnapshot(MaterialProfiles.EMPTY, new RefractionSpeeds(Map.of()));
     private static final ThreadLocal<FrequencyLossLookup> FREQUENCY_LOSS = ThreadLocal.withInitial(FrequencyLossLookup::new);
     private static final ThreadLocal<FrequencyLossLookup> ACTIVE_FREQUENCY = new ThreadLocal<>();
     private static final ThreadLocal<FrequencyProfileSnapshot> CAPTURED_PROFILES = new ThreadLocal<>();
 
     public static final class FrequencyProfileSnapshot {
         private final MaterialProfiles profiles;
+        private final RefractionSpeeds refractionSpeeds;
 
-        private FrequencyProfileSnapshot(MaterialProfiles profiles) {
+        private FrequencyProfileSnapshot(MaterialProfiles profiles, RefractionSpeeds refractionSpeeds) {
             this.profiles = profiles;
+            this.refractionSpeeds = refractionSpeeds;
         }
     }
 
     public static FrequencyProfileSnapshot captureFrequencyProfiles() {
-        return new FrequencyProfileSnapshot(frequencyProfiles);
+        return profileSnapshot;
     }
 
     public static void useCapturedFrequencyProfiles(FrequencyProfileSnapshot snapshot) {
@@ -103,22 +113,41 @@ public final class FrequencyMaterialRules {
         ACTIVE_FREQUENCY.remove();
     }
 
+    public static final class RefractionSpeeds {
+        private final Map<ResourceLocation, Properties> speeds;
+
+        private RefractionSpeeds(Map<ResourceLocation, Properties> definitions) {
+            Map<ResourceLocation, Properties> configured = new HashMap<>();
+            for (var entry : definitions.entrySet()) {
+                Properties properties = entry.getValue();
+                if (properties.speedMetersPerSecond() != null || (properties.speedFactor() != null && properties.speedFactor() != 1.0)) configured.put(entry.getKey(), properties);
+            }
+
+            speeds = Map.copyOf(configured);
+        }
+
+        public boolean configured() { return !speeds.isEmpty(); }
+
+        boolean configured(ResourceLocation material) { return speeds.containsKey(material); }
+
+        public double speed(ResourceLocation material, double referenceSpeed) {
+            Properties properties = speeds.get(material);
+            if (properties == null) return referenceSpeed;
+            Double absolute = properties.speedMetersPerSecond();
+            return absolute != null ? absolute : referenceSpeed * properties.speedFactor();
+        }
+    }
+
+    public static RefractionSpeeds captureRefractionSpeeds() {
+        FrequencyProfileSnapshot captured = CAPTURED_PROFILES.get();
+        return captured == null ? profileSnapshot.refractionSpeeds : captured.refractionSpeeds;
+    }
+
     public static long revision() {
         return materialRevision;
     }
 
     private FrequencyMaterialRules() {}
-
-    public static synchronized void setEnvironmentLoss(double air, double water) {
-        if (!Double.isFinite(air) || air < 0.0 || !Double.isFinite(water) || water < 0.0) {
-            throw new IllegalArgumentException("Invalid environmental attenuation");
-        }
-
-        airLossDbPerMeter = air;
-        waterLossDbPerMeter = water;
-        attenuationCache = null;
-        materialRevision++;
-    }
 
     public static double airLossDbPerMeter() {
         return airLossDbPerMeter;
@@ -129,8 +158,7 @@ public final class FrequencyMaterialRules {
     }
 
     static boolean canSkipAirSections() {
-        Properties air = materials.get(FrequencyMaterialClassifier.AIR);
-        return overrides.isEmpty() && (air == null || air.decibelsPerMeter() == null);
+        return overrides.isEmpty();
     }
 
     public static Rule block(ResourceLocation id, double loss) {
@@ -151,10 +179,17 @@ public final class FrequencyMaterialRules {
 
         overrides = nextRules;
         materials = nextMaterials;
-        frequencyProfiles = MaterialProfiles.build(nextMaterials);
+        airLossDbPerMeter = materialLoss(nextMaterials, FrequencyMaterialClassifier.AIR, 0.0);
+        waterLossDbPerMeter = materialLoss(nextMaterials, FrequencyMaterialClassifier.WATER, 0.5);
+        profileSnapshot = new FrequencyProfileSnapshot(MaterialProfiles.build(nextMaterials), new RefractionSpeeds(nextMaterials));
         FrequencyMaterialClassifier.invalidate();
         attenuationCache = null;
         materialRevision++;
+    }
+
+    private static double materialLoss(Map<ResourceLocation, Properties> definitions, ResourceLocation material, double fallback) {
+        Properties properties = definitions.get(material);
+        return properties != null && properties.decibelsPerMeter() != null ? properties.decibelsPerMeter() : fallback;
     }
 
     public static Properties properties(ResourceLocation material) {
@@ -163,11 +198,73 @@ public final class FrequencyMaterialRules {
 
     public static boolean hasFrequencyProfiles() {
         FrequencyProfileSnapshot captured = CAPTURED_PROFILES.get();
-        return (captured == null ? frequencyProfiles : captured.profiles) != MaterialProfiles.EMPTY;
+        return (captured == null ? profileSnapshot.profiles : captured.profiles) != MaterialProfiles.EMPTY;
+    }
+
+    public static double[] frequencyBandBreakpoints(double low, double high) {
+        FrequencyProfileSnapshot captured = CAPTURED_PROFILES.get();
+        MaterialProfiles profiles = captured == null ? profileSnapshot.profiles : captured.profiles;
+        java.util.TreeSet<Double> points = null;
+        for (int i = 1; i < profiles.curves.length; i++) {
+            var curve = profiles.curves[i];
+            if (!curve.bandVaries(low, high)) continue;
+            if (points == null) points = new java.util.TreeSet<>();
+            curve.addBandBreakpoints(low, high, points);
+        }
+        return points == null ? null : points.stream().mapToDouble(Double::doubleValue).toArray();
+    }
+
+    private static final ThreadLocal<MovingBand> MOVING_BAND = new ThreadLocal<>();
+
+    public static final class MovingBand implements AutoCloseable {
+        private final double low, high;
+        private final MovingBand previous;
+        private final java.util.TreeSet<Double> points = new java.util.TreeSet<>();
+        private boolean varies;
+
+        private MovingBand(double low, double high) {
+            this.low = low;
+            this.high = high;
+            previous = MOVING_BAND.get();
+            MOVING_BAND.set(this);
+        }
+
+        public double[] breakpoints() { return varies ? points.stream().mapToDouble(Double::doubleValue).toArray() : null; }
+
+        @Override
+        public void close() {
+            if (previous == null) MOVING_BAND.remove();
+            else MOVING_BAND.set(previous);
+        }
+    }
+
+    public static MovingBand beginMovingBand(double low, double high) {
+        if (!(low >= 0.0 && high > low && Double.isFinite(high))) throw new IllegalArgumentException("Invalid moving band");
+        return new MovingBand(low, high);
+    }
+
+    static double lossInMaterialFrame(ResourceLocation material, double baseLoss, double emitted, double localFrequency) {
+        if (baseLoss == 0.0) return 0.0;
+        var captured = CAPTURED_PROFILES.get();
+        var profiles = captured == null ? profileSnapshot.profiles : captured.profiles;
+        int index = profiles.index(material);
+        if (index == 0) return baseLoss;
+        var curve = profiles.curves[index];
+        var band = MOVING_BAND.get();
+        if (band != null) {
+            double scale = localFrequency / emitted;
+            double low = band.low * scale, high = band.high * scale;
+            if (!(scale > 0.0 && Double.isFinite(scale) && high > low && Double.isFinite(high))) throw new IllegalArgumentException("Invalid material band");
+            if (curve.bandVaries(low, high)) {
+                band.varies = true;
+                curve.addScaledBandBreakpoints(band.low, band.high, scale, band.points);
+            }
+        }
+        return baseLoss * curve.multiplier(localFrequency);
     }
 
     static int materialProfileIndex(ResourceLocation material) {
-        return frequencyProfiles.index(material);
+        return profileSnapshot.profiles.index(material);
     }
 
     static ResourceLocation assignedMaterial(BlockState state) {
@@ -202,6 +299,14 @@ public final class FrequencyMaterialRules {
         }
 
         return null;
+    }
+
+    public static boolean samePropagationMaterial(BlockState previous, BlockState next) {
+        if (previous == null || next == null) return false;
+        if (previous == next) return true;
+        if (previous.isAir() != next.isAir()) return false;
+        long revision = revision();
+        return FrequencyMaterialClassifier.classify(previous).equals(FrequencyMaterialClassifier.classify(next)) && Double.compare(decibelsPerMeter(previous), decibelsPerMeter(next)) == 0 && revision == revision();
     }
 
     public static double decibelsPerMeter(BlockState state) {
@@ -288,7 +393,7 @@ public final class FrequencyMaterialRules {
 
     static FrequencyLossLookup frequencyLossLookup(double frequencyHz) {
         FrequencyProfileSnapshot captured = CAPTURED_PROFILES.get();
-        MaterialProfiles profiles = captured == null ? frequencyProfiles : captured.profiles;
+        MaterialProfiles profiles = captured == null ? profileSnapshot.profiles : captured.profiles;
         if (profiles == MaterialProfiles.EMPTY) return null;
         if (!Double.isFinite(frequencyHz) || frequencyHz <= 0.0) {
             throw new IllegalArgumentException("Invalid frequency");
@@ -361,11 +466,14 @@ public final class FrequencyMaterialRules {
         private double logFrequency;
         private double[] multipliers = new double[0];
         private ReflectionLossKey reflectionKey;
+        private ResourceLocation firstMaterial, secondMaterial;
+        private double firstMultiplier, secondMultiplier;
 
         void prepare(double frequencyHz, MaterialProfiles profiles) {
             long bits = Double.doubleToLongBits(frequencyHz);
             if (this.profiles == profiles && bits == cachedFrequencyBits) return;
 
+            firstMaterial = secondMaterial = null;
             this.profiles = profiles;
             reflectionKey = null;
             cachedFrequencyBits = bits;
@@ -404,7 +512,16 @@ public final class FrequencyMaterialRules {
 
         double loss(ResourceLocation material, double baseLoss) {
             if (baseLoss == 0.0) return 0.0;
-            return loss(profiles.index(material), baseLoss);
+            if (material != null) {
+                if (material == firstMaterial) return baseLoss * firstMultiplier;
+                if (material == secondMaterial) return baseLoss * secondMultiplier;
+            }
+            double multiplier = loss(profiles.index(material), 1.0);
+            secondMaterial = firstMaterial;
+            secondMultiplier = firstMultiplier;
+            firstMaterial = material;
+            firstMultiplier = multiplier;
+            return baseLoss * multiplier;
         }
     }
 }

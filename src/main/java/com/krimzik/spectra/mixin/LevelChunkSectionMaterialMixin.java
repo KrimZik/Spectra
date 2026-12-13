@@ -1,5 +1,6 @@
 package com.krimzik.spectra.mixin;
 
+import com.krimzik.spectra.api.material.FrequencyMaterialRules;
 import com.krimzik.spectra.api.material.FrequencyMaterialSectionAccess;
 import com.krimzik.spectra.api.material.FrequencyMaterialSectionCache;
 import com.krimzik.spectra.api.material.FrequencyMaterialSectionSnapshot;
@@ -14,6 +15,8 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
+import java.util.BitSet;
+
 @Mixin(LevelChunkSection.class)
 public abstract class LevelChunkSectionMaterialMixin implements FrequencyMaterialSectionAccess {
     @Unique
@@ -21,6 +24,9 @@ public abstract class LevelChunkSectionMaterialMixin implements FrequencyMateria
 
     @Unique
     private volatile FrequencyMaterialSectionSnapshot spectra$snapshot;
+
+    @Unique
+    private BitSet spectra$changedCells;
 
     @Override
     public FrequencyMaterialSectionCache spectra$materialSummary() {
@@ -41,9 +47,10 @@ public abstract class LevelChunkSectionMaterialMixin implements FrequencyMateria
         }
 
         FrequencyMaterialSectionSnapshot snapshot = spectra$snapshot;
-        if (snapshot == null || !snapshot.currentRules()) {
-            snapshot = FrequencyMaterialSectionSnapshot.capture((LevelChunkSection) (Object) this);
+        if (snapshot == null || !snapshot.currentRules() || spectra$changedCells != null) {
+            snapshot = FrequencyMaterialSectionSnapshot.refresh((LevelChunkSection) (Object) this, snapshot, spectra$changedCells);
             spectra$snapshot = snapshot;
+            spectra$changedCells = null;
         }
 
         return snapshot;
@@ -55,21 +62,38 @@ public abstract class LevelChunkSectionMaterialMixin implements FrequencyMateria
             throw new IllegalStateException("Material snapshots must be validated on the server thread");
         }
 
-        return snapshot != null && snapshot == spectra$snapshot && snapshot.currentRules();
+        return snapshot != null && snapshot == spectra$snapshot && spectra$changedCells == null && snapshot.currentRules();
+    }
+
+    @Unique
+    private void spectra$invalidateMaterial(int x, int y, int z, BlockState previous, BlockState state) {
+        if (spectra$cache == null && spectra$snapshot == null) return;
+        if (FrequencyMaterialRules.samePropagationMaterial(previous, state)) return;
+        spectra$cache = null;
+        if (spectra$snapshot != null) {
+            if (previous == null || !spectra$snapshot.currentRules()) {
+                spectra$snapshot = null;
+                spectra$changedCells = null;
+                return;
+            }
+
+            if (spectra$changedCells == null) spectra$changedCells = new BitSet(4096);
+            spectra$changedCells.set((y << 8) | (z << 4) | x);
+            if (spectra$changedCells.cardinality() > FrequencyMaterialSectionSnapshot.MAX_INCREMENTAL_CHANGES) {
+                spectra$snapshot = null;
+                spectra$changedCells = null;
+            }
+        }
     }
 
     @Inject(method = "setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/level/block/state/BlockState;", at = @At("RETURN"))
-
     private void spectra$invalidate(int x, int y, int z, BlockState state, CallbackInfoReturnable<BlockState> callback) {
-        spectra$cache = null;
-        spectra$snapshot = null;
+        spectra$invalidateMaterial(x, y, z, callback.getReturnValue(), state);
     }
 
     @Inject(method = "setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;", at = @At("RETURN"))
-
     private void spectra$invalidateLocked(int x, int y, int z, BlockState state, boolean lock, CallbackInfoReturnable<BlockState> callback) {
-        spectra$cache = null;
-        spectra$snapshot = null;
+        spectra$invalidateMaterial(x, y, z, callback.getReturnValue(), state);
     }
 
     @Inject(method = "read(Lnet/minecraft/network/FriendlyByteBuf;)V", at = @At("RETURN"))
@@ -77,5 +101,6 @@ public abstract class LevelChunkSectionMaterialMixin implements FrequencyMateria
     private void spectra$invalidateRead(FriendlyByteBuf buffer, CallbackInfo callback) {
         spectra$cache = null;
         spectra$snapshot = null;
+        spectra$changedCells = null;
     }
 }

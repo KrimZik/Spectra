@@ -16,6 +16,76 @@ class WavePathSolverTest {
     }
 
     @Test
+    void packedSelectedPathsMatchIndependentSearchAtEveryDepth() {
+        record Arrival(List<WavePathSolver.Bounce> bounces, double amplitude, double delay, double phase) {}
+        var surfaces = new java.util.ArrayList<WavePathSolver.Surface>();
+        for (double x : new double[]{0.0, 16.0}) for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) surfaces.add(new WavePathSolver.Surface(p(x, y + 0.5, z + 0.5), p(1, 0, 0), p(0, 1, 0), p(0, 0, 1), 0.5, 0.5, -0.7));
+        surfaces.add(new WavePathSolver.Surface(p(8, 8, 0), p(0, 0, 1), p(1, 0, 0), p(0, 1, 0), 8, 8, 0.65));
+        var prepared = WavePathSolver.prepareSurfaces(surfaces);
+        var actual = new java.util.ArrayList<Arrival>();
+        var collector = new WavePathSolver.SelectedPathArrivalConsumer() {
+            @Override
+            public void accept(List<WavePathSolver.Bounce> bounces, double amplitude, double delay, double phase) {
+                if (!bounces.isEmpty()) actual.add(new Arrival(List.copyOf(bounces), amplitude, delay, phase));
+            }
+
+            @Override
+            public void acceptSingle(int index, double x, double y, double z, double amplitude, double delay, double phase) {
+                if (index >= 0) accept(List.of(new WavePathSolver.Bounce(index, p(x, y, z))), amplitude, delay, phase);
+            }
+
+            @Override
+            public void acceptSelected(int depth, int[] indices, double[] coordinates, int offset, double amplitude, double delay, double phase) {
+                var bounces = new java.util.ArrayList<WavePathSolver.Bounce>(depth);
+                for (int i = 0; i < depth; i++) {
+                    int k = offset + i;
+                    var point = p(coordinates[k * 3], coordinates[k * 3 + 1], coordinates[k * 3 + 2]);
+                    var bounce = new WavePathSolver.Bounce(indices[k], point);
+                    assertEquals(prepared.jointPlaneIndex(bounce), prepared.jointPlaneIndex(indices[k], point.x(), point.y(), point.z(), true));
+                    bounces.add(bounce);
+                }
+                accept(bounces, amplitude, delay, phase);
+            }
+        };
+        var random = new java.util.Random(134);
+        for (int i = 0; i < 128; i++) {
+            var source = p(1 + random.nextDouble() * 14, 1 + random.nextDouble() * 14, 1 + random.nextDouble() * 14);
+            var receiver = p(1 + random.nextDouble() * 14, 1 + random.nextDouble() * 14, 1 + random.nextDouble() * 14);
+            for (int depth = 1; depth <= 3; depth++) for (int limit : new int[]{2, 4, 8}) {
+                var expected = new java.util.ArrayList<Arrival>();
+                actual.clear();
+                WavePathSolver.visitPreparedWithBounces(source, receiver, 915e6, 3e8, 1.0, 0.2, limit, depth, prepared, (a, b) -> 1.0, 0.0, 0.0, (bounces, amplitude, delay, phase) -> {
+                    if (!bounces.isEmpty()) expected.add(new Arrival(List.copyOf(bounces), amplitude, delay, phase));
+                });
+                WavePathSolver.visitPreparedWithBounces(source, receiver, 915e6, 3e8, 1.0, 0.2, limit, depth, prepared, (WavePathSolver.CoordinateTransmission) (ax, ay, az, bx, by, bz, distance) -> 1.0, 0.0, 0.0, collector);
+                assertEquals(expected, actual);
+            }
+        }
+    }
+
+    @Test
+    void primitiveReceptionOutputMatchesScalarAndClearsRejectedLanes() {
+        var accumulator = new WaveMultipathMath.Accumulator();
+        var output = new WavePathSolver.BatchOutput(16);
+        var random = new java.util.Random(781);
+        for (int round = 0; round < 128; round++) {
+            output.clear();
+            for (int lane = 0; lane < output.size(); lane++) {
+                if ((round + lane) % 3 == 0) continue;
+                accumulator.reset();
+                for (int j = 0; j < (round + lane) % 8; j++) accumulator.add(random.nextDouble(), 915.0e6, random.nextDouble() * 1.0e-7, random.nextDouble());
+                var scalar = WavePathSolver.finishReception(accumulator);
+                WavePathSolver.finishReception(accumulator, output, lane);
+                assertEquals(scalar.paths(), output.pathsAt(lane));
+                assertEquals(scalar.amplitude(), output.amplitudeAt(lane), 0.0);
+                assertEquals(scalar.phaseRadians(), output.phaseAt(lane), 0.0);
+                assertEquals(scalar.power(), output.powerAt(lane), 0.0);
+            }
+            for (int lane = 0; lane < output.size(); lane++) if ((round + lane) % 3 == 0) assertEquals(-1, output.pathsAt(lane));
+        }
+    }
+
+    @Test
     void directOnlyDoesNotEvaluateAlternativePaths() {
         AtomicInteger calls = new AtomicInteger();
         var result = WavePathSolver.evaluate(p(-3, 3, 0), p(3, 3, 0), 100.0, 300.0, 6.0, 0.0, 1, List.of(floor(1.0)), (a, b) -> { calls.incrementAndGet(); return 1.0; });
@@ -359,4 +429,28 @@ class WavePathSolverTest {
         assertEquals(1, reused.paths());
         assertTrue(baseline.equals(reused));
     }
+    @Test
+    void jointPlaneIndexPreservesFiniteTilesAndCoplanarGroups() {
+        var surfaces = new java.util.ArrayList<WavePathSolver.Surface>();
+        for (int x = 0; x < 2; x++) for (int y = 0; y < 4; y++) for (int z = 0; z < 4; z++) {
+            surfaces.add(new WavePathSolver.Surface(p(x * 8, y + 0.5, z + 0.5), p(1, 0, 0), p(0, 1, 0), p(0, 0, 1), 0.5, 0.5, 0.5));
+        }
+        surfaces.add(new WavePathSolver.Surface(p(0, 0.5, 0.5), p(1, 0, 0), p(0, 1, 0), p(0, 0, 1), 0.5, 0.5, 0.1));
+        surfaces.add(new WavePathSolver.Surface(p(4, 0.5, 0.5), p(1, 0, 0), p(0, 1, 0), p(0, 0, 1), 0.5, 0.5, 0.0));
+        var prepared = WavePathSolver.prepareSurfaces(surfaces);
+        for (int i = 0; i < 32; i++) assertEquals(i / 16, prepared.jointPlaneIndex(new WavePathSolver.Bounce(i, surfaces.get(i).center())));
+        assertEquals(-1, prepared.jointPlaneIndex(new WavePathSolver.Bounce(32, surfaces.get(32).center())));
+        assertEquals(-1, prepared.jointPlaneIndex(new WavePathSolver.Bounce(33, surfaces.get(33).center())));
+        assertEquals(-1, prepared.jointPlaneIndex(new WavePathSolver.Bounce(0, p(0, 9, 9))));
+        assertEquals(-1, prepared.jointPlaneIndex(new WavePathSolver.Bounce(0, p(8, 0.5, 0.5))));
+        assertEquals(0, prepared.jointPlaneIndex(new WavePathSolver.Bounce(0, p(0, 1, 1))));
+        assertEquals(-1, prepared.jointPlaneIndex(new WavePathSolver.Bounce(5, p(0, 1, 1))));
+        var patch = new WavePathSolver.Surface(p(12, 2, 2), p(1, 0, 0), p(0, 1, 0), p(0, 0, 1), 2, 2, 0.5);
+        var group = WavePathSolver.prepareCoplanarGroups(List.of(List.of(patch)), surfaces.size());
+        var combined = WavePathSolver.combinePreparedCoplanarGroups(prepared, List.of(group));
+        assertEquals(2, combined.jointPlaneIndex(new WavePathSolver.Bounce(surfaces.size(), patch.center())));
+        assertEquals(-1, combined.jointPlaneIndex(new WavePathSolver.Bounce(surfaces.size(), p(12, 5, 5))));
+        assertEquals(1, combined.jointPlaneIndex(new WavePathSolver.Bounce(16, surfaces.get(16).center())));
+    }
+
 }

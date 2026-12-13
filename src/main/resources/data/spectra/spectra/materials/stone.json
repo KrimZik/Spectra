@@ -1,17 +1,20 @@
 {
-  "material": "spectra:wood",
+  "material": "spectra:stone",
+  "db_loss": 3.0,
+  "speed_factor": 0.5,
+  "impedance": 3.0,
   "frequency_scaling": [
     {
       "hz": 100000,
-      "multiplier": 0.45
+      "multiplier": 0.6
     },
     {
       "hz": 1000000,
-      "multiplier": 0.55
+      "multiplier": 0.65
     },
     {
       "hz": 100000000,
-      "multiplier": 0.8
+      "multiplier": 0.85
     },
     {
       "hz": 1000000000,
@@ -19,19 +22,19 @@
     },
     {
       "hz": 3000000000,
-      "multiplier": 1.1
+      "multiplier": 1.18
     },
     {
       "hz": 10000000000,
-      "multiplier": 1.35
+      "multiplier": 1.45
     },
     {
       "hz": 30000000000,
-      "multiplier": 1.6
+      "multiplier": 1.75
     },
     {
       "hz": 100000000000,
-      "multiplier": 1.85
+      "multiplier": 2.0
     }
   ]
 }

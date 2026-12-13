@@ -1,5 +1,8 @@
 {
   "material": "spectra:foliage",
+  "db_loss": 0.2,
+  "speed_factor": 0.9,
+  "impedance": 1.0,
   "frequency_scaling": [
     {
       "hz": 100000,

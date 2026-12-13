@@ -1,6 +1,7 @@
 package com.krimzik.spectra.api.material;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
@@ -9,25 +10,49 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.phys.Vec3;
 
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Objects;
 
 public final class FrequencyMaterialWorldSnapshot {
     private static final int MAX_CHUNKS = 1024;
     private static final int MAX_SECTIONS = 8192;
 
-    private record Section(LevelChunkSection source, FrequencyMaterialSectionSnapshot snapshot, boolean onlyAir) {}
+    static final class Section {
+        private final WeakReference<LevelChunkSection> source;
+        private final FrequencyMaterialSectionSnapshot snapshot;
+        private final boolean onlyAir;
+
+        Section(LevelChunkSection source, FrequencyMaterialSectionSnapshot snapshot, boolean onlyAir) {
+            this.source = source == null ? null : new WeakReference<>(source);
+            this.snapshot = snapshot;
+            this.onlyAir = onlyAir;
+        }
+
+        FrequencyMaterialSectionSnapshot snapshot() { return snapshot; }
+        boolean onlyAir() { return onlyAir; }
+
+        boolean matches(LevelChunkSection current) {
+            return source == null ? current == null : current != null && source.refersTo(current);
+        }
+    }
 
     static final class Chunk {
-        private final LevelChunk source;
+        private final WeakReference<LevelChunk> source;
         private final Section[] sections;
 
         private Chunk(LevelChunk source, Section[] sections) {
-            this.source = source;
+            this.source = source == null ? null : new WeakReference<>(source);
             this.sections = sections;
         }
 
         boolean loaded() {
             return source != null;
+        }
+
+        boolean matches(LevelChunk current) {
+            return source == null ? current == null : current != null && source.refersTo(current);
         }
 
         private Section captured(int index) {
@@ -129,6 +154,7 @@ public final class FrequencyMaterialWorldSnapshot {
     private final boolean skipAir;
     private final double airLoss;
     private final double effectiveAirLoss;
+    private final FrequencyMaterialSectionSnapshot.Cell airCell;
 
     private FrequencyMaterialWorldSnapshot(ServerLevel level, Long2ObjectOpenHashMap<Chunk> chunks, long revision, boolean enabled, boolean skipAir, double airLoss, double effectiveAirLoss) {
         this.level = level;
@@ -142,6 +168,7 @@ public final class FrequencyMaterialWorldSnapshot {
         this.skipAir = skipAir;
         this.airLoss = airLoss;
         this.effectiveAirLoss = effectiveAirLoss;
+        airCell = new FrequencyMaterialSectionSnapshot.Cell(airLoss, FrequencyMaterialClassifier.AIR, -1);
     }
 
     public static Builder builder(ServerLevel level) {
@@ -160,8 +187,48 @@ public final class FrequencyMaterialWorldSnapshot {
         return index >= 0 && index < chunk.sections.length ? chunk.sections[index] : null;
     }
 
+    JointPathScopeIndex.Stamp jointPathStamp() {
+        var layout = new LongArrayList();
+        var dependencies = new ArrayList<Object>();
+        layout.add(revision);
+        layout.add(minY);
+        layout.add(maxY);
+        layout.add(enabled ? 1L : 0L);
+        layout.add(skipAir ? 1L : 0L);
+        layout.add(Double.doubleToLongBits(airLoss));
+        layout.add(Double.doubleToLongBits(effectiveAirLoss));
+        long[] keys = chunks.keySet().toLongArray();
+        Arrays.sort(keys);
+        layout.add(keys.length);
+        for (long key : keys) {
+            Chunk chunk = chunks.get(key);
+            layout.add(key);
+            layout.add(chunk.loaded() ? chunk.sections.length : -1L);
+            if (!chunk.loaded()) continue;
+            dependencies.add(requireSource(chunk.source));
+            for (int i = 0; i < chunk.sections.length; i++) {
+                Section section = chunk.sections[i];
+                if (section == null) continue;
+                layout.add(i);
+                layout.add((section.onlyAir() ? 1L : 0L) | (section.source != null ? 2L : 0L) | (section.snapshot() != null ? 4L : 0L));
+                if (section.source != null) dependencies.add(requireSource(section.source));
+                if (section.snapshot() != null) dependencies.add(section.snapshot());
+            }
+
+            layout.add(-1L);
+        }
+
+        return new JointPathScopeIndex.Stamp(layout.toLongArray(), dependencies);
+    }
+
+    private static <T> T requireSource(WeakReference<T> source) {
+        T value = source.get();
+        if (value == null) throw new IllegalStateException("Captured material source is no longer available");
+        return value;
+    }
+
     private boolean currentSection(Section saved, LevelChunkSection section) {
-        if (saved == null || saved.source() != section) return false;
+        if (saved == null || !saved.matches(section)) return false;
         if (saved.snapshot() != null) {
             return section instanceof FrequencyMaterialSectionAccess access && access.spectra$materialSnapshotCurrent(server, saved.snapshot());
         }
@@ -179,12 +246,159 @@ public final class FrequencyMaterialWorldSnapshot {
         return result;
     }
 
+    Section sameSection(double startX, double startY, double startZ, double endX, double endY, double endZ) {
+        if (!(startY >= minY && startY < maxY && endY >= minY && endY < maxY && startX >= Integer.MIN_VALUE && startX < Integer.MAX_VALUE && startZ >= Integer.MIN_VALUE && startZ < Integer.MAX_VALUE && endX >= Integer.MIN_VALUE && endX < Integer.MAX_VALUE && endZ >= Integer.MIN_VALUE && endZ < Integer.MAX_VALUE)) return null;
+        int x = (int) Math.floor(startX) >> 4, y = (int) Math.floor(startY) >> 4, z = (int) Math.floor(startZ) >> 4;
+        if (x != (int) Math.floor(endX) >> 4 || y != (int) Math.floor(endY) >> 4 || z != (int) Math.floor(endZ) >> 4) return null;
+        Chunk chunk = chunkWindow == null ? chunks.get(ChunkPos.asLong(x, z)) : chunkWindow.get(x, z);
+        if (chunk == null || !chunk.loaded()) return null;
+        int index = y - (minY >> 4);
+        if (index < 0 || index >= chunk.sections.length) return null;
+        return chunk.sections[index];
+    }
+
+    FrequencyMaterialSectionSnapshot.Cell uniformPathCell(double startX, double startY, double startZ, double endX, double endY, double endZ) {
+        Section section = sameSection(startX, startY, startZ, endX, endY, endZ);
+        return section != null ? uniformWithinSection(section, startX, startY, startZ, endX, endY, endZ) : uniformAcrossSections(startX, startY, startZ, endX, endY, endZ);
+    }
+
+    FrequencyMaterialSectionSnapshot.Cell uniformWithinSection(Section section, double startX, double startY, double startZ, double endX, double endY, double endZ) {
+        var uniform = uniformCell(section);
+        if (uniform != null || section.snapshot() == null) return uniform;
+        int x = (int) Math.floor(startX), y = (int) Math.floor(startY), z = (int) Math.floor(startZ);
+        int ex = (int) Math.floor(endX), ey = (int) Math.floor(endY), ez = (int) Math.floor(endZ);
+        if (((x ^ ex) | (y ^ ey) | (z ^ ez)) >> 3 != 0) return null;
+        var grid = section.snapshot().grid();
+        int region = grid.region(x & 15, y & 15, z & 15);
+        if (region < 0) return null;
+        int shift = 1 + (region >>> 12);
+        return (((x ^ ex) | (y ^ ey) | (z ^ ez)) >> shift) == 0 ? grid.paletteCell(region & 0x0FFF) : null;
+    }
+
+    FrequencyMaterialSectionSnapshot.Cell uniformInteriorLeg(double startX, double startY, double startZ, double endX, double endY, double endZ) {
+        double ax = interiorCoordinate(startX, endX), ay = interiorCoordinate(startY, endY), az = interiorCoordinate(startZ, endZ);
+        double bx = interiorCoordinate(endX, startX), by = interiorCoordinate(endY, startY), bz = interiorCoordinate(endZ, startZ);
+        var section = sameSection(ax, ay, az, bx, by, bz);
+        if (section == null) return null;
+        var uniform = uniformWithinSection(section, ax, ay, az, bx, by, bz);
+        return uniform != null ? uniform : uniformInteriorLayer(layerRuns(section), startX, startY, startZ, endX, endY, endZ);
+    }
+
+    static FrequencyMaterialSectionSnapshot.Cell uniformInteriorLayer(FrequencyMaterialSectionSnapshot.LayerRuns layers, double ax, double ay, double az, double bx, double by, double bz) {
+        if (layers == null) return null;
+        int axis = layers.axis;
+        double start = axis == 1 ? ax : axis == 2 ? ay : az;
+        double end = axis == 1 ? bx : axis == 2 ? by : bz;
+        int first = (int) Math.floor(interiorCoordinate(start, end)) & 15;
+        int last = (int) Math.floor(interiorCoordinate(end, start)) & 15;
+        return last >= layers.lower[first] && last < layers.upper[first] ? layers.cells[first] : null;
+    }
+
+    Section sameInteriorSection(double startX, double startY, double startZ, double endX, double endY, double endZ) {
+        return sameSection(interiorCoordinate(startX, endX), interiorCoordinate(startY, endY), interiorCoordinate(startZ, endZ), interiorCoordinate(endX, startX), interiorCoordinate(endY, startY), interiorCoordinate(endZ, startZ));
+    }
+
+    private static double interiorCoordinate(double coordinate, double other) {
+        return other < coordinate && coordinate == Math.floor(coordinate) ? Math.nextDown(coordinate) : coordinate;
+    }
+
+    FrequencyMaterialSectionSnapshot.Cell uniformAcrossSections(double startX, double startY, double startZ, double endX, double endY, double endZ) {
+        if (!(startY >= minY && startY < maxY && endY >= minY && endY < maxY && startX >= Integer.MIN_VALUE && startX < Integer.MAX_VALUE && startZ >= Integer.MIN_VALUE && startZ < Integer.MAX_VALUE && endX >= Integer.MIN_VALUE && endX < Integer.MAX_VALUE && endZ >= Integer.MIN_VALUE && endZ < Integer.MAX_VALUE)) return null;
+        int x = (int) Math.floor(startX) >> 4, y = (int) Math.floor(startY) >> 4, z = (int) Math.floor(startZ) >> 4;
+        int ex = (int) Math.floor(endX) >> 4, ey = (int) Math.floor(endY) >> 4, ez = (int) Math.floor(endZ) >> 4;
+        int span = Math.abs(ex - x) + Math.abs(ey - y) + Math.abs(ez - z);
+        if (span == 0 || span > 128) return null;
+        double dx = endX - startX, dy = endY - startY, dz = endZ - startZ;
+        int sx = Integer.compare(ex, x), sy = Integer.compare(ey, y), sz = Integer.compare(ez, z);
+        boolean singleAxis = Math.abs(sx) + Math.abs(sy) + Math.abs(sz) == 1;
+        double ix = singleAxis ? 0.0 : 1.0 / dx, iy = singleAxis ? 0.0 : 1.0 / dy, iz = singleAxis ? 0.0 : 1.0 / dz;
+        int baseY = minY >> 4;
+        FrequencyMaterialSectionSnapshot.Cell first = null;
+        Chunk chunk = null;
+        for (int i = 0; i <= span; i++) {
+            if (chunk == null) chunk = chunkWindow == null ? chunks.get(ChunkPos.asLong(x, z)) : chunkWindow.get(x, z);
+            if (chunk == null || !chunk.loaded()) return null;
+            int index = y - baseY;
+            if (index < 0 || index >= chunk.sections.length) return null;
+            var cell = uniformCell(chunk.sections[index]);
+            if (cell == null) return null;
+            if (first == null) first = cell;
+            else if (first != cell && !first.equals(cell)) return null;
+            if (x == ex && y == ey && z == ez) return first;
+            if (singleAxis) {
+                x += sx;
+                y += sy;
+                z += sz;
+                if (sx != 0 || sz != 0) chunk = null;
+                continue;
+            }
+
+            double tx = x == ex ? Double.POSITIVE_INFINITY : (((double) x + (sx > 0 ? 1 : 0)) * 16.0 - startX) * ix;
+            double ty = y == ey ? Double.POSITIVE_INFINITY : (((double) y + (sy > 0 ? 1 : 0)) * 16.0 - startY) * iy;
+            double tz = z == ez ? Double.POSITIVE_INFINITY : (((double) z + (sz > 0 ? 1 : 0)) * 16.0 - startZ) * iz;
+            double next = Math.min(tx, Math.min(ty, tz));
+            if (!(next > 0.0 && next < 1.0)) return null;
+            if (tx == next) {
+                if (ty - next <= 1.0e-12 || tz - next <= 1.0e-12) return null;
+                x += sx;
+                chunk = null;
+            } else if (ty == next) {
+                if (tz - next <= 1.0e-12) return null;
+                y += sy;
+            } else {
+                z += sz;
+                chunk = null;
+            }
+        }
+        return null;
+    }
+
+    FrequencyMaterialSectionSnapshot.Cell uniformCell(Section section) {
+        if (section == null) return null;
+        if (skipAir && section.onlyAir()) return airCell;
+        return section.snapshot() == null ? null : section.snapshot().uniformCell();
+    }
+
+    FrequencyMaterialSectionSnapshot.LayerRuns layerRuns(Section section) {
+        if (section == null || section.snapshot() == null || skipAir && section.onlyAir()) return null;
+        return section.snapshot().grid().layers();
+    }
+
+    FrequencyMaterialSectionSnapshot.LayerRuns jointLayerRuns(Vec3 source, Vec3[] receivers) {
+        var section = sameSection(source.x, source.y, source.z, source.x, source.y, source.z);
+        if (section == null || uniformCell(section) != null || section.snapshot() == null) return null;
+        for (var receiver : receivers) if (sameSection(source.x, source.y, source.z, receiver.x, receiver.y, receiver.z) != section) return null;
+        var grid = section.snapshot().grid();
+        var whole = grid.layers();
+        if (whole != null) return whole;
+        int x = (int) Math.floor(source.x) & ~15, y = (int) Math.floor(source.y) & ~15, z = (int) Math.floor(source.z) & ~15;
+        int sx = ((int) Math.floor(source.x) & 15) >>> 3, sy = ((int) Math.floor(source.y) & 15) >>> 3, sz = ((int) Math.floor(source.z) & 15) >>> 3;
+        int shared = 7;
+        for (var receiver : receivers) {
+            if (((int) Math.floor(receiver.x) - x) >>> 3 != sx) shared &= ~1;
+            if (((int) Math.floor(receiver.y) - y) >>> 3 != sy) shared &= ~2;
+            if (((int) Math.floor(receiver.z) - z) >>> 3 != sz) shared &= ~4;
+        }
+        for (int axis = 1; axis <= 4; axis <<= 1) {
+            int transverse = 7 ^ axis;
+            if ((shared & transverse) != transverse) continue;
+            int quadrant = axis == 1 ? sy | sz << 1 : axis == 2 ? sx | sz << 1 : sx | sy << 1;
+            var region = grid.localLayers(axis, quadrant);
+            if (region != null) return region;
+        }
+        return null;
+    }
+
     int minY() {
         return minY;
     }
 
     int maxY() {
         return maxY;
+    }
+
+    boolean materialRulesCurrent() {
+        return revision == FrequencyMaterialRules.revision();
     }
 
     boolean enabled() {
@@ -201,6 +415,30 @@ public final class FrequencyMaterialWorldSnapshot {
 
     double effectiveAirLoss() {
         return effectiveAirLoss;
+    }
+
+    int exactCoverageSections(ServerLevel expectedLevel, int fromX, int fromY, int fromZ, int toX, int toY, int toZ) {
+        if (level != expectedLevel || revision != FrequencyMaterialRules.revision() || enabled != FrequencyMaterialAttenuation.enabled() || skipAir != FrequencyMaterialRules.canSkipAirSections()) return -1;
+        int firstX = (fromX - 1) >> 4, lastX = (toX + 1) >> 4;
+        int firstZ = (fromZ - 1) >> 4, lastZ = (toZ + 1) >> 4;
+        long count = ((long) lastX - firstX + 1) * ((long) lastZ - firstZ + 1);
+        if (count != chunks.size()) return -1;
+        int firstY = ((fromY - 1) >> 4) - (minY >> 4), lastY = ((toY + 1) >> 4) - (minY >> 4);
+        int captured = 0;
+        for (var entry : chunks.long2ObjectEntrySet()) {
+            long key = entry.getLongKey();
+            int x = ChunkPos.getX(key), z = ChunkPos.getZ(key);
+            if (x < firstX || x > lastX || z < firstZ || z > lastZ) return -1;
+            Chunk chunk = entry.getValue();
+            if (!chunk.loaded()) continue;
+            for (int i = 0; i < chunk.sections.length; i++) {
+                boolean required = i >= firstY && i <= lastY;
+                if (required != (chunk.sections[i] != null)) return -1;
+                if (required) captured++;
+            }
+        }
+
+        return captured;
     }
 
     public boolean currentOnServer() {
@@ -223,7 +461,7 @@ public final class FrequencyMaterialWorldSnapshot {
             Chunk captured = entry.getValue();
 
             LevelChunk current = source.getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key));
-            if (current != captured.source) {
+            if (!captured.matches(current)) {
                 return false;
             }
 
@@ -261,6 +499,7 @@ public final class FrequencyMaterialWorldSnapshot {
         private int reusedSections;
         private int refreshedSections;
         private FrequencyMaterialWorldSnapshot previous;
+        private FrequencyMaterialWorldSnapshot shared;
         private boolean built;
 
         private static final class MutableChunk {
@@ -299,8 +538,19 @@ public final class FrequencyMaterialWorldSnapshot {
         Builder reuseSections(FrequencyMaterialWorldSnapshot snapshot) {
             requireServerThread();
             if (!chunks.isEmpty()) throw new IllegalStateException("Set reuse source before capture");
-            if (snapshot != null && snapshot.level == level && snapshot.revision == revision && snapshot.enabled == enabled && snapshot.skipAir == skipAir) previous = snapshot;
+            if (compatible(snapshot)) previous = snapshot;
             return this;
+        }
+
+        Builder shareSections(FrequencyMaterialWorldSnapshot snapshot) {
+            requireServerThread();
+            if (!chunks.isEmpty()) throw new IllegalStateException("Set shared source before capture");
+            if (compatible(snapshot) && snapshot != previous) shared = snapshot;
+            return this;
+        }
+
+        private boolean compatible(FrequencyMaterialWorldSnapshot snapshot) {
+            return snapshot != null && snapshot.level == level && snapshot.revision == revision && snapshot.enabled == enabled && snapshot.skipAir == skipAir;
         }
 
         int reusedSections() { return reusedSections; }
@@ -368,7 +618,9 @@ public final class FrequencyMaterialWorldSnapshot {
             }
 
             Chunk prior = previous == null ? null : previous.chunks.get(key);
-            if (prior != null && prior.source != chunk.source) prior = null;
+            if (prior != null && !prior.matches(chunk.source)) prior = null;
+            Chunk sharedChunk = shared == null ? null : shared.chunks.get(key);
+            if (sharedChunk != null && !sharedChunk.matches(chunk.source)) sharedChunk = null;
             int first = Math.max(0, minSectionY - baseSectionY);
             int last = Math.min(chunk.sections.length - 1, maxSectionY - baseSectionY);
 
@@ -386,6 +638,14 @@ public final class FrequencyMaterialWorldSnapshot {
                 if (saved != null && previous.currentSection(saved, section)) {
                     chunk.captured[i] = saved;
                     reusedSections++;
+                    continue;
+                }
+
+                Section sharedSection = sharedChunk == null || i >= sharedChunk.sections.length ? null : sharedChunk.sections[i];
+                if (sharedSection != null && sharedSection != saved && shared.currentSection(sharedSection, section)) {
+                    chunk.captured[i] = sharedSection;
+                    reusedSections++;
+                    if (profile != null) profile.sharedSectionReuses++;
                     continue;
                 }
 

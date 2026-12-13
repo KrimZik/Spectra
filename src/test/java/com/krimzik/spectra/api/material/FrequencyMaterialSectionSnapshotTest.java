@@ -18,7 +18,6 @@ class FrequencyMaterialSectionSnapshotTest {
     @AfterEach
     void cleanup() {
         FrequencyMaterialRules.replaceOverrides(List.of());
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
     }
 
     private static PalettedContainer<BlockState> states() {
@@ -98,7 +97,7 @@ class FrequencyMaterialSectionSnapshotTest {
         assertTrue(original.currentRules());
         assertEquals(0.0, original.cell(0, 0, 0).lossDbPerMeter(), 0.0);
 
-        FrequencyMaterialRules.setEnvironmentLoss(0.75, 0.5);
+        FrequencyMaterialRules.replaceMaterials(List.of(), java.util.Map.of(FrequencyMaterialClassifier.AIR, new FrequencyMaterialRules.Properties(0.75, null, null)));
 
         assertFalse(original.currentRules());
         assertEquals(0.0, original.cell(0, 0, 0).lossDbPerMeter(), 0.0);

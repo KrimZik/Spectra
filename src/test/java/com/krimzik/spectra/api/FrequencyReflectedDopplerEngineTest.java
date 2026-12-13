@@ -25,7 +25,8 @@ class FrequencyReflectedDopplerEngineTest {
         var level = mock(ServerLevel.class);
         when(level.getServer()).thenReturn(server);
         when(server.isSameThread()).thenReturn(true);
-        when(level.getGameTime()).thenReturn(123L);
+        when(level.getGameTime()).thenReturn(9000L);
+        when(server.getTickCount()).thenReturn(123);
         var engine = new FrequencyEngine(level);
         var emitter = mock(FrequencyEmitter.class);
         var receiver = mock(FrequencyReceiver.class);
@@ -46,6 +47,7 @@ class FrequencyReflectedDopplerEngineTest {
             assertEquals(0.2, arrival.amplitude(), 1e-12);
             assertEquals(FrequencyMath.phaseAtTick(440, 123, 0.5, 10.0 / 343), arrival.phaseAtCaptureRadians(), 1e-12);
             assertEquals(0.2 * Math.sin(arrival.phaseAtCaptureRadians()), result.sample(0), 1e-12);
+            assertEquals(arrival.phaseAtCaptureRadians(), result.instantaneousPhaseRadians(), 1e-12);
             when(emitter.isEmitting()).thenReturn(false);
             assertTrue(engine.dopplerReception(emitter, receiver).components().isEmpty());
         }

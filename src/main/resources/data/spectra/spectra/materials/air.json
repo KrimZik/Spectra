@@ -1,0 +1,6 @@
+{
+  "material": "spectra:air",
+  "db_loss": 0.0,
+  "speed_factor": 1.0,
+  "impedance": 1.0
+}

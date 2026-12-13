@@ -7,9 +7,10 @@ import com.krimzik.spectra.math.FrequencyMath;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 public final class FrequencyReceptionBatch {
-    public interface Candidate {
+    interface Candidate {
         FrequencyEmitter emitter();
         FrequencySignal signal();
         double distanceSquared();
@@ -145,6 +146,11 @@ public final class FrequencyReceptionBatch {
         return candidates.get(candidateIndex(index)).distanceSquared();
     }
 
+    public Optional<FrequencyArrivalSnapshot> spectralArrivals(int index) {
+        var wave = wave(index);
+        return wave == null ? Optional.empty() : Optional.of(wave.snapshot(signal(index)));
+    }
+
     public double receivedAmplitude(int index) {
         return amplitudes[slot(index)];
     }
@@ -202,10 +208,6 @@ public final class FrequencyReceptionBatch {
         if (wave != null) return wave.directPowerFraction();
         FrequencySignal signal = signal(index);
         return FrequencySpectrum.receivedPowerFraction(signal.frequencyHz(), signal.bandwidthHz(), capturedFrequencyHz, capturedBandwidthHz, capturedFilterSkirtHz);
-    }
-
-    public double receivedInBandAmplitude(int index) {
-        return receivedAmplitude(index);
     }
 
     public double receivedPowerWatts(int index) {

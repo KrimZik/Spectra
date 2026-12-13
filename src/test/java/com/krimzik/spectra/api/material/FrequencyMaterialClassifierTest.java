@@ -22,7 +22,6 @@ class FrequencyMaterialClassifierTest {
     @AfterEach
     void cleanup() {
         FrequencyMaterialRules.replaceOverrides(List.of());
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
     }
 
     @Test
@@ -46,6 +45,30 @@ class FrequencyMaterialClassifierTest {
         assertEquals(1.5, FrequencyMaterialRules.decibelsPerMeter(log));
         assertEquals(1.0, FrequencyMaterialRules.decibelsPerMeter(planks));
         assertEquals(0.2, FrequencyMaterialRules.decibelsPerMeter(leaves));
+    }
+
+    @Test
+    void vanillaWaterUsesMaterialDefinitionWithoutFluidTags() {
+        var water = Blocks.WATER.defaultBlockState();
+        var bubbleColumn = Blocks.BUBBLE_COLUMN.defaultBlockState();
+        var waterlogged = Blocks.OAK_STAIRS.defaultBlockState().setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED, true);
+
+        FrequencyMaterialRules.replaceMaterials(List.of(), java.util.Map.of(FrequencyMaterialClassifier.WATER, new FrequencyMaterialRules.Properties(2.0, null, null)));
+
+        assertEquals(FrequencyMaterialClassifier.WATER, FrequencyMaterialClassifier.classify(water));
+        assertEquals(FrequencyMaterialClassifier.WATER, FrequencyMaterialClassifier.classify(bubbleColumn));
+        assertEquals(2.0, FrequencyMaterialRules.decibelsPerMeter(water));
+        assertEquals(2.0, FrequencyMaterialRules.decibelsPerMeter(bubbleColumn));
+        assertNotEquals(FrequencyMaterialClassifier.WATER, FrequencyMaterialClassifier.classify(waterlogged));
+        assertNotEquals(FrequencyMaterialClassifier.WATER, FrequencyMaterialClassifier.classify(Blocks.LAVA.defaultBlockState()));
+
+        FrequencyMaterialRules.replaceMaterials(List.of(), java.util.Map.of(FrequencyMaterialClassifier.WATER, new FrequencyMaterialRules.Properties(3.0, null, null)));
+        assertEquals(3.0, FrequencyMaterialRules.decibelsPerMeter(water));
+        assertEquals(3.0, FrequencyMaterialRules.decibelsPerMeter(bubbleColumn));
+
+        FrequencyMaterialRules.replaceMaterials(List.of(new FrequencyMaterialRules.Rule(ResourceLocation.parse("minecraft:water"), null, FrequencyMaterialClassifier.GENERIC, null)), java.util.Map.of());
+        assertEquals(FrequencyMaterialClassifier.GENERIC, FrequencyMaterialClassifier.classify(water));
+        assertEquals(0.5, FrequencyMaterialRules.decibelsPerMeter(water));
     }
 
     @Test

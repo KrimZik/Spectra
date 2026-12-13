@@ -44,10 +44,23 @@ class ReceptionWorkOrderTest {
 
     @Test
     void reflectionTasksProvideMoreWorkUnitsWithoutAddingThreads() {
-        assertEquals(4, ReceptionWorkOrder.taskCount(8192, 6, false));
-        assertEquals(8, ReceptionWorkOrder.taskCount(8192, 6, true));
-        assertEquals(12, ReceptionWorkOrder.taskCount(16384, 6, true));
-        assertEquals(1, ReceptionWorkOrder.taskCount(1, 6, true));
+        assertEquals(4, ReceptionWorkOrder.taskCount(8192, 6, false, false));
+        assertEquals(8, ReceptionWorkOrder.taskCount(8192, 6, true, false));
+        assertEquals(12, ReceptionWorkOrder.taskCount(16384, 6, true, false));
+        assertEquals(1, ReceptionWorkOrder.taskCount(1, 6, true, false));
+    }
+
+    @Test
+    void capturedShipWavesUseSmallerPartitionsWithoutChangingWorldGrains() {
+        assertEquals(1, ReceptionWorkOrder.taskCount(1024, 6, true, false));
+        assertEquals(12, ReceptionWorkOrder.taskCount(1024, 6, true, true));
+        assertEquals(12, ReceptionWorkOrder.taskCount(1024, 6, false, true));
+        assertEquals(6, ReceptionWorkOrder.taskCount(384, 6, true, true));
+        assertEquals(1, ReceptionWorkOrder.taskCount(64, 6, true, true));
+        assertEquals(2, ReceptionWorkOrder.taskCount(65, 6, true, true));
+        assertEquals(1, ReceptionWorkOrder.taskCount(1, 6, false, true));
+        assertEquals(2, ReceptionWorkOrder.taskCount(1024, 1, true, true));
+        assertEquals(12, ReceptionWorkOrder.taskCount(16384, 6, true, true));
     }
 
     @Test
@@ -66,7 +79,7 @@ class ReceptionWorkOrderTest {
             var order = ReceptionWorkOrder.create(offsets, compatible);
             int total = offsets[rows];
             for (int workers = 1; workers <= 8; workers++) {
-                int parts = ReceptionWorkOrder.taskCount(total, workers, test % 2 == 0);
+                int parts = ReceptionWorkOrder.taskCount(total, workers, test % 2 == 0, test % 3 == 0);
                 int[] seen = new int[total];
                 for (int part = 0; part < parts; part++) {
                     int start = total * part / parts, end = total * (part + 1) / parts;

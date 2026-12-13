@@ -1,17 +1,20 @@
 {
-  "material": "spectra:metal",
+  "material": "spectra:wool",
+  "db_loss": 4.0,
+  "speed_factor": 0.9,
+  "impedance": 1.0,
   "frequency_scaling": [
     {
       "hz": 100000,
-      "multiplier": 0.75
+      "multiplier": 0.55
     },
     {
       "hz": 1000000,
-      "multiplier": 0.8
+      "multiplier": 0.65
     },
     {
       "hz": 100000000,
-      "multiplier": 0.9
+      "multiplier": 0.85
     },
     {
       "hz": 1000000000,
@@ -23,15 +26,15 @@
     },
     {
       "hz": 10000000000,
-      "multiplier": 1.25
+      "multiplier": 1.4
     },
     {
       "hz": 30000000000,
-      "multiplier": 1.5
+      "multiplier": 1.7
     },
     {
       "hz": 100000000000,
-      "multiplier": 1.75
+      "multiplier": 2.0
     }
   ]
 }

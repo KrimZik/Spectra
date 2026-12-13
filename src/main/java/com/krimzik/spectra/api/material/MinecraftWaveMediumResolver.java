@@ -76,7 +76,9 @@ public final class MinecraftWaveMediumResolver implements WaveMediumResolver<Blo
             throw new IllegalArgumentException("Invalid frequency");
         }
 
-        return currentCache().states().computeIfAbsent(state, this::resolveUncached);
+        var cache = currentCache().states();
+        WaveMedium medium = cache.get(state);
+        return medium != null ? medium : cache.computeIfAbsent(state, this::resolveUncached);
     }
 
     public WaveMedium resolveMaterial(ResourceLocation material, double frequencyHz) {
@@ -111,7 +113,9 @@ public final class MinecraftWaveMediumResolver implements WaveMediumResolver<Blo
     }
 
     private WaveMedium namedMaterial(ResourceLocation material) {
-        return currentCache().materials().computeIfAbsent(material, this::resolveNamedMaterial);
+        var cache = currentCache().materials();
+        WaveMedium medium = cache.get(material);
+        return medium != null ? medium : cache.computeIfAbsent(material, this::resolveNamedMaterial);
     }
 
     private WaveMedium resolveNamedMaterial(ResourceLocation material) {

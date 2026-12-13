@@ -54,9 +54,10 @@ final class ReceptionOrderDiagnostics {
     boolean workerStagesEnabled;
     static final class WorkerStages {
         long pairs, motionPairs, stationaryReflectionPairs, movingEndpointPairs, reflectionShipPairs, directNanos, pairNanos, motionNanos, stationaryReflectionNanos, geometryPreparationNanos, stationarySpectralPairs, stationarySpectralNanos;
+        long jointBatchGroups, jointBatchPairs, jointBatchFallbackPairs, jointBatchReusedCandidates;
     }
 
-    private final LongAdder[] stageTotals = counters(28);
+    private final LongAdder[] stageTotals = counters(57);
 
     void recordStages(WorkerStages stages, WavePathSolver.SearchProfile search) {
         long[] values = {1, stages.pairs, stages.motionPairs, stages.stationaryReflectionPairs, stages.pairNanos,
@@ -64,8 +65,10 @@ final class ReceptionOrderDiagnostics {
                 search.pairs(), search.prepareNanos(), search.searchNanos(), search.rankingNanos(), search.singleNanos(),
                 search.geometryNanos(), search.transmissionNanos(), search.selectionNanos(), search.combineNanos(),
                 search.evaluated(), search.sideRejected(), search.faceRejected(), search.geometryRejected(), search.selected(),
-                search.beamRejected() + search.regionRejected() + search.terminalSideRejected(), stages.movingEndpointPairs, stages.reflectionShipPairs, stages.stationarySpectralPairs, stages.stationarySpectralNanos};
+                search.beamRejected() + search.regionRejected() + search.terminalSideRejected(), stages.movingEndpointPairs, stages.reflectionShipPairs, stages.stationarySpectralPairs, stages.stationarySpectralNanos, stages.jointBatchGroups, stages.jointBatchPairs, stages.jointBatchFallbackPairs, stages.jointBatchReusedCandidates, search.jointPhysicalNanos(), search.jointPhysicalInCombineNanos(), search.jointTopologyGroups(), search.jointTopologyLanes(), search.jointScalarCandidates()};
         for (int i = 0; i < values.length; i++) stageTotals[i].add(values[i]);
+        long[] detail = search.jointDetailTotals();
+        for (int i = 0; i < detail.length; i++) stageTotals[values.length + i].add(detail[i]);
     }
 
     String stageSummary() {
@@ -73,9 +76,10 @@ final class ReceptionOrderDiagnostics {
         long[] t = new long[stageTotals.length];
         for (int i = 0; i < t.length; i++) t[i] = stageTotals[i].sum();
         double ms = 1.0e-6;
-        long solver = t[10] + t[11] + t[17];
+        long combine = Math.max(0L, t[17] - t[33]);
+        long solver = t[10] + t[11] + combine + t[32];
         long generation = Math.max(0L, t[11] - t[12] - t[14] - t[15] - t[16]);
-        return String.format(Locale.ROOT, "tasks=%d pairs=%d motionPairs=%d movingEndpointPairs=%d reflectionShipPairs=%d stationaryReflectionPairs=%d multiBouncePairs=%d pairMs=%.3f directMaterialMs=%.3f motionInclusiveMs=%.3f stationaryReflectionInclusiveMs=%.3f geometryPreparationMs=%.3f solverMs=%.3f solverPrepareMs=%.3f planeRankingMs=%.3f generationMs=%.3f geometryMs=%.3f reflectedMaterialMs=%.3f selectionMs=%.3f combineDeliveryMs=%.3f singleBounceInclusiveMs=%.3f nonSolverPairMs=%.3f evaluated=%d sideRejected=%d faceRejected=%d geometryRejected=%d selected=%d beamRegionSidePruned=%d stationarySpectralPairs=%d stationarySpectralInclusiveMs=%.3f", t[0], t[1], t[2], t[24], t[25], t[3], t[9], t[4]*ms, t[5]*ms, t[6]*ms, t[7]*ms, t[8]*ms, solver*ms, t[10]*ms, t[12]*ms, generation*ms, t[14]*ms, t[15]*ms, t[16]*ms, t[17]*ms, t[13]*ms, Math.max(0L, t[4] - solver - t[5])*ms, t[18], t[19], t[20], t[21], t[22], t[23], t[26], t[27]*ms);
+        return String.format(Locale.ROOT, "tasks=%d pairs=%d motionPairs=%d movingEndpointPairs=%d reflectionShipPairs=%d stationaryReflectionPairs=%d multiBouncePairs=%d pairMs=%.3f directMaterialMs=%.3f motionInclusiveMs=%.3f stationaryReflectionInclusiveMs=%.3f geometryPreparationMs=%.3f solverMs=%.3f solverPrepareMs=%.3f planeRankingMs=%.3f generationMs=%.3f geometryMs=%.3f reflectedMaterialMs=%.3f selectionMs=%.3f combineDeliveryMs=%.3f singleBounceInclusiveMs=%.3f nonSolverPairMs=%.3f evaluated=%d sideRejected=%d faceRejected=%d geometryRejected=%d selected=%d beamRegionSidePruned=%d stationarySpectralPairs=%d stationarySpectralInclusiveMs=%.3f jointBatchGroups=%d jointBatchPairs=%d jointBatchFallbackPairs=%d jointBatchReusedCandidates=%d jointPhysicalMs=%.3f jointTopologyGroups=%d jointTopologyLanes=%d jointScalarCandidates=%d jointDetailSamples=%d jointDetailCandidates=%d jointDetailMs=%.3f jointDetailSeedMs=%.3f jointDetailPrepareMs=%.3f jointDetailSolveMs=%.3f jointDetailValidateMs=%.3f jointDetailEvaluateMs=%.3f jointDetailAccumulateMs=%.3f jointDetailOtherMs=%.3f jointDetailCollections=%d jointDetailSolverDispatches=%d jointDetailSolverLanes=%d jointDetailSharedDispatchLanes=%d jointDetailPlanarPaths=%d jointDetailAllocatedB=%d jointDetailAllocatedCandidates=%d jointDetailAllocationSamples=%d jointDetailBytesPerCandidate=%.2f jointReceptionAllocationSamples=%d jointReceptionAllocatedPairs=%d jointReceptionAllocatedB=%d jointReceptionBytesPerPair=%.2f", t[0], t[1], t[2], t[24], t[25], t[3], t[9], t[4]*ms, t[5]*ms, t[6]*ms, t[7]*ms, t[8]*ms, solver*ms, t[10]*ms, t[12]*ms, generation*ms, t[14]*ms, t[15]*ms, t[16]*ms, combine*ms, t[13]*ms, Math.max(0L, t[4] - solver - t[5])*ms, t[18], t[19], t[20], t[21], t[22], t[23], t[26], t[27]*ms, t[28], t[29], t[30], t[31], t[32]*ms, t[34], t[35], t[36], t[37], t[38], t[39]*ms, t[40]*ms, t[41]*ms, t[42]*ms, t[43]*ms, t[44]*ms, t[53]*ms, Math.max(0L, t[39] - t[40] - t[41] - t[42] - t[43] - t[44] - t[53])*ms, t[45], t[46], t[47], t[48], t[49], t[52] == 0 ? -1L : t[50], t[51], t[52], t[51] == 0 ? -1.0 : (double) t[50] / t[51], t[54], t[55], t[54] == 0 ? -1L : t[56], t[55] == 0 ? -1.0 : (double) t[56] / t[55]);
     }
 
     private static LongAdder[] counters(int size) {

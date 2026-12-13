@@ -3,6 +3,7 @@ package com.krimzik.spectra.api.material;
 import org.jetbrains.annotations.ApiStatus;
 
 import com.krimzik.spectra.api.FrequencySignal;
+import com.krimzik.spectra.api.FrequencySimulationTime;
 import com.krimzik.spectra.api.FrequencySpectralReception;
 import com.krimzik.spectra.api.FrequencyDopplerReception;
 import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
@@ -12,7 +13,6 @@ import dev.ryanhcode.sable.companion.SableCompanion;
 import com.krimzik.spectra.math.WavePathGeometry;
 import com.krimzik.spectra.math.WaveMultipathMath;
 import com.krimzik.spectra.math.WavePathSolver;
-import com.krimzik.spectra.propagation.geometry.SegmentAabbClip;
 import dev.ryanhcode.sable.companion.math.Pose3d;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
 import dev.ryanhcode.sable.sublevel.SubLevel;
@@ -20,7 +20,6 @@ import net.minecraft.server.level.ServerLevel;
 import org.joml.Vector3d;
 
 import net.minecraft.world.phys.Vec3;
-import net.minecraft.resources.ResourceLocation;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,6 +29,8 @@ import java.util.LinkedHashMap;
 public final class WaveReceptionReflection {
     private static final long MAX_SHIP_CELLS = 262144;
     private static final ThreadLocal<CombinedTransmission> TRANSMISSION = ThreadLocal.withInitial(CombinedTransmission::new);
+    private static final ThreadLocal<MinecraftJointWavePath> JOINT_RECEPTION = ThreadLocal.withInitial(MinecraftJointWavePath::new);
+    private static final ThreadLocal<MinecraftJointWavePath.Result> DIRECT_REFRACTION = ThreadLocal.withInitial(MinecraftJointWavePath.Result::new);
 
     private WaveReceptionReflection() {}
 
@@ -120,22 +121,18 @@ public final class WaveReceptionReflection {
 
     static record PreparedShipGeometry(WavePathSolver.PreparedSurfaces surfaces, int[] shipSurfaceEnds) {}
 
-    private record Ship(SubLevel source, Pose3d pose, WaveMaterialGeometryCache.Bounds bounds, WaveMaterialGeometryCache.Entry geometry, MotionField motion) {}
+    record Ship(SubLevel source, Pose3d pose, WaveMaterialGeometryCache.Bounds bounds, WaveMaterialGeometryCache.Entry geometry, MotionField motion) {}
 
-    private static boolean samePose(Pose3dc a, Pose3dc b) {
-        return b != null && a.position().equals(b.position()) && a.orientation().equals(b.orientation())
-                && a.rotationPoint().equals(b.rotationPoint()) && a.scale().equals(b.scale());
-    }
 
     private static boolean zero(WavePathGeometry.Point p) {
         return p.x() == 0.0 && p.y() == 0.0 && p.z() == 0.0;
     }
 
-    private record ShipState(SubLevel source, double px, double py, double pz, double qx, double qy, double qz, double qw, double rx, double ry, double rz, double sx, double sy, double sz, WaveMaterialGeometryCache.Bounds bounds, WaveMaterialGeometryCache.Entry geometry) {
+    private record ShipState(ShipCaptureIdentity identity, double px, double py, double pz, double qx, double qy, double qz, double qw, double rx, double ry, double rz, double sx, double sy, double sz, WaveMaterialGeometryCache.Bounds bounds) {
         static ShipState of(Ship ship) {
             var pose = ship.pose();
             var p = pose.position(); var q = pose.orientation(); var r = pose.rotationPoint(); var s = pose.scale();
-            return new ShipState(ship.source(), p.x(), p.y(), p.z(), q.x(), q.y(), q.z(), q.w(), r.x(), r.y(), r.z(), s.x(), s.y(), s.z(), ship.bounds(), ship.geometry());
+            return new ShipState(new ShipCaptureIdentity(ship.source(), ship.geometry().captureIdentity()), p.x(), p.y(), p.z(), q.x(), q.y(), q.z(), q.w(), r.x(), r.y(), r.z(), s.x(), s.y(), s.z(), ship.bounds());
         }
     }
 
@@ -152,7 +149,18 @@ public final class WaveReceptionReflection {
 
         WavePathGeometry.Point velocityAt(WavePathGeometry.Point local) {
             double x = local.x() - origin.x(), y = local.y() - origin.y(), z = local.z() - origin.z();
-            return new WavePathGeometry.Point(Math.fma(x, alongX.x(), Math.fma(y, alongY.x(), Math.fma(z, alongZ.x(), velocity.x()))), Math.fma(x, alongX.y(), Math.fma(y, alongY.y(), Math.fma(z, alongZ.y(), velocity.y()))), Math.fma(x, alongX.z(), Math.fma(y, alongY.z(), Math.fma(z, alongZ.z(), velocity.z()))));
+            return new WavePathGeometry.Point(component(x, y, z, alongX.x(), alongY.x(), alongZ.x(), velocity.x()), component(x, y, z, alongX.y(), alongY.y(), alongZ.y(), velocity.y()), component(x, y, z, alongX.z(), alongY.z(), alongZ.z(), velocity.z()));
+        }
+
+        void velocityAt(double localX, double localY, double localZ, double[] output, int offset) {
+            double x = localX - origin.x(), y = localY - origin.y(), z = localZ - origin.z();
+            output[offset] = component(x, y, z, alongX.x(), alongY.x(), alongZ.x(), velocity.x());
+            output[offset + 1] = component(x, y, z, alongX.y(), alongY.y(), alongZ.y(), velocity.y());
+            output[offset + 2] = component(x, y, z, alongX.z(), alongY.z(), alongZ.z(), velocity.z());
+        }
+
+        private static double component(double x, double y, double z, double alongX, double alongY, double alongZ, double velocity) {
+            return Math.fma(x, alongX, Math.fma(y, alongY, Math.fma(z, alongZ, velocity)));
         }
 
         static MotionField fromSamples(WavePathGeometry.Point origin, WavePathGeometry.Point base, WavePathGeometry.Point x, WavePathGeometry.Point y, WavePathGeometry.Point z) {
@@ -168,7 +176,7 @@ public final class WaveReceptionReflection {
         if (amplitude == 0.0) return new FrequencyDopplerReception(capturedTick, wave.amplitude(), wave.phaseRadians(), wave.power(), List.of(), completeWithinSearch);
         double shifted = FrequencyDoppler.receivedFrequencyHz(signal.frequencyHz(), signal.propagationSpeed(), transmitter, receiver);
         double phase = FrequencyMath.phaseAtTick(signal.frequencyHz(), capturedTick, signal.phaseRadians(), delay);
-        return new FrequencyDopplerReception(capturedTick, wave.amplitude(), wave.phaseRadians(), wave.power(), List.of(new FrequencyDopplerReception.Component(shifted, amplitude, delay, phase)), completeWithinSearch);
+        return new FrequencyDopplerReception(capturedTick, wave.amplitude(), phase, wave.power(), List.of(new FrequencyDopplerReception.Component(shifted, amplitude, delay, phase)), completeWithinSearch);
     }
 
     private static WavePathGeometry.Point difference(WavePathGeometry.Point a, WavePathGeometry.Point b) {
@@ -193,19 +201,23 @@ public final class WaveReceptionReflection {
         private final List<Ship> ships;
         private WavePathSolver.PreparedSurfaces prepared;
         private boolean preparedOnce;
+        private volatile MinecraftJointWavePath.Geometry jointGeometry;
+        private final MinecraftWaveMediumResolver resolver;
         private final long motionTick;
         private final int maxBounces;
-        private int[] shipSurfaceEnds;
+        private volatile int[] shipSurfaceEnds;
+        private volatile int refractionPresence;
         private int worldSurfaceCount;
         private final boolean stationaryShips;
         private final Object stationaryScope;
         private final ShipScope geometryScope;
 
-        private Capture(WaveMaterialGeometryCache.Entry world, WaveMaterialGeometryCache.Bounds bounds, List<Ship> ships, long motionTick) {
+        Capture(WaveMaterialGeometryCache.Entry world, WaveMaterialGeometryCache.Bounds bounds, List<Ship> ships, long motionTick, MinecraftWaveMediumResolver resolver) {
             this.world = world;
             this.bounds = bounds;
             this.ships = List.copyOf(ships);
             this.motionTick = motionTick;
+            this.resolver = resolver;
             this.maxBounces = FrequencyMaterialConfig.maxReflectionBounces();
             this.stationaryShips = ships.stream().allMatch(ship -> ship.motion() != null && ship.motion().stationary());
             this.geometryScope = ships.isEmpty() ? null : ShipScope.of(bounds, this.ships);
@@ -227,7 +239,7 @@ public final class WaveReceptionReflection {
                     var combined = world.preparedShipGeometry(geometryScope, () -> prepareShips(base));
                     if (combined != null) {
                         prepared = combined.surfaces();
-                        if (motionTick >= 0) shipSurfaceEnds = combined.shipSurfaceEnds();
+                        shipSurfaceEnds = combined.shipSurfaceEnds();
                     }
                 }
             }
@@ -251,6 +263,77 @@ public final class WaveReceptionReflection {
             return new PreparedShipGeometry(WavePathSolver.combinePreparedCoplanarGroups(base, groups), ends);
         }
 
+        MinecraftJointWavePath.Geometry jointGeometry() {
+            var geometry = jointGeometry;
+            if (geometry != null && geometry.shipSurfaceEnds == shipSurfaceEnds) return geometry;
+            synchronized (this) {
+                if (jointGeometry == null || jointGeometry.shipSurfaceEnds != shipSurfaceEnds) {
+                    var captured = new ArrayList<MinecraftJointWavePath.Ship>(ships.size());
+                    for (Ship ship : ships) captured.add(new MinecraftJointWavePath.Ship(ship.source(), ship.pose(), ship.bounds(), ship.geometry(), ship.motion()));
+                    jointGeometry = new MinecraftJointWavePath.Geometry(world.snapshot(), world, bounds, captured, worldSurfaceCount, shipSurfaceEnds, ships.isEmpty() ? null : prepared, motionTick >= 0 && stationaryShips ? stationaryScope : null);
+                }
+
+                return jointGeometry;
+            }
+        }
+
+        private boolean mayRefract() {
+            if (ships.isEmpty()) return world.mayRefract();
+            int presence = refractionPresence;
+            if (presence != 0) return presence == 2;
+            boolean configured = world.mayRefract();
+            for (int i = 0; i < ships.size() && !configured; i++) configured = ships.get(i).geometry().mayRefract();
+            refractionPresence = configured ? 2 : 1;
+            return configured;
+        }
+
+        public boolean supportsStationaryRefraction() {
+            return stationaryShips;
+        }
+
+        public MinecraftJointWavePath.Result evaluateStationaryRefraction(Vec3 transmitter, Vec3 receiver, FrequencySignal signal, double rangeMeters, boolean boundaryTransmission) {
+            if (!supportsStationaryRefraction() || !FrequencyMaterialRules.captureRefractionSpeeds().configured() || !world.geometryRevisionCurrent()) return null;
+            try {
+                if (!mayRefract()) return null;
+                var result = DIRECT_REFRACTION.get();
+                return JOINT_RECEPTION.get().evaluateDirectInRange(jointGeometry(), resolver, transmitter, receiver, signal.frequencyHz(), signal.propagationSpeed(), rangeMeters, boundaryTransmission, result) ? result : null;
+            } catch (IllegalStateException exception) {
+                return null;
+            }
+        }
+
+        public MinecraftJointWavePath.Result evaluateMovingRefraction(Vec3 transmitter, Vec3 receiver, FrequencySignal signal, double rangeMeters, boolean boundaryTransmission, FrequencyMotionSnapshot transmitterMotion, FrequencyMotionSnapshot receiverMotion) {
+            if (motionTick < 0 || transmitterMotion == null || receiverMotion == null || signal.bandwidthHz() != 0.0 || !FrequencyMaterialRules.captureRefractionSpeeds().configured() || !world.geometryRevisionCurrent()) return null;
+            try {
+                if (!mayRefract()) return null;
+                var result = DIRECT_REFRACTION.get();
+                return JOINT_RECEPTION.get().evaluateDirectPhysicsInRange(jointGeometry(), resolver, transmitter, receiver, signal.frequencyHz(), signal.propagationSpeed(), rangeMeters, boundaryTransmission, transmitterMotion, receiverMotion, result) ? result : null;
+            } catch (IllegalStateException exception) {
+                return null;
+            }
+        }
+
+        boolean evaluateJointCandidate(MinecraftJointWavePath workspace, Vec3 transmitter, Vec3 receiver, FrequencySignal signal, List<WavePathSolver.Bounce> bounces, boolean boundaryTransmission, MinecraftJointWavePath.Result result) {
+            result.clear();
+            if (bounces.size() > maxBounces || !world.geometryRevisionCurrent()) return false;
+            var surfaces = bounces.isEmpty() ? null : preparedSurfaces();
+            if (!bounces.isEmpty() && surfaces == null) return false;
+            return workspace.evaluate(jointGeometry(), resolver, surfaces, transmitter, receiver, bounces, signal.frequencyHz(), signal.propagationSpeed(), boundaryTransmission, result);
+        }
+
+        boolean evaluateJointPhysicalCandidate(MinecraftJointWavePath workspace, Vec3 transmitter, Vec3 receiver, FrequencySignal signal, List<WavePathSolver.Bounce> bounces, boolean boundaryTransmission, FrequencyMotionSnapshot transmitterMotion, FrequencyMotionSnapshot receiverMotion, MinecraftJointWavePath.Result result) {
+            result.clear();
+            if ((transmitterMotion == null) != (receiverMotion == null) || transmitterMotion != null && (motionTick < 0 || signal.bandwidthHz() != 0.0)) return false;
+            if (bounces.size() > maxBounces || !world.geometryRevisionCurrent()) return false;
+            var surfaces = bounces.isEmpty() ? null : preparedSurfaces();
+            if (!bounces.isEmpty() && surfaces == null) return false;
+            return workspace.evaluatePhysics(jointGeometry(), resolver, surfaces, transmitter, receiver, bounces, signal.frequencyHz(), signal.propagationSpeed(), boundaryTransmission, transmitterMotion, receiverMotion, result);
+        }
+
+        public boolean refractionGeometryCurrent(ServerLevel level, WaveMaterialGeometryCache cache, FrequencySableReceptionSnapshot direct) {
+            return current(cache) && direct.capturedStateStillCurrent() && shipDependenciesCurrent(level, false);
+        }
+
         public boolean hasCapturedShips() {
             return !ships.isEmpty();
         }
@@ -265,7 +348,10 @@ public final class WaveReceptionReflection {
         }
 
         public boolean stationaryDependenciesCurrent(ServerLevel level) {
-            if (!stationaryShips) return false;
+            return stationaryShips && shipDependenciesCurrent(level, true);
+        }
+
+        private boolean shipDependenciesCurrent(ServerLevel level, boolean requireStationary) {
             var center = new Vec3(((double) bounds.minX() + bounds.maxX() + 1.0) * 0.5, ((double) bounds.minY() + bounds.maxY() + 1.0) * 0.5, ((double) bounds.minZ() + bounds.maxZ() + 1.0) * 0.5);
             double range = Math.max((double) bounds.maxX() - bounds.minX() + 1.0, Math.max((double) bounds.maxY() - bounds.minY() + 1.0, (double) bounds.maxZ() - bounds.minZ() + 1.0)) * 0.5;
             int index = 0;
@@ -275,7 +361,7 @@ public final class WaveReceptionReflection {
                 if (box.maxX() < bounds.minX() || box.minX() > (double) bounds.maxX() + 1.0 || box.maxY() < bounds.minY() || box.minY() > (double) bounds.maxY() + 1.0 || box.maxZ() < bounds.minZ() || box.minZ() > (double) bounds.maxZ() + 1.0) continue;
                 if (index >= ships.size()) return false;
                 Ship ship = ships.get(index++);
-                if (candidate != ship.source() || ship.source().isRemoved() || !ship.bounds().equals(plotBounds(ship.source())) || !samePose(ship.pose(), ship.source().logicalPose()) || !captureMotion(level, ship.source(), ship.bounds()).stationary()) return false;
+                if (candidate != ship.source() || ship.source().isRemoved() || !ship.bounds().equals(plotBounds(ship.source())) || !WaveMaterialGeometry.samePose(ship.pose(), ship.source().logicalPose()) || requireStationary && !captureMotion(level, ship.source(), ship.bounds()).stationary()) return false;
             }
             return index == ships.size();
         }
@@ -286,6 +372,27 @@ public final class WaveReceptionReflection {
                 if (ship.source().isRemoved() || !ship.bounds().equals(plotBounds(ship.source())) || !cache.current(ship.geometry())) return false;
             }
             return true;
+        }
+
+        public boolean supportsJointReceptionBatch(WavePathSolver.PreparedSurfaces surfaces) {
+            return ships.isEmpty() && surfaces != null && surfaces.surfaceCount() > 0 && FrequencyMaterialRules.captureRefractionSpeeds().configured() && world.geometryRevisionCurrent() && mayRefract();
+        }
+
+        public boolean supportsJointReceptionGroup(Vec3 source, Vec3[] receivers) {
+            return world.snapshot().jointLayerRuns(source, receivers) != null;
+        }
+
+        public int evaluateJointReceptionBatch(WavePathSolver.PreparedSurfaces surfaces, Vec3 source, Vec3[] receivers, FrequencySignal signal, double[] directAmplitudes, double[] directDelays, int maxPaths, WavePathSolver.ReceiverGroup group, int firstRow, WavePathSolver.BatchOutput results) {
+            return JOINT_RECEPTION.get().evaluateCandidatesWithDirectBatch(jointGeometry(), resolver, surfaces, source, receivers, signal.frequencyHz(), signal.propagationSpeed(), signal.amplitude(), signal.phaseRadians(), true, maxPaths, maxBounces, directAmplitudes, directDelays, group, firstRow, results);
+        }
+
+        public WavePathSolver.Result evaluateReception(WavePathSolver.PreparedSurfaces surfaces, Vec3 transmitter, Vec3 receiver, FrequencySignal signal, double sourceAmplitude, double directAmplitude, double directDelay, int maxPaths, boolean refraction) {
+            if (refraction && (ships.isEmpty() || stationaryShips) && surfaces != null && surfaces.surfaceCount() > 0 && maxPaths > 1 && signal.bandwidthHz() == 0.0 && FrequencyMaterialRules.captureRefractionSpeeds().configured() && world.geometryRevisionCurrent() && mayRefract()) {
+                var result = JOINT_RECEPTION.get().evaluateCandidatesWithDirect(jointGeometry(), resolver, surfaces, transmitter, receiver, signal.frequencyHz(), signal.propagationSpeed(), sourceAmplitude, signal.phaseRadians(), true, maxPaths, maxBounces, directAmplitude, directDelay);
+                if (result != null) return result;
+            }
+
+            return evaluate(surfaces, transmitter, receiver, signal, sourceAmplitude, directAmplitude, directDelay, maxPaths);
         }
 
         public WavePathSolver.Result evaluate(WavePathSolver.PreparedSurfaces surfaces, Vec3 transmitter, Vec3 receiver, FrequencySignal signal, double sourceAmplitude, double directAmplitude, double directDelay, int maxPaths) {
@@ -335,7 +442,8 @@ public final class WaveReceptionReflection {
                 double phase = FrequencyMath.phaseAtTick(signal.frequencyHz(), motionTick, offset, delay);
                 arrivals.add(new FrequencyDopplerReception.Component(frequency, amplitude, delay, phase));
             });
-            return new FrequencyDopplerReception(motionTick, result.amplitude(), result.phaseRadians(), result.power(), arrivals, true);
+            double phase = result.amplitude() == 0.0 ? 0.0 : FrequencyMath.phaseAtTick(signal.frequencyHz(), motionTick, result.phaseRadians());
+            return new FrequencyDopplerReception(motionTick, result.amplitude(), phase, result.power(), arrivals, true);
         }
 
         @FunctionalInterface
@@ -346,6 +454,45 @@ public final class WaveReceptionReflection {
         @FunctionalInterface
         public interface SpectralComponent {
             void accept(double frequency, double amplitude, double delay, double phaseOffset);
+        }
+
+        public boolean forEachJointSpectralComponent(WavePathSolver.PreparedSurfaces surfaces, FrequencyMotionSnapshot transmitter, FrequencyMotionSnapshot receiver, FrequencySignal signal, int maxPaths, java.util.function.DoublePredicate matches, SpectralComponent consumer) {
+            if (motionTick < 0 || surfaces == null || surfaces.surfaceCount() == 0 || maxPaths < 2 || signal.bandwidthHz() != 0.0 || signal.amplitude() <= 0.0 || !FrequencyMaterialRules.captureRefractionSpeeds().configured() || !world.geometryRevisionCurrent() || !mayRefract()) return false;
+            var from = new Vec3(transmitter.x(), transmitter.y(), transmitter.z());
+            var to = new Vec3(receiver.x(), receiver.y(), receiver.z());
+            boolean moving = !stationaryShips || FrequencySpectralReception.moving(transmitter) || FrequencySpectralReception.moving(receiver);
+            return JOINT_RECEPTION.get().visitSpectralCandidates(jointGeometry(), resolver, surfaces, from, to, signal.frequencyHz(), signal.propagationSpeed(), signal.amplitude(), signal.phaseRadians(), maxPaths, maxBounces, transmitter, receiver, moving, matches, consumer);
+        }
+
+        public boolean forEachJointVisualPath(WavePathSolver.PreparedSurfaces surfaces, FrequencyMotionSnapshot transmitter, FrequencyMotionSnapshot receiver, FrequencySignal signal, int maxPaths, java.util.function.DoublePredicate matches, java.util.function.Consumer<MinecraftJointWavePath.Result> consumer) {
+            if (motionTick < 0 || surfaces == null || surfaces.surfaceCount() == 0 || maxPaths < 2 || signal.bandwidthHz() != 0.0 || signal.amplitude() <= 0.0 || !FrequencyMaterialRules.captureRefractionSpeeds().configured() || !world.geometryRevisionCurrent() || !mayRefract()) return false;
+            var from = new Vec3(transmitter.x(), transmitter.y(), transmitter.z());
+            var to = new Vec3(receiver.x(), receiver.y(), receiver.z());
+            boolean moving = !stationaryShips || FrequencySpectralReception.moving(transmitter) || FrequencySpectralReception.moving(receiver);
+            return JOINT_RECEPTION.get().visitPhysicalSpectralCandidates(jointGeometry(), resolver, surfaces, from, to, signal.frequencyHz(), signal.propagationSpeed(), signal.amplitude(), signal.phaseRadians(), maxPaths, maxBounces, transmitter, receiver, moving, matches, consumer);
+        }
+
+        public StationaryBandPath prepareStationaryBandDirect(Vec3 transmitter, Vec3 receiver, FrequencySignal carrier, MinecraftJointWavePath.Result result) {
+            return stationaryShips && world.geometryRevisionCurrent() ? StationaryBandPath.prepare(jointGeometry(), transmitter, receiver, result, carrier) : null;
+        }
+
+        public List<StationaryBandPath> prepareStationaryBandComponents(WavePathSolver.PreparedSurfaces surfaces, Vec3 transmitter, Vec3 receiver, FrequencySignal carrier, int maxPaths) {
+            if (!stationaryShips || surfaces == null || surfaces.surfaceCount() == 0 || maxPaths < 2 || carrier.amplitude() <= 0.0 || !FrequencyMaterialRules.captureRefractionSpeeds().configured() || !world.geometryRevisionCurrent() || !mayRefract()) return null;
+            var geometry = jointGeometry();
+            var paths = new ArrayList<StationaryBandPath>(maxPaths - 1);
+            boolean complete = JOINT_RECEPTION.get().visitStationaryBandCandidates(geometry, resolver, surfaces, transmitter, receiver, carrier.frequencyHz(), carrier.propagationSpeed(), carrier.amplitude(), carrier.phaseRadians(), maxPaths, maxBounces, result -> paths.add(StationaryBandPath.prepare(geometry, transmitter, receiver, result, carrier)));
+            if (!complete || paths.contains(null) || !geometry.current()) return null;
+            return paths;
+        }
+
+        public void forEachStationaryBandComponent(WavePathSolver.PreparedSurfaces surfaces, Vec3 transmitter, Vec3 receiver, FrequencySignal carrier, int maxPaths, boolean refraction, SpectralComponent consumer) {
+            if (!stationaryShips || surfaces == null || surfaces.surfaceCount() == 0 || maxPaths < 2 || carrier.amplitude() <= 0.0) return;
+            if (refraction && FrequencyMaterialRules.captureRefractionSpeeds().configured() && world.geometryRevisionCurrent() && mayRefract()) {
+                if (JOINT_RECEPTION.get().visitSpectralCandidates(jointGeometry(), resolver, surfaces, transmitter, receiver, carrier.frequencyHz(), carrier.propagationSpeed(), carrier.amplitude(), carrier.phaseRadians(), maxPaths, maxBounces, null, null, false, ignored -> true, consumer)) return;
+            }
+            evaluate(surfaces, transmitter, receiver, carrier, carrier.amplitude(), 0.0, 0.0, maxPaths, (WavePathSolver.DepthArrivalConsumer) (depth, amplitude, delay, phase) -> {
+                if (depth != 0) consumer.accept(carrier.frequencyHz(), amplitude, delay, phase);
+            }, false);
         }
 
         public void forEachStationarySpectralComponent(WavePathSolver.PreparedSurfaces surfaces, FrequencyMotionSnapshot transmitter, FrequencyMotionSnapshot receiver, FrequencySignal signal, int maxPaths, SpectralComponent consumer) {
@@ -477,19 +624,23 @@ public final class WaveReceptionReflection {
     }
 
     public static Capture capture(ServerLevel level, WaveMaterialGeometryCache cache, WaveMaterialGeometryCache.Bounds bounds, MinecraftWaveMediumResolver resolver) {
-        return capture(level, cache, bounds, resolver, false);
+        return capture(level, cache, bounds, resolver, false, null);
     }
 
     public static Capture captureWithMotion(ServerLevel level, WaveMaterialGeometryCache cache, WaveMaterialGeometryCache.Bounds bounds, MinecraftWaveMediumResolver resolver) {
-        return capture(level, cache, bounds, resolver, true);
+        return capture(level, cache, bounds, resolver, true, null);
     }
 
-    private static Capture capture(ServerLevel level, WaveMaterialGeometryCache cache, WaveMaterialGeometryCache.Bounds bounds, MinecraftWaveMediumResolver resolver, boolean motion) {
+    public static Capture captureForReception(ServerLevel level, WaveMaterialGeometryCache cache, WaveMaterialGeometryCache.Bounds bounds, MinecraftWaveMediumResolver resolver, boolean motion, FrequencySableReceptionSnapshot direct) {
+        return capture(level, cache, bounds, resolver, motion, direct.materialSnapshot());
+    }
+
+    private static Capture capture(ServerLevel level, WaveMaterialGeometryCache cache, WaveMaterialGeometryCache.Bounds bounds, MinecraftWaveMediumResolver resolver, boolean motion, FrequencyMaterialWorldSnapshot shared) {
         if (motion && !level.getServer().isSameThread()) throw new IllegalStateException("Reflection motion must be captured on the server thread");
-        long motionTick = motion ? level.getGameTime() : -1L;
+        long motionTick = motion ? FrequencySimulationTime.ticks(level) : -1L;
         var center = new Vec3(((double) bounds.minX() + bounds.maxX() + 1.0) * 0.5, ((double) bounds.minY() + bounds.maxY() + 1.0) * 0.5, ((double) bounds.minZ() + bounds.maxZ() + 1.0) * 0.5);
         double range = Math.max((double) bounds.maxX() - bounds.minX() + 1.0, Math.max((double) bounds.maxY() - bounds.minY() + 1.0, (double) bounds.maxZ() - bounds.minZ() + 1.0)) * 0.5;
-        var world = cache.captureReflection(level, bounds, resolver);
+        var world = cache.captureReflection(level, bounds, resolver, shared);
         var ships = new ArrayList<Ship>();
         long shipCells = 0;
         for (var source : FrequencySableMaterialAttenuation.waveReceiverCandidates(level, center, range)) {
@@ -501,10 +652,10 @@ public final class WaveReceptionReflection {
             var local = plotBounds(ship);
             shipCells += ((long) local.maxX() - local.minX() + 3) * ((long) local.maxY() - local.minY() + 3) * ((long) local.maxZ() - local.minZ() + 3);
             if (shipCells > MAX_SHIP_CELLS) return null;
-            var entry = cache.captureShip(level, local, resolver);
+            var entry = cache.captureShip(level, local, resolver, shared);
             ships.add(new Ship(ship, pose, local, entry, motion ? captureMotion(level, ship, local) : null));
         }
-        return new Capture(world, bounds, ships, motionTick);
+        return new Capture(world, bounds, ships, motionTick, resolver);
     }
 
     private static WaveMaterialGeometryCache.Bounds plotBounds(SubLevel ship) {
@@ -528,12 +679,12 @@ public final class WaveReceptionReflection {
         var n = basis.normal();
         var worldU = pose.orientation().transform(new Vector3d(u.x() * scale.x(), u.y() * scale.y(), u.z() * scale.z()));
         var worldV = pose.orientation().transform(new Vector3d(v.x() * scale.x(), v.y() * scale.y(), v.z() * scale.z()));
-        var worldN = pose.orientation().transform(new Vector3d(n.x() / scale.x(), n.y() / scale.y(), n.z() / scale.z()));
+        var worldN = WaveMaterialGeometry.transformedNormal(pose, n, new Vector3d());
+        if (worldN == null) throw new IllegalArgumentException("Invalid transformed surface normal");
         double width = worldU.length(), height = worldV.length();
         worldU.normalize();
         worldV.normalize();
-        worldN.normalize();
-        return new TransformedBasis(new WavePathGeometry.Point(worldN.x(), worldN.y(), worldN.z()), new WavePathGeometry.Point(worldU.x(), worldU.y(), worldU.z()), new WavePathGeometry.Point(worldV.x(), worldV.y(), worldV.z()), width, height);
+        return new TransformedBasis(worldN, new WavePathGeometry.Point(worldU.x(), worldU.y(), worldU.z()), new WavePathGeometry.Point(worldV.x(), worldV.y(), worldV.z()), width, height);
     }
 
     private static WavePathSolver.Surface transformSurface(WavePathSolver.Surface surface, Pose3dc pose, TransformedBasis basis) {
@@ -544,15 +695,12 @@ public final class WaveReceptionReflection {
         return new Vec3(p.x(), p.y(), p.z());
     }
 
-    private static final class CombinedTransmission implements WavePathSolver.CoordinateTransmission, FrequencyMaterialAttenuation.MaterialSegmentConsumer {
+    private static final class CombinedTransmission implements WavePathSolver.CoordinateTransmission {
         private FrequencyMaterialWorldSnapshot world;
         private WaveMaterialGeometryCache.Bounds bounds;
         private List<Ship> ships;
         private FrequencyMaterialRules.FrequencyLossLookup lookup;
-        private final MaterialPathOverlay overlay = new MaterialPathOverlay();
-        private final SegmentAabbClip.Interval interval = new SegmentAabbClip.Interval();
-        private double enter, span, lossDb, meters;
-        private boolean replaying;
+        private final MaterialLossAccumulator accumulation = new MaterialLossAccumulator();
         private boolean busy;
 
         private void begin(FrequencyMaterialWorldSnapshot world, WaveMaterialGeometryCache.Bounds bounds, List<Ship> ships, double frequency) {
@@ -568,6 +716,7 @@ public final class WaveReceptionReflection {
             bounds = null;
             ships = null;
             lookup = null;
+            accumulation.end();
             busy = false;
         }
 
@@ -579,29 +728,19 @@ public final class WaveReceptionReflection {
         public double factorCoordinates(double fromX, double fromY, double fromZ, double toX, double toY, double toZ, double distance) {
             if (!contains(fromX, fromY, fromZ) || !contains(toX, toY, toZ)) return Double.NaN;
             if (!world.enabled() || Double.compare(fromX, toX) == 0 && Double.compare(fromY, toY) == 0 && Double.compare(fromZ, toZ) == 0) return 1.0;
+            var workspace = CapturedMaterialTraversal.acquire(false);
             try {
-                overlay.reset();
-                replaying = false;
-                if (!Double.isFinite(FrequencyMaterialAttenuation.factorSnapshotWithMaterials(world, fromX, fromY, fromZ, toX, toY, toZ, false, overlay))) return Double.NaN;
+                if (!workspace.collectWorld(world, fromX, fromY, fromZ, toX, toY, toZ)) return Double.NaN;
                 Vec3 start = new Vec3(fromX, fromY, fromZ), end = new Vec3(toX, toY, toZ);
                 for (Ship ship : ships) {
-                    Vec3 a = ship.pose().transformPositionInverse(start), b = ship.pose().transformPositionInverse(end);
-                    var box = ship.bounds();
-                    if (a.x == b.x && a.x == (double) box.maxX() + 1.0 || a.y == b.y && a.y == (double) box.maxY() + 1.0 || a.z == b.z && a.z == (double) box.maxZ() + 1.0) continue;
-                    if (!SegmentAabbClip.clip(a.x, a.y, a.z, b.x, b.y, b.z, box.minX(), box.minY(), box.minZ(), (double) box.maxX() + 1.0, (double) box.maxY() + 1.0, (double) box.maxZ() + 1.0, interval)) continue;
-                    enter = interval.enter();
-                    double exit = interval.exit();
-                    span = exit - enter;
-                    if (!(span > 0.0)) continue;
-                    double dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
-                    if (!Double.isFinite(FrequencyMaterialAttenuation.factorSnapshotWithMaterials(ship.geometry().snapshot(), Math.fma(dx, enter, a.x), Math.fma(dy, enter, a.y), Math.fma(dz, enter, a.z), Math.fma(dx, exit, a.x), Math.fma(dy, exit, a.y), Math.fma(dz, exit, a.z), true, this))) return Double.NaN;
+                    if (!workspace.collectClippedShip(ship.geometry().snapshot(), ship.pose(), ship.bounds(), start, end)) return Double.NaN;
                 }
-                meters = start.distanceTo(end);
-                lossDb = 0.0;
-                replaying = true;
-                return overlay.replayWithLoss(this) ? FrequencyMaterialAttenuation.waveAmplitudeFactor(lossDb) : Double.NaN;
+                accumulation.beginLossOnly(lookup, start.distanceTo(end));
+                return workspace.overlay.replayWithLoss(accumulation) ? FrequencyMaterialAttenuation.waveAmplitudeFactor(accumulation.lossDb()) : Double.NaN;
             } catch (IllegalStateException exception) {
                 return Double.NaN;
+            } finally {
+                workspace.release();
             }
         }
 
@@ -611,21 +750,6 @@ public final class WaveReceptionReflection {
             double second = factorCoordinates(x, y, z, to.x(), to.y(), to.z(), secondDistance);
             if (!(Double.isFinite(first) && first >= 0.0 && first <= 1.0 && Double.isFinite(second) && second >= 0.0 && second <= 1.0)) return Double.NaN;
             return first * second;
-        }
-
-        @Override
-        public void accept(ResourceLocation material, double from, double to, int axes) {
-            throw new IllegalStateException("Missing exact material attenuation");
-        }
-
-        @Override
-        public void acceptWithLoss(ResourceLocation material, double from, double to, int axes, double decibelsPerMeter) {
-            if (replaying) {
-                double effective = lookup == null ? decibelsPerMeter : lookup.loss(material, decibelsPerMeter);
-                lossDb = Math.fma(effective, meters * (to - from), lossDb);
-            } else {
-                overlay.addSnapshotShip(material, Math.fma(from, span, enter), Math.fma(to, span, enter), decibelsPerMeter);
-            }
         }
     }
 

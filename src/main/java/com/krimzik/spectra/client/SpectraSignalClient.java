@@ -4,8 +4,6 @@ import com.krimzik.spectra.dev.FrequencySignalVisualization.Status;
 import dev.ryanhcode.sable.companion.ClientSubLevelAccess;
 import dev.ryanhcode.sable.companion.SableCompanion;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
-import com.krimzik.spectra.api.material.FrequencySignalPathDetail.Span;
-import com.krimzik.spectra.api.material.FrequencySignalStrengthCurve;
 import com.krimzik.spectra.dev.FrequencyDevReceiver;
 import com.krimzik.spectra.dev.FrequencyDevTransmitter;
 import com.krimzik.spectra.dev.FrequencySignalVisualization;
@@ -32,7 +30,6 @@ import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.joml.Matrix4f;
 
-import java.util.List;
 import java.util.Locale;
 
 public final class SpectraSignalClient {
@@ -48,7 +45,7 @@ public final class SpectraSignalClient {
     private static int refreshTicks;
     private static int responseAge;
     private static int lastStatusHash = Integer.MIN_VALUE;
-    private static final int MAX_PATH_LINES = 128;
+
 
     private SpectraSignalClient() {}
 
@@ -160,7 +157,7 @@ public final class SpectraSignalClient {
 
         message("Receiver " + snapshot.receiverPos().toShortString() + ", matching signals " + snapshot.matchingSignals() + ", visible transmitters " + snapshot.traces().size() + ".");
         for (Trace trace : snapshot.traces()) {
-            message(String.format(Locale.ROOT, "TX %s: %s | %.1f m | %.3f MHz / %.0f Hz band | in-band %.1f%% | received %.5g | SINR %.2f dB | material loss %.2f dB | transmission %.4f%s", trace.transmitter().toShortString(), trace.status(), trace.distanceMeters(), trace.centerFrequencyHz() * 1.0e-6, trace.bandwidthHz(), trace.inBandPowerFraction() * 100.0, trace.amplitude(), trace.sinrDb(), trace.attenuationDb(), trace.transmissionFactor(), trace.complete() ? "" : trace.limited() ? " | detail limit reached" : " | detail unavailable"));
+            message(String.format(Locale.ROOT, "TX %s: %s | %.1f m | %.3f MHz / %.0f Hz band | direct in-band %.1f%% | received %.5g | SINR %.2f dB%s", trace.transmitter().toShortString(), trace.status(), trace.distanceMeters(), trace.centerFrequencyHz() * 1.0e-6, trace.bandwidthHz(), trace.inBandPowerFraction() * 100.0, trace.amplitude(), trace.sinrDb(), trace.pathView() != null && trace.pathView().completeWithinSearch() ? "" : " | geometry unavailable or refreshing"));
         }
 
         if (snapshot.traces().size() == 1) {
@@ -177,35 +174,15 @@ public final class SpectraSignalClient {
         }
 
         Trace trace = snapshot.traces().getFirst();
-        if (trace.pathView() != null) {
-            var view = trace.pathView();
-            message(String.format(Locale.ROOT, "Current path sample: direct %.5g | combined %.5g | %d reflected arrivals%s", view.directAmplitude(), view.combinedAmplitude(), view.reflections().size(), view.completeWithinSearch() ? "" : " | reflection geometry unavailable"));
-            for (var reflected : view.reflections()) {
-                message(String.format(Locale.ROOT, "Reflection (%d bounces): amplitude %.5g | %.6f MHz | delay %.5g s | phase %.3f rad", reflected.bounces().size(), reflected.amplitude(), reflected.frequencyHz() * 1.0e-6, reflected.delaySeconds(), reflected.phaseRadians()));
-            }
-        }
-        if (trace.spans().isEmpty()) {
-            message("No direct material path details available for this signal.");
-            return trace.pathView() == null ? 0 : 1;
+        var view = trace.pathView();
+        if (view == null || !view.completeWithinSearch()) {
+            message("Propagation geometry unavailable or refreshing.");
+            return 0;
         }
 
-        message("Direct material path from " + trace.transmitter().toShortString() + " (first 16 segments, " + trace.materialChanges() + " material changes):");
-        List<Span> spans = trace.spans();
-        for (int i = 0; i < Math.min(16, spans.size()); i++) {
-            Span span = spans.get(i);
-            double fromDistance = trace.distanceMeters() * span.start();
-            double toDistance = trace.distanceMeters() * span.end();
-            double fromAmplitude = sample(trace, span, span.start());
-            double toAmplitude = sample(trace, span, span.end());
-            message(String.format(Locale.ROOT, "%.2f–%.2f m: %s | %.3f dB/m | strength %.4g -> %.4g", fromDistance, toDistance, span.material().toString(), span.lossDbPerMeter(), fromAmplitude, toAmplitude));
-        }
-
-        if (spans.size() > 16) {
-            message("Additional segments: " + (spans.size() - 16) + ".");
-        }
-
-        if (!trace.complete()) {
-            message("Direct material path detail is incomplete.");
+        message(String.format(Locale.ROOT, "Current path sample: combined %.5g | %d arrivals", view.combinedAmplitude(), view.paths().size()));
+        for (var arrival : view.paths()) {
+            message(String.format(Locale.ROOT, "Path: amplitude %.5g | %.6f MHz | delay %.5g s | phase %.3f rad", arrival.amplitude(), arrival.frequencyHz() * 1.0e-6, arrival.delaySeconds(), arrival.phaseRadians()));
         }
         return 1;
     }
@@ -254,7 +231,7 @@ public final class SpectraSignalClient {
             responseAge++;
         }
 
-        if (responseAge > 60) {
+        if (responseAge > 60 && (snapshot == null || snapshot.traces().size() == snapshot.totalTraces())) {
             snapshot = null;
         }
 
@@ -322,9 +299,7 @@ public final class SpectraSignalClient {
         }
         if (reply.error() != FrequencySignalVisualization.OK) {
             snapshot = null;
-            if (reply.error() == FrequencySignalVisualization.LIMIT_EXCEEDED) {
-                message("Signal visualizer packet safety limit exceeded.");
-            } else if (reply.error() == FrequencySignalVisualization.NOT_ALLOWED) {
+            if (reply.error() == FrequencySignalVisualization.NOT_ALLOWED) {
                 message("Only server operators can use the signal visualizer.");
             } else if (reply.error() == FrequencySignalVisualization.TOO_FAR) {
                 message("Move closer to the receiver.");
@@ -338,7 +313,15 @@ public final class SpectraSignalClient {
             return;
         }
 
-        snapshot = reply;
+        if (reply.offset() == 0) snapshot = reply;
+        else {
+            if (snapshot == null || snapshot.generation() != reply.generation() || snapshot.totalTraces() != reply.totalTraces() || snapshot.traces().size() != reply.offset()) return;
+            var merged = new java.util.ArrayList<>(snapshot.traces());
+            merged.addAll(reply.traces());
+            snapshot = new Reply(reply.receiverPos(), reply.error(), reply.matchingSignals(), reply.generation(), 0, reply.totalTraces(), merged);
+        }
+        if (snapshot.traces().size() != snapshot.totalTraces()) return;
+        reply = snapshot;
         int hash = reply.traces().size();
         for (Trace trace : reply.traces()) {
             hash = 31 * hash + trace.status().ordinal();
@@ -384,99 +367,48 @@ public final class SpectraSignalClient {
         VertexConsumer consumer = buffers.getBuffer(RenderType.lines());
         pose.pushPose();
         pose.translate(-camera.x, -camera.y, -camera.z);
-        Vec3 end = receiverEndpoint.world();
         float time = (mc.level.getGameTime() + partialTick) / 20.0f;
+        double strongest = 0.0;
+        for (Trace trace : snapshot.traces()) {
+            var view = trace.pathView();
+            if (view == null || !view.completeWithinSearch()) continue;
+            for (var arrival : view.paths()) strongest = Math.max(strongest, arrival.amplitude());
+        }
 
         renderMarker(pose, consumer, receiverEndpoint, new float[]{0.2f, 0.7f, 1.0f});
-
         for (Trace trace : snapshot.traces()) {
             Endpoint transmitterEndpoint = endpoint(mc.level, trace.transmitter(), partialTick);
-            if (transmitterEndpoint == null) {
-                continue;
-            }
-
-            Vec3 start = transmitterEndpoint.world();
-            float[] color = color(trace.status());
-            renderMarker(pose, consumer, transmitterEndpoint, color);
-            renderReflections(pose, consumer, trace, time);
-
-            if (!trace.complete() || trace.spans().isEmpty()) {
-                if (trace.pathView() == null || trace.pathView().directAmplitude() > 0.0) {
-                    line(pose, consumer, start, end, color, 0.15f, 0.15f);
-                }
-                continue;
-            }
-
-            int boundaryMarkers = 0;
-            int extraLines = Math.max(0, MAX_PATH_LINES - trace.spans().size());
-            Span previous = null;
-            for (Span span : trace.spans()) {
-                int wanted = Math.min(16, Math.max(1, (int) Math.ceil((span.end() - span.start()) * trace.distanceMeters() * 0.25)));
-                int steps = 1 + Math.min(extraLines, wanted - 1);
-                extraLines -= steps - 1;
-                for (int step = 0; step < steps; step++) {
-                    double a = span.start() + (span.end() - span.start()) * step / steps;
-                    double b = span.start() + (span.end() - span.start()) * (step + 1) / steps;
-                    float fadeA = brightness(sample(trace, span, a), trace.sourceAmplitude());
-                    float fadeB = brightness(sample(trace, span, b), trace.sourceAmplitude());
-                    line(pose, consumer, start.lerp(end, a), start.lerp(end, b), color, fadeA, fadeB);
-                }
-
-                if (previous != null && !previous.material().equals(span.material()) && boundaryMarkers++ < 24) {
-                    Vec3 point = start.lerp(end, span.start());
-                    double side = 0.075;
-                    LevelRenderer.renderLineBox(pose, consumer, new AABB(point.x - side, point.y - side, point.z - side, point.x + side, point.y + side, point.z + side), 0.4f, 0.9f, 1.0f, 1.0f);
-                }
-
-                previous = span;
-            }
-
-            for (int pulse = 0; pulse < 3; pulse++) {
-                double fraction = (time * 0.55 + pulse / 3.0) % 1.0;
-                Span span = findSpan(trace.spans(), fraction);
-                if (span == null) {
-                    continue;
-                }
-
-                float fade = brightness(sample(trace, span, fraction), trace.sourceAmplitude());
-                if (fade < 0.025f) {
-                    continue;
-                }
-
-                Vec3 center = start.lerp(end, fraction);
-                double size = 0.06 + fade * 0.065;
-                LevelRenderer.renderLineBox(pose, consumer, new AABB(center.x - size, center.y - size, center.z - size, center.x + size, center.y + size, center.z + size), color[0] * fade, color[1] * fade, color[2] * fade, 1.0f);
-            }
+            if (transmitterEndpoint == null) continue;
+            renderMarker(pose, consumer, transmitterEndpoint, color(trace.status()));
+            renderPaths(pose, consumer, trace, strongest, time);
         }
 
         pose.popPose();
         buffers.endBatch(RenderType.lines());
     }
 
-    private static void renderReflections(PoseStack pose, VertexConsumer consumer, Trace trace, float time) {
+    private static void renderPaths(PoseStack pose, VertexConsumer consumer, Trace trace, double strongest, float time) {
         var view = trace.pathView();
-        if (view == null) return;
-        float[] reflectedColor = {0.85f, 0.35f, 1.0f};
-        for (var arrival : view.reflections()) {
+        if (view == null || !view.completeWithinSearch()) return;
+        for (var arrival : view.paths()) {
             Vec3 from = view.transmitter(), to = view.receiver();
-            float fade = Math.max(0.25f, brightness(arrival.amplitude(), Math.max(trace.sourceAmplitude(), arrival.amplitude())));
+            float strength = FrequencySignalVisualization.relativeStrength(arrival.amplitude(), strongest);
+            float[] color = {Math.min(1.0f, 2.0f * (1.0f - strength)), Math.min(1.0f, 2.0f * strength), 0.15f};
             double total = 0.0;
             Vec3 previous = from;
-            for (Vec3 bounce : arrival.bounces()) {
-                line(pose, consumer, previous, bounce, reflectedColor, fade, fade);
-                double side = 0.11;
-                LevelRenderer.renderLineBox(pose, consumer, new AABB(bounce.x - side, bounce.y - side, bounce.z - side, bounce.x + side, bounce.y + side, bounce.z + side), reflectedColor[0], reflectedColor[1], reflectedColor[2], 1.0f);
-                total += previous.distanceTo(bounce);
-                previous = bounce;
+            for (Vec3 point : arrival.points()) {
+                line(pose, consumer, previous, point, color, 1.0f, 1.0f);
+                total += previous.distanceTo(point);
+                previous = point;
             }
-            line(pose, consumer, previous, to, reflectedColor, fade, fade);
+            line(pose, consumer, previous, to, color, 1.0f, 1.0f);
             total += previous.distanceTo(to);
             if (total > 0.0) {
                 double distance = ((time * 0.55) % 1.0 + 1.0) % 1.0 * total;
                 Vec3 point = to;
                 previous = from;
-                for (int i = 0; i <= arrival.bounces().size(); i++) {
-                    Vec3 next = i == arrival.bounces().size() ? to : arrival.bounces().get(i);
+                for (int i = 0; i <= arrival.points().size(); i++) {
+                    Vec3 next = i == arrival.points().size() ? to : arrival.points().get(i);
                     double length = previous.distanceTo(next);
                     if (length > 0.0 && distance <= length) {
                         point = previous.lerp(next, distance / length);
@@ -487,7 +419,7 @@ public final class SpectraSignalClient {
                     previous = next;
                 }
                 double size = 0.065;
-                LevelRenderer.renderLineBox(pose, consumer, new AABB(point.x - size, point.y - size, point.z - size, point.x + size, point.y + size, point.z + size), reflectedColor[0] * fade, reflectedColor[1] * fade, reflectedColor[2] * fade, 1.0f);
+                LevelRenderer.renderLineBox(pose, consumer, new AABB(point.x - size, point.y - size, point.z - size, point.x + size, point.y + size, point.z + size), color[0], color[1], color[2], 1.0f);
             }
         }
     }
@@ -591,26 +523,6 @@ public final class SpectraSignalClient {
             if ((i & 2) == 0) line(stack, consumer, corners[i], corners[i | 2], color, 1.0f, 1.0f);
             if ((i & 4) == 0) line(stack, consumer, corners[i], corners[i | 4], color, 1.0f, 1.0f);
         }
-    }
-
-    private static Span findSpan(List<Span> spans, double fraction) {
-        for (Span span : spans) {
-            if (fraction >= span.start() && fraction <= span.end()) {
-                return span;
-            }
-        }
-        return null;
-    }
-
-    private static double sample(Trace trace, Span span, double fraction) {
-        return FrequencySignalStrengthCurve.amplitudeAt(trace.sourceAmplitude(), trace.distanceMeters(), fraction, span.start(), span.startLossDb(), span.lossDbPerMeter(), span.transmission());
-    }
-
-    private static float brightness(double amplitude, double sourceAmplitude) {
-        if (!(sourceAmplitude > 0.0) || !(amplitude > 0.0) || !Double.isFinite(amplitude)) {
-            return 0.0f;
-        }
-        return (float) Math.pow(Math.min(1.0, amplitude / sourceAmplitude), 0.45);
     }
 
     private static float[] color(Status status) {

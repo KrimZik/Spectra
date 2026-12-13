@@ -526,4 +526,60 @@ class WaveParallelPathSolverTest {
         assertEquals(expected.y(), actual.y(), tolerance);
         assertEquals(expected.z(), actual.z(), tolerance);
     }
+    @Test
+    void cardinalSlabKernelMatchesGeneralSolverInBothDirections() {
+        var random = new Random(711359);
+        var solver = new WaveParallelPathSolver();
+        var expected = new WaveParallelPathSolver.Path();
+        var actual = new WaveParallelPathSolver.Path();
+        double[] offsets = new double[2], speeds = new double[3];
+        for (int axis : new int[]{1, 2, 4}) for (int i = 0; i < 4000; i++) {
+            double sign = i % 2 == 0 ? 1.0 : -1.0;
+            double normal = sign * (1.0 + random.nextDouble() * 20.0);
+            double a = i % 11 == 0 ? 0.0 : random.nextDouble() * 50.0, b = i % 11 == 0 ? 0.0 : random.nextDouble() * 50.0;
+            var source = p(-12, 4, 7);
+            var end = p(source.x() + (axis == 1 ? normal : a), source.y() + (axis == 2 ? normal : axis == 1 ? a : b), source.z() + (axis == 4 ? normal : b));
+            offsets[0] = normal * (0.05 + random.nextDouble() * 0.4);
+            offsets[1] = normal * (0.55 + random.nextDouble() * 0.4);
+            speeds[0] = speeds[2] = i % 3 == 0 ? 299792458 : 343;
+            speeds[1] = speeds[0] * (0.1 + random.nextDouble() * 3.0);
+            assertTrue(solver.solveInto(source, end, WaveInterfaceNormals.cardinal(axis), offsets, speeds, expected));
+            assertTrue(solver.solveCardinalSlabInto(source.x(), source.y(), source.z(), end.x(), end.y(), end.z(), axis, offsets, speeds, actual));
+            assertEquals(expected.distance(), actual.distance(), EPSILON);
+            assertEquals(expected.delaySeconds(), actual.delaySeconds(), EPSILON);
+            assertEquals(expected.count(), actual.count());
+            for (int j = 0; j < expected.count(); j++) assertPoint(point(expected, j), point(actual, j));
+        }
+        assertFalse(solver.solveCardinalSlabInto(0, 0, 0, 10, 1, 0, 1, new double[]{4, 2}, new double[]{300, 150, 300}, actual));
+        assertEquals(0, actual.count());
+        assertTrue(Double.isNaN(actual.distance()));
+    }
+
+    @Test
+    void scalarSlabKernelHandlesExtremeGeometryAndAlternatingMaterialCoefficients() {
+        var solver = new WaveParallelPathSolver();
+        var expected = new WaveParallelPathSolver.Path();
+        var actual = new WaveParallelPathSolver.Path();
+        var source = p(0, 0, 0);
+        double[] speeds = new double[3], offsets = new double[2];
+        for (double scale : new double[]{1.0, 1.0e-110, 1.0e110, 1.0}) for (double contrast : new double[]{0.2, 2.0, 0.999999999999, 1.0}) for (double lateral : new double[]{0.0, 0.0001, 0.3, 10.0, 10000.0}) {
+            speeds[0] = speeds[2] = 300.0;
+            speeds[1] = speeds[0] * contrast;
+            offsets[0] = 2.0 * scale;
+            offsets[1] = 6.0 * scale;
+            var receiver = p(10.0 * scale, lateral * scale, 0.0);
+            assertTrue(solver.solveInto(source, receiver, NORMAL, offsets, speeds, expected));
+            assertTrue(solver.solveCardinalSlabInto(0, 0, 0, receiver.x(), receiver.y(), receiver.z(), 1, offsets[0], offsets[1], speeds[0], speeds[1], actual));
+            assertEquals(expected.distance(), actual.distance(), Math.abs(expected.distance()) * 1.0e-11);
+            assertEquals(expected.delaySeconds(), actual.delaySeconds(), Math.abs(expected.delaySeconds()) * 1.0e-11);
+            assertEquals(2, actual.count());
+            for (int j = 0; j < 2; j++) assertPoint(point(expected, j), point(actual, j), Math.abs(expected.distance()) * 1.0e-11);
+        }
+        assertFalse(solver.solveCardinalSlabInto(0, 0, 0, 10, 1, 0, 1, 2, 6, Double.NaN, 150, actual));
+        assertEquals(0, actual.count());
+        assertTrue(Double.isNaN(actual.distance()));
+        assertTrue(solver.solveCardinalSlabInto(0, 0, 0, 10, 1, 0, 1, 2, 6, 300, 150, actual));
+        assertEquals(2, actual.count());
+    }
+
 }

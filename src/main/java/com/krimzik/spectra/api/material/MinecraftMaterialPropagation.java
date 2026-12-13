@@ -77,10 +77,6 @@ public final class MinecraftMaterialPropagation implements PathAttenuation<Vec3>
         return worldCache.factorWithBoundaries(start, end, consumer);
     }
 
-    public double factorWithWorldSegments(Vec3 start, Vec3 end, FrequencyMaterialAttenuation.MaterialSegmentConsumer consumer) {
-        return worldCache.factorWithSegments(start, end, consumer);
-    }
-
     public double factorWithWorldLossSegments(Vec3 start, Vec3 end, FrequencyMaterialAttenuation.MaterialSegmentConsumer consumer) {
         return worldCache.factorWithLossSegments(start, end, consumer);
     }

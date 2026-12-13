@@ -158,4 +158,30 @@ class MaterialPathOverlayTest {
         assertTrue(overlay.replayWithLoss(consumer));
         assertEquals(List.of(3.0, 10.0), losses);
     }
+
+    @Test
+    void localFrequencyReplayKeepsAdjacentIdenticalMaterialsInTheirOwnFrames() {
+        var overlay = new MaterialPathOverlay();
+        var first = new WaveMaterialGeometry.ShipFrame(new Object(), new dev.ryanhcode.sable.companion.math.Pose3d());
+        var second = new WaveMaterialGeometry.ShipFrame(new Object(), new dev.ryanhcode.sable.companion.math.Pose3d());
+        overlay.resetWithNormals();
+        overlay.acceptWithLoss(AIR, 0, 1, 0, 0);
+        overlay.addOrientedShip(STONE, 0.25, 0.5, 3, first, null, 0, Double.NaN);
+        overlay.addOrientedShip(STONE, 0.5, 0.75, 3, second, null, 0, Double.NaN);
+        var owners = new ArrayList<WaveMaterialGeometry.ShipFrame>();
+        var lengths = new ArrayList<Double>();
+        assertTrue(overlay.replayMaterialFrames((material, from, to, loss, owner) -> {
+            owners.add(owner);
+            lengths.add(to - from);
+        }));
+        assertEquals(4, owners.size());
+        assertNull(owners.get(0));
+        assertSame(first, owners.get(1));
+        assertSame(second, owners.get(2));
+        assertNull(owners.get(3));
+        assertEquals(List.of(0.25, 0.25, 0.25, 0.25), lengths);
+        assertEquals(3, merged(overlay).size());
+        overlay.addOrientedShip(STONE, 0.4, 0.6, 3, second, null, 0, Double.NaN);
+        assertFalse(overlay.replayMaterialFrames((material, from, to, loss, owner) -> fail("Ambiguous frame")));
+    }
 }

@@ -42,7 +42,7 @@ class FrequencyMaterialSnapshotTraversalOptimizationTest {
         when(level.getMaxBuildHeight()).thenReturn(320);
         FrequencyMaterialRules.replaceOverrides(List.of());
         FrequencyMaterialRules.replaceMaterials(List.of(), Map.of());
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
+        FrequencyMaterialRules.replaceOverrides(List.of());
         FrequencyMaterialAttenuation.setEnabled(true);
     }
 
@@ -52,7 +52,6 @@ class FrequencyMaterialSnapshotTraversalOptimizationTest {
         FrequencyMaterialAttenuation.setEnabled(false);
         FrequencyMaterialRules.replaceMaterials(List.of(), Map.of());
         FrequencyMaterialRules.replaceOverrides(List.of());
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
     }
 
     private FrequencyMaterialWorldSnapshot snapshot(int chunkX, int chunkZ, Vec3 start, Vec3 end) {

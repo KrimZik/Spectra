@@ -23,7 +23,6 @@ class FrequencyMaterialTraversalTest {
 
     @BeforeEach
     void setup() {
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
         level = mock(ServerLevel.class);
 
         chunkSource = mock(ServerChunkCache.class);
@@ -42,7 +41,6 @@ class FrequencyMaterialTraversalTest {
     @AfterEach
     void cleanup() {
         FrequencyMaterialAttenuation.setEnabled(false);
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
         FrequencyMaterialRules.replaceOverrides(java.util.List.of());
     }
 
@@ -199,7 +197,7 @@ class FrequencyMaterialTraversalTest {
 
     @Test
     void airAndWaterUseConfiguredLossWithoutDoubleCounting() {
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
+        FrequencyMaterialRules.replaceOverrides(java.util.List.of());
         when(chunk.getBlockState(any(BlockPos.class))).thenAnswer(call -> {
             BlockPos pos = call.getArgument(0);
             return pos.getX() == 1 || pos.getX() == 2 ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState();
@@ -220,7 +218,7 @@ class FrequencyMaterialTraversalTest {
 
     @Test
     void emptyAirSectionRetainsConfiguredEnvironmentalLoss() {
-        FrequencyMaterialRules.setEnvironmentLoss(0.25, 0.5);
+        FrequencyMaterialRules.replaceMaterials(java.util.List.of(), java.util.Map.of(FrequencyMaterialClassifier.AIR, new FrequencyMaterialRules.Properties(0.25, null, null)));
 
         LevelChunkSection empty = mock(LevelChunkSection.class);
         when(empty.hasOnlyAir()).thenReturn(true);
@@ -259,7 +257,7 @@ class FrequencyMaterialTraversalTest {
             return pos.getX() == 32 ? Blocks.STONE.defaultBlockState() : Blocks.AIR.defaultBlockState();
         });
 
-        FrequencyMaterialRules.setEnvironmentLoss(0.25, 0.5);
+        FrequencyMaterialRules.replaceMaterials(java.util.List.of(), java.util.Map.of(FrequencyMaterialClassifier.AIR, new FrequencyMaterialRules.Properties(0.25, null, null)));
 
         Vec3 start = new Vec3(0.5, 64.5, 0.5);
         Vec3 end = new Vec3(33.5, 64.5, 0.5);
@@ -283,7 +281,7 @@ class FrequencyMaterialTraversalTest {
 
         when(chunk.getSections()).thenReturn(sections);
 
-        FrequencyMaterialRules.setEnvironmentLoss(0.25, 0.5);
+        FrequencyMaterialRules.replaceMaterials(java.util.List.of(), java.util.Map.of(FrequencyMaterialClassifier.AIR, new FrequencyMaterialRules.Properties(0.25, null, null)));
 
         Vec3 start = new Vec3(1.5, 64.5, 1.5);
         Vec3 end = new Vec3(17.5, 80.5, 17.5);
@@ -317,7 +315,7 @@ class FrequencyMaterialTraversalTest {
             return pos.getX() == 32 ? Blocks.STONE.defaultBlockState() : Blocks.AIR.defaultBlockState();
         });
 
-        FrequencyMaterialRules.setEnvironmentLoss(0.25, 0.5);
+        FrequencyMaterialRules.replaceMaterials(java.util.List.of(), java.util.Map.of(FrequencyMaterialClassifier.AIR, new FrequencyMaterialRules.Properties(0.25, null, null)));
 
         Vec3 start = new Vec3(0.0, 64.5, 0.5);
         Vec3 end = new Vec3(32.5, 64.5, 0.5);
@@ -350,7 +348,7 @@ class FrequencyMaterialTraversalTest {
             return pos.getX() == -1 ? Blocks.STONE.defaultBlockState() : Blocks.AIR.defaultBlockState();
         });
 
-        FrequencyMaterialRules.setEnvironmentLoss(0.25, 0.5);
+        FrequencyMaterialRules.replaceMaterials(java.util.List.of(), java.util.Map.of(FrequencyMaterialClassifier.AIR, new FrequencyMaterialRules.Properties(0.25, null, null)));
 
         Vec3 start = new Vec3(-32.0, 64.5, 0.5);
         Vec3 end = new Vec3(-0.5, 64.5, 0.5);

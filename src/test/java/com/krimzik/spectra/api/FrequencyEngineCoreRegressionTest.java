@@ -340,6 +340,34 @@ class FrequencyEngineCoreRegressionTest extends FrequencyEngineFixture {
     }
 
     @Test
+    void receptionOverloadsRejectInvalidRequestsConsistently() {
+        TestReceiver receiver = new TestReceiver(440.0, 0.0);
+        var registration = engine.registerReceiver(receiver);
+        com.krimzik.spectra.api.consumers.FrequencyReceptionConsumer individual = (emitter, signal, distance, amplitude, delay, phase) -> fail("Unexpected reception");
+        com.krimzik.spectra.api.consumers.FrequencyReceptionBatchConsumer batch = result -> fail("Unexpected reception");
+
+        try {
+            for (double range : new double[]{-1.0, Double.NaN, Double.POSITIVE_INFINITY}) {
+                assertThrows(IllegalArgumentException.class, () -> engine.receiveInRange(receiver, range, individual));
+                assertThrows(IllegalArgumentException.class, () -> engine.receiveInRange(receiver, range, batch));
+            }
+
+            for (TestReceiver invalid : List.of(new TestReceiver(0.0, 0.0), new TestReceiver(Double.NaN, 0.0), new TestReceiver(440.0, -1.0), new TestReceiver(440.0, Double.POSITIVE_INFINITY))) {
+                assertThrows(IllegalArgumentException.class, () -> engine.receiveInRange(invalid, 1.0, individual));
+                assertThrows(IllegalArgumentException.class, () -> engine.receiveInRange(invalid, 1.0, batch));
+            }
+
+            when(server.isSameThread()).thenReturn(false);
+            assertThrows(IllegalStateException.class, () -> engine.receiveInRange(receiver, 1.0, individual));
+            assertThrows(IllegalStateException.class, () -> engine.receiveInRange(receiver, 1.0, batch));
+        } finally {
+            when(server.isSameThread()).thenReturn(true);
+            assertEquals(0, engine.pendingReceptionBatchCount());
+            registration.close();
+        }
+    }
+
+    @Test
     void entitySamplingRejectsUnregisteredEmitter() {
         TestEmitter emitter = new TestEmitter(440.0);
         Entity entity = mock(Entity.class);

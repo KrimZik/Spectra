@@ -39,7 +39,6 @@ class FrequencyMaterialPathCacheTest {
 
     @BeforeEach
     void setup() {
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
         FrequencyMaterialRules.replaceOverrides(List.of());
         FrequencyMaterialAttenuation.setEnabled(true);
 
@@ -82,7 +81,6 @@ class FrequencyMaterialPathCacheTest {
     void cleanup() {
         cache.clear();
         FrequencyMaterialAttenuation.setEnabled(false);
-        FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
         FrequencyMaterialRules.replaceOverrides(List.of());
     }
 
@@ -121,7 +119,7 @@ class FrequencyMaterialPathCacheTest {
         cache.factor(start, end);
         cache.factor(start, end);
 
-        FrequencyMaterialRules.setEnvironmentLoss(0.25, 0.5);
+        FrequencyMaterialRules.replaceMaterials(List.of(), Map.of(FrequencyMaterialClassifier.AIR, new FrequencyMaterialRules.Properties(0.25, null, null)));
 
         double expected = FrequencyMaterialRules.amplitudeFactor(3.25);
 

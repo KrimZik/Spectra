@@ -1,5 +1,6 @@
 package com.krimzik.spectra.api.material;
 
+import com.krimzik.spectra.api.FrequencyEnvironmentalNoise;
 import com.krimzik.spectra.math.WavePathSolver;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -10,25 +11,23 @@ import net.neoforged.neoforge.common.ModConfigSpec;
 public final class FrequencyMaterialConfig {
     public static final ModConfigSpec SPEC;
     private static final ModConfigSpec.BooleanValue ENABLED;
-    private static final ModConfigSpec.DoubleValue AIR_LOSS;
-    private static final ModConfigSpec.DoubleValue WATER_LOSS;
 
     private static final ModConfigSpec.BooleanValue REFLECTION;
     private static final ModConfigSpec.IntValue MAX_REFLECTION_BOUNCES;
     private static final ModConfigSpec.BooleanValue MULTIPATHING;
     private static final ModConfigSpec.BooleanValue REFRACTION;
-    private static final ModConfigSpec.BooleanValue DIFFRACTION;
     private static final ModConfigSpec.IntValue MAX_PROPAGATION_PATHS;
 
     private static volatile boolean reflectionEnabled;
     private static volatile int maxReflectionBounces = 1;
     private static volatile boolean multipathingEnabled = true;
     private static volatile boolean refractionEnabled;
-    private static volatile boolean diffractionEnabled;
     private static volatile int maxPropagationPaths = 4;
 
     private static final int LOGICAL_PROCESSORS = Math.max(1, Runtime.getRuntime().availableProcessors());
-    private static final int DEFAULT_THREADS = Math.min(8, LOGICAL_PROCESSORS / 2);
+    private static final int DEFAULT_THREADS = Math.min(6, LOGICAL_PROCESSORS);
+    private static final ModConfigSpec.EnumValue<FrequencyEnvironmentalNoise> ENVIRONMENTAL_NOISE;
+    private static volatile FrequencyEnvironmentalNoise environmentalNoise = FrequencyEnvironmentalNoise.NORMAL;
 
     private static final ModConfigSpec.IntValue THREADS;
     private static volatile int workerThreads = DEFAULT_THREADS;
@@ -36,52 +35,47 @@ public final class FrequencyMaterialConfig {
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
 
-        builder.push("materials");
+        builder.comment("Signal attenuation through materials.").push("materials");
         ENABLED = builder
-                .comment("Enable material-dependent signal attenuation.")
+                .comment("Allow materials to weaken signals passing through them.")
                 .define("enabled", true);
-
-        AIR_LOSS = builder
-                .comment("Additional attenuation through air, in dB per block.")
-                .defineInRange("airLossDbPerMeter", 0.0, 0.0, 1000.0);
-
-        WATER_LOSS = builder
-                .comment("Attenuation through water, in dB per block.")
-                .defineInRange("waterLossDbPerMeter", 0.5, 0.0, 1000.0);
         builder.pop();
 
-        builder.push("waves");
-        builder.push("reflection");
+        builder.comment("How signals travel through the environment.").push("waves");
+        builder.comment("Signals bouncing off material surfaces.").push("reflection");
         REFLECTION = builder
-                .comment("Enable material boundary reflection and reflected signal paths.")
+                .comment("Allow signals to reflect off material surfaces.")
                 .define("reflectionEnabled", true);
         MAX_REFLECTION_BOUNCES = builder
-                .comment("Maximum consecutive reflections per path. Higher values increase CPU usage.")
+                .comment("Maximum reflections per path.")
                 .defineInRange("maxReflectionBounces", 1, 1, WavePathSolver.MAX_REFLECTION_BOUNCES);
         builder.pop();
 
-        builder.push("multipathing");
+        builder.comment("Signals traveling along multiple paths.").push("multipathing");
         MULTIPATHING = builder
-                .comment("Combine multiple propagation paths. Disabling this uses only the direct path.")
+                .comment("Combine signals arriving along multiple paths.")
                 .define("multipathingEnabled", true);
         MAX_PROPAGATION_PATHS = builder
-                .comment("Maximum number of paths per transmitter and receiver, including the direct path. Higher values use more CPU.")
+                .comment("Maximum paths per received signal.")
                 .defineInRange("maxPropagationPaths", 4, 2, 8);
         builder.pop();
 
+        builder.comment("Signals bending at material boundaries.").push("refraction");
         REFRACTION = builder
-                .comment("Enable refraction.")
+                .comment("Allow signals to bend at material boundaries.")
                 .define("refractionEnabled", true);
-
-        DIFFRACTION = builder
-                .comment("Enable diffraction.")
-                .define("diffractionEnabled", true);
-
+        builder.pop();
         builder.pop();
 
-        builder.push("performance");
+        builder.comment("Noise affecting signal reception.").push("reception");
+        ENVIRONMENTAL_NOISE = builder
+                .comment("Environmental noise level. Higher noise makes signals harder to receive.")
+                .defineEnum("environmentalNoise", FrequencyEnvironmentalNoise.NORMAL);
+        builder.pop();
+
+        builder.comment("Background processing settings.").push("performance");
         THREADS = builder
-                .comment("Maximum threads allocated. Set to 0 to disable background processing.")
+                .comment("Maximum background worker threads. 0 disables background processing.")
                 .defineInRange("workerThreads", DEFAULT_THREADS, 0, LOGICAL_PROCESSORS);
         builder.pop();
 
@@ -98,8 +92,8 @@ public final class FrequencyMaterialConfig {
         return refractionEnabled;
     }
 
-    public static boolean diffractionEnabled() {
-        return diffractionEnabled;
+    public static FrequencyEnvironmentalNoise environmentalNoise() {
+        return environmentalNoise;
     }
 
     public static int maxReflectionBounces() {
@@ -136,12 +130,12 @@ public final class FrequencyMaterialConfig {
     private static void onUnloading(ModConfigEvent.Unloading event) {
         if (event.getConfig().getSpec() == SPEC) {
             FrequencyMaterialAttenuation.setEnabled(false);
-            FrequencyMaterialRules.setEnvironmentLoss(0.0, 0.5);
-            reflectionEnabled = true;
+
+            reflectionEnabled = false;
             maxReflectionBounces = 1;
             multipathingEnabled = true;
-            refractionEnabled = true;
-            diffractionEnabled = true;
+            refractionEnabled = false;
+            environmentalNoise = FrequencyEnvironmentalNoise.NORMAL;
             maxPropagationPaths = 4;
             workerThreads = DEFAULT_THREADS;
         }
@@ -149,14 +143,13 @@ public final class FrequencyMaterialConfig {
 
     private static void apply(ModConfigEvent event) {
         if (event.getConfig().getSpec() == SPEC) {
-            FrequencyMaterialRules.setEnvironmentLoss(AIR_LOSS.get(), WATER_LOSS.get());
             FrequencyMaterialAttenuation.setEnabled(ENABLED.get());
 
             reflectionEnabled = REFLECTION.get();
             maxReflectionBounces = MAX_REFLECTION_BOUNCES.get();
             multipathingEnabled = MULTIPATHING.get();
             refractionEnabled = REFRACTION.get();
-            diffractionEnabled = DIFFRACTION.get();
+            environmentalNoise = ENVIRONMENTAL_NOISE.get();
             maxPropagationPaths = MAX_PROPAGATION_PATHS.get();
             workerThreads = THREADS.get();
         }

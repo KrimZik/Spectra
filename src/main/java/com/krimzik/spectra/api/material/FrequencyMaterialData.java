@@ -38,10 +38,11 @@ public final class FrequencyMaterialData extends SimpleJsonResourceReloadListene
 
             Double loss = optionalNumber(object, "db_loss");
             Double speed = optionalNumber(object, "speed_mps");
+            Double speedFactor = optionalNumber(object, "speed_factor");
             Double impedance = optionalNumber(object, "impedance");
             FrequencyMaterialFrequencyCurve frequencyScaling = optionalFrequencyScaling(object);
 
-            if (material == null && (speed != null || impedance != null || frequencyScaling != null)) {
+            if (material == null && (speed != null || speedFactor != null || impedance != null || frequencyScaling != null)) {
                 throw new IllegalArgumentException("Wave properties require a material in " + entry.getKey());
             }
 
@@ -49,8 +50,8 @@ public final class FrequencyMaterialData extends SimpleJsonResourceReloadListene
                 throw new IllegalArgumentException("Missing material or block/tag in " + entry.getKey());
             }
 
-            if (material != null && (loss != null || speed != null || impedance != null || frequencyScaling != null)) {
-                FrequencyMaterialRules.Properties properties = new FrequencyMaterialRules.Properties(loss, speed, impedance, frequencyScaling);
+            if (material != null && (loss != null || speed != null || speedFactor != null || impedance != null || frequencyScaling != null)) {
+                FrequencyMaterialRules.Properties properties = new FrequencyMaterialRules.Properties(loss, speed, impedance, frequencyScaling, speedFactor);
                 definitions.merge(material, properties, FrequencyMaterialRules.Properties::merge);
             }
 

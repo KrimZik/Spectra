@@ -18,6 +18,8 @@ final class FrequencyMaterialCaptureProfile implements AutoCloseable {
     int chunkLookups;
     int missingChunks;
     int sectionRequests;
+    int sharedSectionReuses;
+    int sharedSnapshotReuses;
     int freshSnapshots;
     int uniformSnapshots;
     int classifiedStates;
@@ -43,6 +45,6 @@ final class FrequencyMaterialCaptureProfile implements AutoCloseable {
     }
 
     String summary() {
-        return String.format(Locale.ROOT, "chunkLookups=%d missingChunks=%d sectionRequests=%d freshSnapshots=%d cachedSnapshots=%d airSections=%d uniformSnapshots=%d classifiedStates=%d builderSetupMs=%.3f coverageMs=%.3f chunkLookupMs=%.3f sectionAccessMs=%.3f paletteCopyMs=%.3f paletteEnumerationMs=%.3f classificationMs=%.3f sectionSummaryMs=%.3f freezeMs=%.3f cacheValidationMs=%.3f", chunkLookups, missingChunks, sectionRequests, freshSnapshots, Math.max(0, sectionRequests - freshSnapshots), airSections, uniformSnapshots, classifiedStates, builderSetupNanos * 1.0e-6, coverageNanos * 1.0e-6, chunkLookupNanos * 1.0e-6, sectionAccessNanos * 1.0e-6, copyNanos * 1.0e-6, Math.max(0L, paletteNanos - classificationNanos) * 1.0e-6, classificationNanos * 1.0e-6, summaryNanos * 1.0e-6, freezeNanos * 1.0e-6, validationNanos * 1.0e-6);
+        return String.format(Locale.ROOT, "chunkLookups=%d missingChunks=%d sectionRequests=%d sharedSectionReuses=%d sharedSnapshotReuses=%d freshSnapshots=%d cachedSnapshots=%d airSections=%d uniformSnapshots=%d classifiedStates=%d builderSetupMs=%.3f coverageMs=%.3f chunkLookupMs=%.3f sectionAccessMs=%.3f paletteCopyMs=%.3f paletteEnumerationMs=%.3f classificationMs=%.3f sectionSummaryMs=%.3f freezeMs=%.3f cacheValidationMs=%.3f", chunkLookups, missingChunks, sectionRequests, sharedSectionReuses, sharedSnapshotReuses, freshSnapshots, Math.max(0, sectionRequests - freshSnapshots), airSections, uniformSnapshots, classifiedStates, builderSetupNanos * 1.0e-6, coverageNanos * 1.0e-6, chunkLookupNanos * 1.0e-6, sectionAccessNanos * 1.0e-6, copyNanos * 1.0e-6, Math.max(0L, paletteNanos - classificationNanos) * 1.0e-6, classificationNanos * 1.0e-6, summaryNanos * 1.0e-6, freezeNanos * 1.0e-6, validationNanos * 1.0e-6);
     }
 }
