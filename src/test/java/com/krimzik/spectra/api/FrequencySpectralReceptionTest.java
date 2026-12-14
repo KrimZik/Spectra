@@ -142,6 +142,28 @@ class FrequencySpectralReceptionTest {
         verify(capture, never()).forEachStationarySpectralComponent(any(), any(), any(), any(), anyInt(), any());
     }
     @Test
+    void optedInDiffractionUsesSpectralSelectionWithoutRepeatingReflection() {
+        var capture = mock(WaveReceptionReflection.Capture.class);
+        var surfaces = WavePathSolver.prepareSurfaces(List.of());
+        when(capture.diffractionEnabled()).thenReturn(true);
+        doAnswer(invocation -> {
+            java.util.function.DoublePredicate matches = invocation.getArgument(5);
+            WaveReceptionReflection.Capture.SpectralComponent consumer = invocation.getArgument(6);
+            assertFalse(matches.test(900));
+            assertTrue(matches.test(950));
+            consumer.accept(950, 0.1, 0.05, 0.3);
+            return true;
+        }).when(capture).forEachReceptionDiffractionComponent(eq(TX), eq(RX), eq(SIGNAL), eq(2), eq(true), any(), any());
+        var wave = FrequencySpectralReception.evaluate(SIGNAL, 123, TX, RX, 950, 0, 0, 0.2, DELAY, 900, capture, surfaces, 2, true);
+        assertTrue(wave.matched());
+        assertEquals(1, wave.components().size());
+        assertEquals(950, wave.components().getFirst().frequency(), 0.0);
+        assertEquals(0.1, wave.amplitude(), 1.0e-15);
+        verify(capture, never()).forEachJointSpectralComponent(any(), any(), any(), any(), anyInt(), any(), any());
+        verify(capture, never()).forEachSpectralComponent(any(), any(), any(), any(), anyInt(), any(), any());
+    }
+
+    @Test
     void jointSpectralArrivalCanMatchWhenDirectArrivalIsRejected() {
         var surfaces = WavePathSolver.prepareSurfaces(List.of(new WavePathSolver.Surface(new WavePathGeometry.Point(0, 1, 0), new WavePathGeometry.Point(0, 1, 0), new WavePathGeometry.Point(1, 0, 0), new WavePathGeometry.Point(0, 0, 1), 4, 4, 0.8)));
         var capture = mock(WaveReceptionReflection.Capture.class);

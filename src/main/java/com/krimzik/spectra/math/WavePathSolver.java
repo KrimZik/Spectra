@@ -253,6 +253,55 @@ public final class WavePathSolver {
 
         public Surface jointPlaneReference(int index) { return planes[index].reference; }
 
+        public double jointPlaneMaximumCoefficient(int index) { return planes[index].maximumCoefficient; }
+
+        public boolean jointEdgeMayReflect(int index, double mx, double my, double mz, double sourceSide, double nx, double ny, double nz, WavePathGeometry.Point start, WavePathGeometry.Point end) {
+            Plane plane = planes[index];
+            var center = plane.reference.center();
+            double sign = sourceSide > 0.0 ? 1.0 : -1.0;
+            double a = sign * Math.fma(start.x() - center.x(), nx, Math.fma(start.y() - center.y(), ny, (start.z() - center.z()) * nz));
+            double b = sign * Math.fma(end.x() - center.x(), nx, Math.fma(end.y() - center.y(), ny, (end.z() - center.z()) * nz));
+            double source = Math.abs(sourceSide);
+            if (!(source >= 0.01 && source <= 1e7 && Math.abs(mx) <= 1e7 && Math.abs(my) <= 1e7 && Math.abs(mz) <= 1e7 && Math.abs(start.x()) <= 1e7 && Math.abs(start.y()) <= 1e7 && Math.abs(start.z()) <= 1e7 && Math.abs(end.x()) <= 1e7 && Math.abs(end.y()) <= 1e7 && Math.abs(end.z()) <= 1e7)) return true;
+            if (Math.max(a, b) < -0.01) return false;
+            if (Math.min(a, b) < 0.01) return true;
+            double t1 = source / (source + a), t2 = source / (source + b);
+            double x1 = Math.fma(start.x() - mx, t1, mx), y1 = Math.fma(start.y() - my, t1, my), z1 = Math.fma(start.z() - mz, t1, mz);
+            double x2 = Math.fma(end.x() - mx, t2, mx), y2 = Math.fma(end.y() - my, t2, my), z2 = Math.fma(end.z() - mz, t2, mz);
+            double margin = 0.01 + 1e-4 * Math.max(start.distanceTo(end), Math.max(Math.abs(mx - x1) + Math.abs(my - y1) + Math.abs(mz - z1), Math.abs(mx - x2) + Math.abs(my - y2) + Math.abs(mz - z2))) / Math.min(source, Math.min(a, b));
+            if (plane.axis >= 0) {
+                double u1 = tangentU(plane.axis, x1, y1, z1), u2 = tangentU(plane.axis, x2, y2, z2);
+                double v1 = tangentV(plane.axis, x1, y1, z1), v2 = tangentV(plane.axis, x2, y2, z2);
+                return !outsideEdgeProjection(u1, u2, plane.minU, plane.maxU, margin) && !outsideEdgeProjection(v1, v2, plane.minV, plane.maxV, margin);
+            }
+            var bounds = plane.generalBounds;
+            return bounds == null || !outsideEdgeProjection(x1, x2, bounds[0], bounds[3], margin) && !outsideEdgeProjection(y1, y2, bounds[1], bounds[4], margin) && !outsideEdgeProjection(z1, z2, bounds[2], bounds[5], margin);
+        }
+
+        public boolean jointBendMayReflect(int index, double mx, double my, double mz, double sourceSide, double nx, double ny, double nz, double ex, double ey, double ez) {
+            Plane plane = planes[index];
+            var center = plane.reference.center();
+            double sign = sourceSide > 0.0 ? 1.0 : -1.0;
+            double side = sign * Math.fma(ex - center.x(), nx, Math.fma(ey - center.y(), ny, (ez - center.z()) * nz));
+            double source = Math.abs(sourceSide);
+            if (!(source >= 0.01 && source <= 1e7 && Math.abs(mx) <= 1e7 && Math.abs(my) <= 1e7 && Math.abs(mz) <= 1e7 && Math.abs(ex) <= 1e7 && Math.abs(ey) <= 1e7 && Math.abs(ez) <= 1e7)) return true;
+            if (side < -0.01) return false;
+            if (side < 0.01) return true;
+            double t = source / (source + side);
+            double x = Math.fma(ex - mx, t, mx), y = Math.fma(ey - my, t, my), z = Math.fma(ez - mz, t, mz);
+            double margin = 0.01 + 1e-4 * (Math.abs(mx - x) + Math.abs(my - y) + Math.abs(mz - z)) / Math.min(source, side);
+            if (plane.axis >= 0) {
+                double u = tangentU(plane.axis, x, y, z), v = tangentV(plane.axis, x, y, z);
+                return !(u < plane.minU - margin || u > plane.maxU + margin || v < plane.minV - margin || v > plane.maxV + margin);
+            }
+            var bounds = plane.generalBounds;
+            return bounds == null || !(x < bounds[0] - margin || x > bounds[3] + margin || y < bounds[1] - margin || y > bounds[4] + margin || z < bounds[2] - margin || z > bounds[5] + margin);
+        }
+
+        private static boolean outsideEdgeProjection(double first, double second, double min, double max, double margin) {
+            return Math.max(first, second) < min - margin || Math.min(first, second) > max + margin;
+        }
+
         public IndexedSurface jointFaceAt(int index, double x, double y, double z) {
             Plane plane = planes[index];
             if (Math.abs(side(x, y, z, plane.reference)) > 1.0e-8) return null;
@@ -1506,13 +1555,16 @@ public final class WavePathSolver {
         private final double[] box = new double[6];
         private final double[] mirroredBox = new double[6];
         private static final int REGIONAL_PLANS = 32;
-        private static final double REGIONAL_SIZE = 2.0;
+        private static final double REGIONAL_SIZE = 2.0, FINE_REGIONAL_SIZE = 0.25;
         private static final class RegionalPlan {
             final double[] source = new double[6], receiver = new double[6];
             final double[][] firstImages = new double[16][6];
             final double[][] lastTargets = new double[16][6];
             final int[] masks = new int[16 * 16];
             final boolean[] ready = new boolean[16 * 16];
+            final int[] secondMasks = new int[16], doubleMasks = new int[16];
+            int firstMask, singleMask;
+            boolean prefixesReady, fine;
             WavePathGeometry.Point firstSource;
             boolean shared;
             byte empty;
@@ -1522,6 +1574,9 @@ public final class WavePathSolver {
         private final RegionalPlan[] regionalPlans = new RegionalPlan[REGIONAL_PLANS];
         private java.lang.ref.WeakReference<PreparedSurfaces> regionalSurfaces;
         private RegionalPlan regionalPlan;
+        private long previousFineRegion;
+        private int fineRegionVisits;
+        private boolean finePrefixActive;
         private final double[] regionalSecond = new double[6], regionalThird = new double[6], regionalTarget = new double[6];
         private static final int BEAM_REGIONS = 16;
         private static final double BEAM_REGION_SIZE = 2.0;
@@ -1637,6 +1692,7 @@ public final class WavePathSolver {
             beamPlanes = null;
             regionSlot = -1;
             regionalPlan = null;
+            finePrefixActive = false;
             if (!surfaces.receiverMaskEligible || activeGroup != null && activeGroup.jointOnly) activeGroup = null;
             if (!surfaces.supportsImageReuse()) return;
             if (imageSurfaces == null || imageSurfaces.get() != surfaces || !source.equals(imageSource)) {
@@ -1650,6 +1706,11 @@ public final class WavePathSolver {
                 consecutiveCostlyPairs = 0;
                 advanceImageEpoch();
                 activeGroup = null;
+                if (surfaces.planes.length >= 8 && surfaces.regionalVisibilityEligible && surfaces.beamGeometryEligible && maxBounces == 3 && limit >= 3 && Math.abs(source.x()) <= BEAM_LIMIT && Math.abs(source.y()) <= BEAM_LIMIT && Math.abs(source.z()) <= BEAM_LIMIT && Math.abs(receiver.x()) <= BEAM_LIMIT && Math.abs(receiver.y()) <= BEAM_LIMIT && Math.abs(receiver.z()) <= BEAM_LIMIT) {
+                    selectRegionalPlan(surfaces, true);
+                    if (regionalPlan != null && regionalPlan.fine) enableImageReuse(surfaces.planes, surfaces);
+                    else regionalPlan = null;
+                }
                 return;
             }
 
@@ -1670,7 +1731,7 @@ public final class WavePathSolver {
                     if (profile != null) profile.largeSelectionHits++;
                 } else activeGroup = null;
             } else activeGroup = null;
-            if (surfaces.regionalVisibilityEligible && reuseBeams && maxBounces == 3 && limit >= 3) selectRegionalPlan(surfaces);
+            if (surfaces.regionalVisibilityEligible && reuseBeams && maxBounces == 3 && limit >= 3) selectRegionalPlan(surfaces, false);
         }
 
         private void enableImageReuse(Plane[] planes, PreparedSurfaces surfaces) {
@@ -1898,33 +1959,57 @@ public final class WavePathSolver {
             enableImageReuse(mappedPlanes, null);
         }
 
-        private static double regionalCell(double x) {
-            return Math.floor(x / REGIONAL_SIZE) * REGIONAL_SIZE;
+        private static double regionalCell(double x, boolean fine) {
+            return fine ? Math.floor(x / FINE_REGIONAL_SIZE + 0.5) * FINE_REGIONAL_SIZE - FINE_REGIONAL_SIZE * 0.5 : Math.floor(x / REGIONAL_SIZE) * REGIONAL_SIZE;
         }
 
-        private static void regionalBox(double[] b, double x, double y, double z) {
+        private static void regionalBox(double[] b, double x, double y, double z, double size) {
             b[0] = x; b[1] = y; b[2] = z;
-            b[3] = x + REGIONAL_SIZE; b[4] = y + REGIONAL_SIZE; b[5] = z + REGIONAL_SIZE;
+            b[3] = x + size; b[4] = y + size; b[5] = z + size;
         }
 
-        private void selectRegionalPlan(PreparedSurfaces surfaces) {
+        private static long regionalHash(double sx, double sy, double sz, double rx, double ry, double rz, double scale, double bias) {
+            long hash = 0x9e3779b97f4a7c15L;
+            hash = (hash ^ (long) (sx * scale + bias)) * 0xbf58476d1ce4e5b9L;
+            hash = (hash ^ (long) (sy * scale + bias)) * 0xbf58476d1ce4e5b9L;
+            hash = (hash ^ (long) (sz * scale + bias)) * 0xbf58476d1ce4e5b9L;
+            hash = (hash ^ (long) (rx * scale + bias)) * 0xbf58476d1ce4e5b9L;
+            return ((hash ^ (long) (ry * scale + bias)) * 0xbf58476d1ce4e5b9L ^ (long) (rz * scale + bias)) * 0xbf58476d1ce4e5b9L;
+        }
+
+        private void selectRegionalPlan(PreparedSurfaces surfaces, boolean fineOnly) {
             if (regionalSurfaces == null || regionalSurfaces.get() != surfaces) {
                 regionalSurfaces = new java.lang.ref.WeakReference<>(surfaces);
                 for (RegionalPlan p : regionalPlans) if (p != null) p.used = false;
+                fineRegionVisits = 0;
             }
-            double sx = regionalCell(transmitter.x()), sy = regionalCell(transmitter.y()), sz = regionalCell(transmitter.z());
-            double rx = regionalCell(receiver.x()), ry = regionalCell(receiver.y()), rz = regionalCell(receiver.z());
-            long hash = 0x9e3779b97f4a7c15L;
-            hash = (hash ^ (long) sx) * 0xbf58476d1ce4e5b9L;
-            hash = (hash ^ (long) sy) * 0xbf58476d1ce4e5b9L;
-            hash = (hash ^ (long) sz) * 0xbf58476d1ce4e5b9L;
-            hash = (hash ^ (long) rx) * 0xbf58476d1ce4e5b9L;
-            hash = (hash ^ (long) ry) * 0xbf58476d1ce4e5b9L;
-            hash = (hash ^ (long) rz) * 0xbf58476d1ce4e5b9L;
+            double sx, sy, sz, rx, ry, rz;
+            long hash;
+            if (surfaces.planes.length >= 8) {
+                sx = regionalCell(transmitter.x(), true); sy = regionalCell(transmitter.y(), true); sz = regionalCell(transmitter.z(), true);
+                rx = regionalCell(receiver.x(), true); ry = regionalCell(receiver.y(), true); rz = regionalCell(receiver.z(), true);
+                hash = regionalHash(sx, sy, sz, rx, ry, rz, 4.0, -0.5);
+                if (hash == previousFineRegion) fineRegionVisits = Math.min(64, fineRegionVisits + 1);
+                else { previousFineRegion = hash; fineRegionVisits = 1; }
+                if (fineRegionVisits >= 8) {
+                    selectRegionalCell(surfaces, sx, sy, sz, rx, ry, rz, hash, true);
+                    return;
+                }
+            }
+
+            if (fineOnly) return;
+            sx = regionalCell(transmitter.x(), false); sy = regionalCell(transmitter.y(), false); sz = regionalCell(transmitter.z(), false);
+            rx = regionalCell(receiver.x(), false); ry = regionalCell(receiver.y(), false); rz = regionalCell(receiver.z(), false);
+            hash = regionalHash(sx, sy, sz, rx, ry, rz, 1.0, 0.0);
+            selectRegionalCell(surfaces, sx, sy, sz, rx, ry, rz, hash, false);
+        }
+
+        private void selectRegionalCell(PreparedSurfaces surfaces, double sx, double sy, double sz, double rx, double ry, double rz, long hash, boolean fine) {
+            double size = fine ? FINE_REGIONAL_SIZE : REGIONAL_SIZE;
             int slot = (int) (hash ^ (hash >>> 32)) & (REGIONAL_PLANS - 1);
             RegionalPlan p = regionalPlans[slot];
-            if (p != null && p.used && p.source[0] == sx && p.source[1] == sy && p.source[2] == sz && p.receiver[0] == rx && p.receiver[1] == ry && p.receiver[2] == rz) {
-                if (!p.shared && p.visits < Integer.MAX_VALUE && ++p.visits >= 64 && !transmitter.equals(p.firstSource)) {
+            if (p != null && p.used && p.fine == fine && p.source[0] == sx && p.source[1] == sy && p.source[2] == sz && p.receiver[0] == rx && p.receiver[1] == ry && p.receiver[2] == rz) {
+                if (!p.shared && p.visits < Integer.MAX_VALUE && ++p.visits >= (fine ? 8 : 64) && (fine || !transmitter.equals(p.firstSource))) {
                     p.shared = true;
                     for (int k = 0; k < surfaces.planes.length; k++) {
                         System.arraycopy(p.source, 0, p.firstImages[k], 0, 6);
@@ -1937,11 +2022,13 @@ public final class WavePathSolver {
                 return;
             }
             if (p == null) regionalPlans[slot] = p = new RegionalPlan();
-            regionalBox(p.source, sx, sy, sz);
-            regionalBox(p.receiver, rx, ry, rz);
+            regionalBox(p.source, sx, sy, sz, size);
+            regionalBox(p.receiver, rx, ry, rz, size);
+            p.fine = fine;
             p.firstSource = transmitter;
             p.shared = false;
             p.empty = 0;
+            p.prefixesReady = false;
             p.visits = 1;
             p.used = true;
             Arrays.fill(p.ready, false);
@@ -2016,6 +2103,30 @@ public final class WavePathSolver {
             return plan.masks[key];
         }
 
+        private void regionalPrefixes(RegionalPlan plan) {
+            if (plan.prefixesReady) return;
+            int n = beamPlanes.length;
+            int firstMask = 0, singleMask = 0;
+            for (int first = 0; first < n; first++) {
+                if (!missesRegionalBeam(beamPlanes[first], plan.firstImages[first], plan.receiver)) singleMask |= 1 << first;
+                int secondMask = 0, doubleMask = 0;
+                for (int second = 0; second < n; second++) {
+                    if (first == second) continue;
+                    int thirdMask = regionalMask(plan, first, second);
+                    System.arraycopy(plan.firstImages[first], 0, regionalSecond, 0, 6);
+                    reflectBox(regionalSecond, beamPlanes[second]);
+                    if (!missesRegionalBeam(beamPlanes[second], regionalSecond, plan.receiver) && !missesRegionalBeam(beamPlanes[first], plan.firstImages[first], plan.lastTargets[second])) doubleMask |= 1 << second;
+                    if (thirdMask != 0) secondMask |= 1 << second;
+                }
+                plan.doubleMasks[first] = doubleMask;
+                plan.secondMasks[first] = secondMask | doubleMask;
+                if (plan.secondMasks[first] != 0) firstMask |= 1 << first;
+            }
+            plan.firstMask = firstMask;
+            plan.singleMask = singleMask;
+            plan.prefixesReady = true;
+        }
+
         private int regionalChildren(int available) {
             if (available == 0 || regionalPlan == null) return available;
             int first = imageKeys[0], second = imageKeys[1] % cacheStride;
@@ -2027,6 +2138,13 @@ public final class WavePathSolver {
         private boolean emptyRegionalSearch() {
             var plan = regionalPlan;
             if (plan == null) return false;
+            if (plan.fine && geometryTrace == null && emptyProofTrace == null) {
+                regionalPrefixes(plan);
+                finePrefixActive = true;
+                if ((plan.singleMask | plan.firstMask) != 0) return false;
+                if (cacheProfile != null) cacheProfile.regionalEmptyHits++;
+                return true;
+            }
             if (plan.empty == 0) {
                 plan.empty = 1;
                 int n = beamPlanes.length;
@@ -2049,9 +2167,11 @@ public final class WavePathSolver {
         }
 
         private void selectBeamRegion() {
-            double x = Math.floor(receiver.x() / BEAM_REGION_SIZE) * BEAM_REGION_SIZE;
-            double y = Math.floor(receiver.y() / BEAM_REGION_SIZE) * BEAM_REGION_SIZE;
-            double z = Math.floor(receiver.z() / BEAM_REGION_SIZE) * BEAM_REGION_SIZE;
+            boolean fine = !cardinalBeams && fineRegionVisits >= 8;
+            double size = fine ? FINE_REGIONAL_SIZE : BEAM_REGION_SIZE;
+            double x = fine ? regionalCell(receiver.x(), true) : Math.floor(receiver.x() / size) * size;
+            double y = fine ? regionalCell(receiver.y(), true) : Math.floor(receiver.y() / size) * size;
+            double z = fine ? regionalCell(receiver.z(), true) : Math.floor(receiver.z() / size) * size;
             int free = -1;
             for (int i = 0; i < BEAM_REGIONS; i++) {
                 if (regionEpoch[i] != imageEpoch) { if (free < 0) free = i; continue; }
@@ -2063,7 +2183,7 @@ public final class WavePathSolver {
             regionEpoch[free] = imageEpoch;
             double[] b = regionBounds[free];
             b[0] = x; b[1] = y; b[2] = z;
-            b[3] = x + BEAM_REGION_SIZE; b[4] = y + BEAM_REGION_SIZE; b[5] = z + BEAM_REGION_SIZE;
+            b[3] = x + size; b[4] = y + size; b[5] = z + size;
         }
 
         private static void reflectBox(double[] b, Plane plane) {
@@ -2080,10 +2200,13 @@ public final class WavePathSolver {
             int key = imageKeys[1];
             if (regionStamps[regionSlot][key] == imageEpoch) return regionMasks[regionSlot][key];
             if (beamPlanes == null) return mask;
-            mask = regionalChildren(mask);
             if (profile != null) profile.regionPlans++;
             int result = 0;
             double[] cell = regionBounds[regionSlot];
+            if (regionalPlan != null) {
+                double[] shared = regionalPlan.receiver;
+                if (cell[0] >= shared[0] && cell[1] >= shared[1] && cell[2] >= shared[2] && cell[3] <= shared[3] && cell[4] <= shared[4] && cell[5] <= shared[5]) mask = regionalChildren(mask);
+            }
             for (int remaining = mask; remaining != 0; remaining &= remaining - 1) {
                 int p = Integer.numberOfTrailingZeros(remaining);
                 Plane next = beamPlanes[p];
@@ -2311,7 +2434,7 @@ public final class WavePathSolver {
                 singleReceiverSides[planeIndex] = receiverSide;
             }
             geometryKey = geometryTrace == null ? -1 : planeIndex;
-            evaluate(1, plane.maximumCoefficient, receiverSide);
+            if (!finePrefixActive || (regionalPlan.singleMask & 1 << planeIndex) != 0) evaluate(1, plane.maximumCoefficient, receiverSide);
         }
 
         void multiple(Plane[] planes) {
@@ -2442,6 +2565,14 @@ public final class WavePathSolver {
             int same = previousSlot < 0 ? 0 : 1 << previousSlot;
             available &= ~same;
             if (profile != null) { profile.branches += count; if (same != 0) profile.samePlaneRejected++; }
+            if (finePrefixActive) {
+                int mask = depth == 0 ? regionalPlan.firstMask : depth == 1 ? regionalPlan.secondMasks[imageKeys[0]] : regionalMask(regionalPlan, imageKeys[0], imageKeys[1] % cacheStride);
+                int allowed = available & selectedMask(mask, cacheStride);
+                int pruned = Integer.bitCount(available & ~allowed);
+                if (profile != null) profile.regionRejected += pruned;
+                if (cacheProfile != null) cacheProfile.regionalPruned += pruned;
+                return allowed;
+            }
             if (depth == 0) return available;
             int initial = available;
             if (depth == 2 && traceRanked && !recordGeometry) {
@@ -2528,7 +2659,7 @@ public final class WavePathSolver {
                 if (depth == 0) firstSlot = p;
                 sequence[depth] = plane;
                 image(plane, planeIndices[p], depth);
-                if (depth > 0) evaluate(depth + 1, bound, receiverSides[p]);
+                if (depth > 0 && (depth != 1 || !finePrefixActive || (regionalPlan.doubleMasks[imageKeys[0]] & 1 << planeIndices[p]) != 0)) evaluate(depth + 1, bound, receiverSides[p]);
                 if (depth + 1 < maxBounces) extend(count, depth + 1, bound, p);
             }
         }
@@ -2549,7 +2680,7 @@ public final class WavePathSolver {
                 if (depth == 0) firstSlot = p;
                 sequence[depth] = plane;
                 image(plane, planeIndices[p], depth);
-                if (depth > 0) evaluate(depth + 1, bound, receiverSides[p]);
+                if (depth > 0 && (depth != 1 || !finePrefixActive || (regionalPlan.doubleMasks[imageKeys[0]] & 1 << planeIndices[p]) != 0)) evaluate(depth + 1, bound, receiverSides[p]);
                 if (depth + 1 < maxBounces) extendBounded(count, depth + 1, bound, lower, p);
             }
         }

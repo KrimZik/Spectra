@@ -1,6 +1,7 @@
 package com.krimzik.spectra.api;
 
 import com.krimzik.spectra.math.FrequencyMath;
+import com.krimzik.spectra.math.WaveDoubleKnifeEdge;
 import org.junit.jupiter.api.Test;
 
 import java.util.Random;
@@ -8,6 +9,124 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.*;
 
 class FrequencyBroadbandReceptionTest {
+    @Test
+    void movingVariablePathsAgreeWithConstantAnalyticIntegration() {
+        var random = new Random(517);
+        for (int i = 0; i < 256; i++) {
+            double carrier = 1000.0, width = 200.0, center = 1000.0 + random.nextDouble() * 200.0 - 100.0;
+            double bandwidth = 20.0 + random.nextDouble() * 200.0, skirt = random.nextDouble() * 30.0;
+            var signal = new FrequencySignal(carrier, 1.0, 0.0, 300.0, width);
+            FrequencyBroadbandReception.MovingPathSampler sampler = (hz, paths) -> {
+                paths.add(hz * 1.02, 0.5, 0.01, 0.3);
+                paths.add(hz * 1.02, 0.2, 0.012, 0.7);
+                paths.add(hz * 0.97, 0.3, 0.02, -0.1);
+            };
+            var expected = FrequencyBroadbandReception.evaluateMoving(signal, center, bandwidth, skirt, null, sampler);
+            var actual = FrequencyBroadbandReception.evaluateMovingVariable(signal, center, bandwidth, skirt, null, sampler);
+            assertEquals(expected.matched(), actual.matched());
+            assertEquals(expected.amplitude(), actual.amplitude(), 1.0e-12);
+        }
+    }
+
+    @Test
+    void movingVariablePathsResampleMembershipAndPhaseAcrossTheBand() {
+        var signal = new FrequencySignal(1000.0, 1.0, 0.0, 300.0, 200.0);
+        double center = 1017.0, bandwidth = 140.0, skirt = 19.0;
+        var result = FrequencyBroadbandReception.evaluateMovingVariable(signal, center, bandwidth, skirt, null, (hz, paths) -> {
+            paths.add(hz * 1.02, 0.5, 0.01, 0.0);
+            if (hz > 1013.5) paths.add(hz * 0.97, 0.2, 0.015, 0.3);
+            paths.add(hz * 1.02, 0.2 + 0.1 * (hz - 1000.0) / 100.0, 0.01, (hz - 1000.0) * 0.005);
+        });
+        double expected = 0.0;
+        int steps = 200000;
+        for (int i = 0; i < steps; i++) {
+            double hz = 900.0 + 200.0 * (i + 0.5) / steps, amplitude = 0.2 + 0.1 * (hz - 1000.0) / 100.0;
+            double same = 0.25 + amplitude * amplitude + amplitude * Math.cos((hz - 1000.0) * 0.005);
+            expected += same * FrequencySpectrum.filterGain(hz * 1.02 - center, bandwidth, skirt);
+            if (hz > 1013.5) expected += 0.04 * FrequencySpectrum.filterGain(hz * 0.97 - center, bandwidth, skirt);
+        }
+        assertTrue(result.matched());
+        assertEquals(2, result.center().count());
+        assertEquals(expected / steps, result.amplitude() * result.amplitude(), expected / steps * 1.0e-4);
+    }
+
+    @Test
+    void movingVariablePathsUseTheCoupledComplexFieldAtEachFrequency() {
+        double carrier = 915000000.0, speed = 299792458.0, delay = 145.05 / speed;
+        var field = new double[3];
+        double scale = 1.0000001;
+        for (double width : new double[]{1000000.0, 20000000.0, 100000000.0}) {
+            var signal = new FrequencySignal(carrier, 1.0, 0.31, speed, width);
+            var result = FrequencyBroadbandReception.evaluateMovingVariable(signal, carrier * scale, width * scale, 0.0, null, (hz, paths) -> {
+                assertTrue(WaveDoubleKnifeEdge.evaluateProjectedProfile(40.0, 50.0, 55.0, 1.0, 1.2, 0.4, speed / (hz * 1.00000005), 0.0, field));
+                paths.add(hz * scale, 0.0005, 145.0 / speed, signal.phaseRadians());
+                paths.add(hz * scale, Math.hypot(field[0], field[1]) / 145.0, delay, signal.phaseRadians() + Math.atan2(field[1], field[0]));
+            });
+            double expected = 0.0;
+            int steps = 16384;
+            for (int i = 0; i < steps; i++) {
+                double hz = carrier + width * ((i + 0.5) / steps - 0.5);
+                assertTrue(WaveDoubleKnifeEdge.evaluateProjectedProfile(40.0, 50.0, 55.0, 1.0, 1.2, 0.4, speed / (hz * 1.00000005), 0.0, field));
+                double amp = Math.hypot(field[0], field[1]) / 145.0;
+                double phase = Math.atan2(field[1], field[0]) - FrequencyMath.TWO_PI * hz * (delay - 145.0 / speed);
+                expected += 0.0005 * 0.0005 + amp * amp + 0.001 * amp * Math.cos(phase);
+            }
+            assertEquals(expected / steps, result.amplitude() * result.amplitude(), expected / steps * 2.0e-4);
+        }
+    }
+
+    @Test
+    void frequencyDependentPathsResampleWithoutMaterialProfiles() {
+        var signal = new FrequencySignal(1000.0, 1.0, 0.0, 300.0, 200.0);
+        int[] calls = {0};
+        var result = FrequencyBroadbandReception.evaluate(signal, 1000.0, 200.0, 0.0, null, true, (hz, paths) -> {
+            calls[0]++;
+            paths.add(0.5, 0.01, 0.0);
+            paths.add(0.2 + 0.1 * (hz - 1000.0) / 100.0, 0.01, (hz - 1000.0) * 0.005);
+        });
+        double power = 0.0;
+        int steps = 100000;
+        for (int i = 0; i < steps; i++) {
+            double hz = 900.0 + 200.0 * (i + 0.5) / steps;
+            double amp = 0.2 + 0.1 * (hz - 1000.0) / 100.0;
+            double phase = (hz - 1000.0) * 0.005;
+            power += 0.25 + amp * amp + amp * Math.cos(phase);
+        }
+        assertTrue(calls[0] > 1);
+        assertEquals(power / steps, result.amplitude() * result.amplitude(), 1.0e-4);
+        calls[0] = 0;
+        var constant = FrequencyBroadbandReception.evaluate(signal, 1000.0, 200.0, 0.0, null, false, (hz, paths) -> {
+            calls[0]++;
+            paths.add(0.5, 0.01, 0.0);
+        });
+        assertEquals(1, calls[0]);
+        assertEquals(0.5, constant.amplitude(), 1.0e-12);
+    }
+
+    @Test
+    void coupledComplexFieldResamplingMatchesDensePowerIntegration() {
+        double center = 915000000.0, speed = 299792458.0, directDelay = 145.0 / speed, pathDelay = 145.05 / speed;
+        var field = new double[3];
+        for (double width : new double[]{1000000.0, 20000000.0, 100000000.0}) {
+            var signal = new FrequencySignal(center, 1.0, 0.31, speed, width);
+            var result = FrequencyBroadbandReception.evaluate(signal, center, width, 0.0, null, true, (hz, paths) -> {
+                assertTrue(WaveDoubleKnifeEdge.evaluateProjectedProfile(40.0, 50.0, 55.0, 1.0, 1.2, 0.4, speed / hz, 0.0, field));
+                paths.add(0.0005, directDelay, signal.phaseRadians());
+                paths.add(Math.hypot(field[0], field[1]) / 145.0, pathDelay, signal.phaseRadians() + Math.atan2(field[1], field[0]));
+            });
+            int steps = 16384;
+            double power = 0.0;
+            for (int i = 0; i < steps; i++) {
+                double hz = center + width * ((i + 0.5) / steps - 0.5);
+                assertTrue(WaveDoubleKnifeEdge.evaluateProjectedProfile(40.0, 50.0, 55.0, 1.0, 1.2, 0.4, speed / hz, 0.0, field));
+                double amp = Math.hypot(field[0], field[1]) / 145.0;
+                double phase = Math.atan2(field[1], field[0]) - FrequencyMath.TWO_PI * hz * (pathDelay - directDelay);
+                power += 0.0005 * 0.0005 + amp * amp + 0.001 * amp * Math.cos(phase);
+            }
+            assertEquals(power / steps, result.amplitude() * result.amplitude(), power / steps * 2.0e-4);
+        }
+    }
+
     @Test
     void constantPathMatchesExistingReceiverFilter() {
         var random = new Random(42919);

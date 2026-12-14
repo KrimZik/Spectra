@@ -165,6 +165,84 @@ class WaveMixedPathSolverTest {
     }
 
     @Test
+    void exactRotatedNormalInputsReusePreparationAndInvalidateOnChanges() {
+        var solver = new WaveMixedPathSolver();
+        var path = new WaveParallelPathSolver.Path();
+        double nx = Math.cos(0.123), nz = Math.sin(0.123);
+        solver.begin(1);
+        solver.setSpeed(0, 20);
+        solver.setSpeed(1, 20);
+        solver.setInterface(0, 3, 0, 0, nx, 0, nz, true);
+        assertTrue(solver.solveInto(0, 0, 0, 1, 2, 0, path));
+        assertTrue(solver.beginReconfiguration(1));
+        assertTrue(solver.setInterfaceIfChanged(0, 3, 0, 0, nx, 0, nz, true));
+        assertFalse(solver.setInterfaceIfChanged(0, 3, 0, 0, nx * 2, 0, nz * 2, true));
+        assertTrue(solver.solveInto(0, 0, 0, 1, 2, 0, path));
+        assertTrue(solver.setInterfaceIfChanged(0, 3, 0, 0, nx * 2, 0, nz * 2, true));
+        assertFalse(solver.setInterfaceIfChanged(0, 4, 0, 0, nx * 2, 0, nz * 2, true));
+        assertTrue(solver.solveInto(0, 0, 0, 1, 2, 0, path));
+        solver.setDiffractionEdge(0, new WavePathGeometry.Point(3, 0, 0), new WavePathGeometry.Point(3, 5, 0));
+        assertFalse(solver.setInterfaceIfChanged(0, 4, 0, 0, nx * 2, 0, nz * 2, true));
+        solver.begin(1);
+        assertFalse(solver.setInterfaceIfChanged(0, 4, 0, 0, nx * 2, 0, nz * 2, true));
+    }
+
+    private static WavePathGeometry.Point rotated(double x, double y, double z, double c, double s) {
+        return new WavePathGeometry.Point(c * x + s * z, y, -s * x + c * z);
+    }
+
+    @Test
+    void canonicalRotatedFacesAndCoherentSeedsMatchIndependentMixedSolves() {
+        var random = new Random(219);
+        var solver = new WaveMixedPathSolver();
+        var cold = new WaveMixedPathSolver();
+        var actual = new WaveParallelPathSolver.Path();
+        var expected = new WaveParallelPathSolver.Path();
+        double speed = 299792458.0, ratio = 0.8, tangent = Math.sqrt(0.5) / ratio, normal = Math.sqrt(1 - tangent * tangent);
+        int reused = 0, warmIterations = 0, coldIterations = 0;
+        for (int pose = 0; pose < 64; pose++) {
+            double angle = 0.123 + pose * 0.013, c = Math.cos(angle), s = Math.sin(angle);
+            var a = rotated(0, 0, 0, c, s);
+            var b = rotated(1, 0, 0, c, s);
+            var d = rotated(0, 0, 2, c, s);
+            var n = rotated(1, 0, 0, c, s);
+            var m = rotated(0, 0, 1, c, s);
+            for (int lane = 0; lane < 32; lane++) {
+                double y = 0.05 * random.nextDouble(), z = 0.02 * random.nextDouble();
+                var from = rotated(-normal, y, -tangent, c, s);
+                var to = rotated(-tangent, y + 0.01, 2 + normal + z, c, s);
+                boolean same = solver.beginReconfiguration(3);
+                same &= solver.setInterfaceIfChanged(0, a.x(), a.y(), a.z(), n.x(), n.y(), n.z(), false);
+                same &= solver.setInterfaceIfChanged(1, b.x(), b.y(), b.z(), n.x(), n.y(), n.z(), true);
+                same &= solver.setInterfaceIfChanged(2, d.x(), d.y(), d.z(), m.x(), m.y(), m.z(), false);
+                same &= solver.setSpeedIfChanged(0, speed);
+                same &= solver.setSpeedIfChanged(1, speed * ratio);
+                same &= solver.setSpeedIfChanged(2, speed * ratio);
+                same &= solver.setSpeedIfChanged(3, speed);
+                if (same) reused++;
+                assertEquals(lane != 0, same);
+                cold.begin(3);
+                cold.setInterface(0, rotated(0, y, z, c, s), n, false);
+                cold.setInterface(1, b, n, true);
+                cold.setInterface(2, rotated(z, y, 2, c, s), m, false);
+                cold.setSpeed(0, speed);
+                cold.setSpeed(1, speed * ratio);
+                cold.setSpeed(2, speed * ratio);
+                cold.setSpeed(3, speed);
+                assertTrue(cold.solveInto(from, to, expected));
+                assertTrue(solver.solveCoherentInto(from, to, actual));
+                coldIterations += cold.iterations();
+                warmIterations += solver.iterations();
+                assertEquals(expected.distance(), actual.distance(), 1e-10);
+                assertEquals(expected.delaySeconds(), actual.delaySeconds(), 1e-18);
+                for (int j = 0; j < 3; j++) assertPoint(expected.x(j), expected.y(j), expected.z(j), actual, j, 1e-9);
+            }
+        }
+        assertEquals(64 * 31, reused);
+        assertTrue(warmIterations < coldIterations);
+    }
+
+    @Test
     void coherentMotionMatchesColdSolvesAndInvalidatesOnConfigurationChanges() {
         var input = input(new Random(512), 5, true);
         var solver = new WaveMixedPathSolver();

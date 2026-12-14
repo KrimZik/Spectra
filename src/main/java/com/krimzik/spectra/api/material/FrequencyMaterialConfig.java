@@ -16,12 +16,16 @@ public final class FrequencyMaterialConfig {
     private static final ModConfigSpec.IntValue MAX_REFLECTION_BOUNCES;
     private static final ModConfigSpec.BooleanValue MULTIPATHING;
     private static final ModConfigSpec.BooleanValue REFRACTION;
+    private static final ModConfigSpec.BooleanValue DIFFRACTION;
+    private static final ModConfigSpec.IntValue MAX_DIFFRACTION_EDGES;
     private static final ModConfigSpec.IntValue MAX_PROPAGATION_PATHS;
 
     private static volatile boolean reflectionEnabled;
     private static volatile int maxReflectionBounces = 1;
     private static volatile boolean multipathingEnabled = true;
     private static volatile boolean refractionEnabled;
+    private static volatile boolean diffractionEnabled;
+    private static volatile int maxDiffractionEdges = 2;
     private static volatile int maxPropagationPaths = 4;
 
     private static final int LOGICAL_PROCESSORS = Math.max(1, Runtime.getRuntime().availableProcessors());
@@ -41,7 +45,6 @@ public final class FrequencyMaterialConfig {
                 .define("enabled", true);
         builder.pop();
 
-        builder.comment("How signals travel through the environment.").push("waves");
         builder.comment("Signals bouncing off material surfaces.").push("reflection");
         REFLECTION = builder
                 .comment("Allow signals to reflect off material surfaces.")
@@ -65,6 +68,10 @@ public final class FrequencyMaterialConfig {
                 .comment("Allow signals to bend at material boundaries.")
                 .define("refractionEnabled", true);
         builder.pop();
+
+        builder.push("diffraction");
+        DIFFRACTION = builder.define("diffractionEnabled", true);
+        MAX_DIFFRACTION_EDGES = builder.defineInRange("maxDiffractionEdges", 2, 1, 2);
         builder.pop();
 
         builder.comment("Noise affecting signal reception.").push("reception");
@@ -90,6 +97,14 @@ public final class FrequencyMaterialConfig {
 
     public static boolean refractionEnabled() {
         return refractionEnabled;
+    }
+
+    public static boolean diffractionEnabled() {
+        return diffractionEnabled && reflectionEnabled && multipathingEnabled;
+    }
+
+    public static int maxDiffractionEdges() {
+        return maxDiffractionEdges;
     }
 
     public static FrequencyEnvironmentalNoise environmentalNoise() {
@@ -135,6 +150,8 @@ public final class FrequencyMaterialConfig {
             maxReflectionBounces = 1;
             multipathingEnabled = true;
             refractionEnabled = false;
+            diffractionEnabled = false;
+            maxDiffractionEdges = 2;
             environmentalNoise = FrequencyEnvironmentalNoise.NORMAL;
             maxPropagationPaths = 4;
             workerThreads = DEFAULT_THREADS;
@@ -149,6 +166,8 @@ public final class FrequencyMaterialConfig {
             maxReflectionBounces = MAX_REFLECTION_BOUNCES.get();
             multipathingEnabled = MULTIPATHING.get();
             refractionEnabled = REFRACTION.get();
+            diffractionEnabled = DIFFRACTION.get();
+            maxDiffractionEdges = MAX_DIFFRACTION_EDGES.get();
             environmentalNoise = ENVIRONMENTAL_NOISE.get();
             maxPropagationPaths = MAX_PROPAGATION_PATHS.get();
             workerThreads = THREADS.get();

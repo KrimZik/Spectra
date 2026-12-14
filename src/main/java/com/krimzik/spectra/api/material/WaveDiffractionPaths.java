@@ -1,0 +1,632 @@
+package com.krimzik.spectra.api.material;
+
+import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
+import com.krimzik.spectra.math.FrequencyDoppler;
+import com.krimzik.spectra.math.FrequencyPropagation;
+import com.krimzik.spectra.math.WaveCapturedPathTiming;
+import com.krimzik.spectra.math.WavePathGeometry;
+import com.krimzik.spectra.math.WavePathSolver;
+
+import java.util.List;
+import java.util.function.DoublePredicate;
+
+final class WaveDiffractionPaths {
+    @FunctionalInterface
+    interface AirLeg {
+        double lossDb(WavePathGeometry.Point from, WavePathGeometry.Point to, double distance);
+
+        default double lossDbAtFrequency(WavePathGeometry.Point from, WavePathGeometry.Point to, double distance, double localFrequency) {
+            return lossDb(from, to, distance);
+        }
+    }
+
+    @FunctionalInterface
+    interface Arrival {
+        default double minimumAmplitude() { return 0.0; }
+
+        void accept(WavePathGeometry.Point edge, double amplitude, double delay, double phase);
+    }
+
+    interface Frame {
+        WavePathGeometry.Point worldPoint(WavePathGeometry.Point local);
+        WavePathGeometry.Point velocityAt(WavePathGeometry.Point local);
+    }
+
+    @FunctionalInterface
+    interface ReflectorMotion {
+        FrequencyMotionSnapshot at(int surfaceIndex, WavePathGeometry.Point point);
+    }
+
+    private static final WavePathGeometry.Point ZERO = new WavePathGeometry.Point(0.0, 0.0, 0.0);
+    private static final double MAX_FROZEN_DISPLACEMENT_WAVELENGTH = 0.05, MAX_RELATIVE_FIELD_FREQUENCY_CHANGE = 0.001, MAX_RELATIVE_FROZEN_DISPLACEMENT = 0.001;
+    private static final double MAX_SHADOW_AMPLITUDE = WavePathGeometry.knifeEdgeAmplitudeFactor(0.0) * (1.0 + 1.0e-12);
+
+    static final class ThreeLegMotion {
+        double firstFrequency, middleFrequency, lastFrequency, shifted, delay, fieldWavelength;
+
+        boolean evaluate(double frequency, double speed, WavePathGeometry.Point source, WavePathGeometry.Point first, WavePathGeometry.Point second, WavePathGeometry.Point receiver, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, WavePathGeometry.Point av, WavePathGeometry.Point bv, DoublePredicate matches, boolean secondField) {
+            var tv = velocity(tx);
+            var rv = velocity(rx);
+            double d1 = source.distanceTo(first), d2 = first.distanceTo(second), d3 = second.distanceTo(receiver);
+            try {
+                firstFrequency = legFrequency(frequency, speed, source, first, d1, tv, ZERO);
+                double incident1 = legFrequency(frequency, speed, source, first, d1, tv, av);
+                middleFrequency = legFrequency(incident1, speed, first, second, d2, av, ZERO);
+                double incident2 = legFrequency(incident1, speed, first, second, d2, av, bv);
+                lastFrequency = legFrequency(incident2, speed, second, receiver, d3, bv, ZERO);
+                shifted = legFrequency(incident2, speed, second, receiver, d3, bv, rv);
+                if (!matches.test(shifted)) return false;
+                fieldWavelength = speed / (secondField ? incident2 : incident1);
+                if (!(Math.abs(incident2 / incident1 - 1.0) <= MAX_RELATIVE_FIELD_FREQUENCY_CHANGE)) return false;
+            } catch (IllegalArgumentException exception) {
+                return false;
+            }
+            delay = WaveCapturedPathTiming.threeLegEventAge(speed, source, first, second, receiver, tv, av, bv, rv);
+            double maxVelocity = Math.max(Math.max(tv.distanceTo(ZERO), rv.distanceTo(ZERO)), Math.max(av.distanceTo(ZERO), bv.distanceTo(ZERO)));
+            double displacement = maxVelocity * delay;
+            return Double.isFinite(frequency * delay) && displacement <= Math.min(MAX_FROZEN_DISPLACEMENT_WAVELENGTH * fieldWavelength, MAX_RELATIVE_FROZEN_DISPLACEMENT * Math.min(d1, Math.min(d2, d3)));
+        }
+    }
+
+    private static WavePathGeometry.Point velocity(FrequencyMotionSnapshot motion) {
+        return Double.doubleToRawLongBits(motion.vx()) == 0L && Double.doubleToRawLongBits(motion.vy()) == 0L && Double.doubleToRawLongBits(motion.vz()) == 0L ? ZERO : new WavePathGeometry.Point(motion.vx(), motion.vy(), motion.vz());
+    }
+
+    private static double legFrequency(double frequency, double speed, WavePathGeometry.Point from, WavePathGeometry.Point to, double distance, WavePathGeometry.Point emitter, WavePathGeometry.Point receiver) {
+        return FrequencyDoppler.receivedFrequencyHz(frequency, speed, to.x() - from.x(), to.y() - from.y(), to.z() - from.z(), distance, emitter.x(), emitter.y(), emitter.z(), receiver.x(), receiver.y(), receiver.z());
+    }
+
+    static double validatedSpectralLoss(AirLeg legs, WavePathGeometry.Point source, WavePathGeometry.Point first, WavePathGeometry.Point second, WavePathGeometry.Point receiver, double d1, double d2, double d3, ThreeLegMotion motion) {
+        double l1 = legs.lossDbAtFrequency(source, first, d1, motion.firstFrequency);
+        if (!(l1 >= 0.0 && Double.isFinite(l1))) return Double.NaN;
+        double l2 = legs.lossDbAtFrequency(first, second, d2, motion.middleFrequency);
+        if (!(l2 >= 0.0 && Double.isFinite(l2))) return Double.NaN;
+        double l3 = legs.lossDbAtFrequency(second, receiver, d3, motion.lastFrequency);
+        if (!(l3 >= 0.0 && Double.isFinite(l3))) return Double.NaN;
+        return l1 + l2 + l3;
+    }
+
+    private WaveDiffractionPaths() {}
+
+    static boolean shadow(WaveMaterialGeometry.DiffractionEdge edge, WavePathGeometry.Point source, WavePathGeometry.Point receiver) {
+        return shadow(edge, source.x(), source.y(), source.z(), receiver);
+    }
+
+    private static boolean shadow(WaveMaterialGeometry.DiffractionEdge edge, double sourceX, double sourceY, double sourceZ, WavePathGeometry.Point receiver) {
+        double a, b, c, d;
+        switch (edge.axis()) {
+            case 0 -> { a = sourceY - edge.y(); b = sourceZ - edge.z(); c = receiver.y() - edge.y(); d = receiver.z() - edge.z(); }
+            case 1 -> { a = sourceZ - edge.z(); b = sourceX - edge.x(); c = receiver.z() - edge.z(); d = receiver.x() - edge.x(); }
+            default -> { a = sourceX - edge.x(); b = sourceY - edge.y(); c = receiver.x() - edge.x(); d = receiver.y() - edge.y(); }
+        }
+
+        if ((edge.solidQuadrant() & 1) == 0) { a = -a; c = -c; }
+        if ((edge.solidQuadrant() & 2) == 0) { b = -b; d = -d; }
+        return a > 0.0 && b < 0.0 && c < 0.0 && d > 0.0 ? a * d > b * c : a < 0.0 && b > 0.0 && c > 0.0 && d < 0.0 && b * c > a * d;
+    }
+
+    static double excessDistance(WavePathGeometry.Point source, WavePathGeometry.Point bend, WavePathGeometry.Point receiver, double first, double second, double direct) {
+        return excessDistance(bend.x() - source.x(), bend.y() - source.y(), bend.z() - source.z(), receiver.x() - bend.x(), receiver.y() - bend.y(), receiver.z() - bend.z(), first, second, direct);
+    }
+
+    private static double excessDistance(double ux, double uy, double uz, double vx, double vy, double vz, double first, double second, double direct) {
+        double dot = Math.fma(ux, vx, Math.fma(uy, vy, uz * vz));
+        double sum = first + second + direct;
+        if (dot <= 0.0) return 2.0 * (first * second - dot) / sum;
+        double x = Math.fma(uy, vz, -uz * vy), y = Math.fma(uz, vx, -ux * vz), z = Math.fma(ux, vy, -uy * vx);
+        double cross = Math.fma(x, x, Math.fma(y, y, z * z));
+        return 2.0 * (cross / (first * second + dot)) / sum;
+    }
+
+    static boolean cannotDisplace(WavePathGeometry.Point source, WavePathGeometry.Point receiver, double amplitude, double cutoff) {
+        return cutoff > 0.0 && cannotDisplace(source.distanceTo(receiver), amplitude, cutoff);
+    }
+
+    private static boolean cannotDisplace(double distance, double amplitude, double cutoff) {
+        return cutoff > 0.0 && Math.nextUp(FrequencyPropagation.amplitudeThroughPath(amplitude, distance, MAX_SHADOW_AMPLITUDE)) <= cutoff;
+    }
+
+    static final class ReflectedPlanCache {
+        private static final int SLOTS = 512, PROBES = 12;
+        private final WavePathGeometry.Point[] sources = new WavePathGeometry.Point[SLOTS];
+        private final Object[] frames = new Object[SLOTS];
+        private final ReflectedPlan[] plans = new ReflectedPlan[SLOTS];
+        private final boolean[] prepared = new boolean[SLOTS];
+        private int queries, hits, bypass;
+        private java.lang.ref.WeakReference<WavePathSolver.PreparedSurfaces> surfaces = new java.lang.ref.WeakReference<>(null);
+
+        long retainedArrayBytes() {
+            long bytes = prepared.length;
+            for (var plan : plans) if (plan != null) bytes += (long) (plan.positive.length + plan.negative.length) * Long.BYTES + (long) plan.planeValues.length * Double.BYTES;
+            return bytes;
+        }
+
+        ReflectedPlan find(WavePathSolver.PreparedSurfaces surfaces, List<WaveMaterialGeometry.DiffractionEdge> edges, WaveDiffractionPairs.FramedEdges frame, WavePathGeometry.Point source) {
+            if (edges.size() > 64 || surfaces.planeCount() > 64 || edges.size() * surfaces.planeCount() < 32) return null;
+            if (this.surfaces.get() != surfaces) {
+                this.surfaces = new java.lang.ref.WeakReference<>(surfaces);
+                java.util.Arrays.fill(sources, null);
+                java.util.Arrays.fill(frames, null);
+                java.util.Arrays.fill(prepared, false);
+                queries = hits = bypass = 0;
+            }
+            if (bypass > 0) {
+                bypass--;
+                return null;
+            }
+            if (queries == 128) {
+                boolean lowReuse = hits < 8;
+                queries = hits = 0;
+                if (lowReuse) {
+                    bypass = 255;
+                    return null;
+                }
+            }
+            queries++;
+            Object identity = frame == null ? edges : frame.identity;
+            int hash = source.hashCode() * 31 + System.identityHashCode(identity);
+            hash = (hash ^ hash >>> 16) * 0x85ebca6b;
+            int home = (hash ^ hash >>> 13) & (SLOTS - 1);
+            int slot = home;
+            for (int probe = 0; probe < PROBES; probe++, slot = (slot + 1) & (SLOTS - 1)) {
+                if (frames[slot] == identity && source.equals(sources[slot])) {
+                    hits++;
+                    var plan = plans[slot];
+                    if (!prepared[slot]) {
+                        if (plan == null) plans[slot] = plan = new ReflectedPlan();
+                        plan.prepare(surfaces, edges, frame, source);
+                        prepared[slot] = true;
+                    }
+                    return plan;
+                }
+                if (sources[slot] == null) break;
+            }
+            if (sources[slot] != null) slot = home;
+            sources[slot] = source;
+            frames[slot] = identity;
+            prepared[slot] = false;
+            return null;
+        }
+    }
+
+    private static int openQuadrant(WaveMaterialGeometry.DiffractionEdge edge, WavePathGeometry.Point point) {
+        double a, b;
+        switch (edge.axis()) {
+            case 0 -> { a = point.y() - edge.y(); b = point.z() - edge.z(); }
+            case 1 -> { a = point.z() - edge.z(); b = point.x() - edge.x(); }
+            default -> { a = point.x() - edge.x(); b = point.y() - edge.y(); }
+        }
+        if ((edge.solidQuadrant() & 1) == 0) a = -a;
+        if ((edge.solidQuadrant() & 2) == 0) b = -b;
+        return a > 0.0 && b < 0.0 ? 1 : a < 0.0 && b > 0.0 ? 2 : 0;
+    }
+
+    private static long openMask(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathGeometry.Point point) {
+        long mask = 0L;
+        for (int i = 0; i < edges.size(); i++) if (openQuadrant(edges.get(i), point) != 0) mask |= 1L << i;
+        return mask;
+    }
+
+    private static final class ReflectedPlan {
+        long[] positive = new long[0], negative = new long[0];
+        WavePathGeometry.Point[] localImages = new WavePathGeometry.Point[0], images = new WavePathGeometry.Point[0];
+        WavePathGeometry.Point localSource;
+        long openPositive, openNegative, activePlanes;
+        double[] planeValues = new double[0];
+
+        void prepare(WavePathSolver.PreparedSurfaces surfaces, List<WaveMaterialGeometry.DiffractionEdge> edges, WaveDiffractionPairs.FramedEdges frame, WavePathGeometry.Point source) {
+            int count = surfaces.planeCount(), size = edges.size();
+            if (positive.length < count) {
+                positive = new long[count];
+                negative = new long[count];
+                localImages = new WavePathGeometry.Point[count];
+                images = new WavePathGeometry.Point[count];
+                planeValues = new double[count * 7];
+            } else {
+                java.util.Arrays.fill(positive, 0L);
+                java.util.Arrays.fill(negative, 0L);
+            }
+            localSource = frame == null ? source : frame.local(source);
+            long pa = 0L, na = 0L;
+            for (int i = 0; i < size; i++) {
+                int quadrant = openQuadrant(edges.get(i), localSource);
+                if (quadrant == 1) pa |= 1L << i;
+                else if (quadrant == 2) na |= 1L << i;
+            }
+            openPositive = pa;
+            openNegative = na;
+            long active = 0L;
+            for (int plane = 0; plane < count; plane++) {
+                var reference = surfaces.jointPlaneReference(plane);
+                double side = planeSide(source, reference);
+                if (side == 0.0 || !Double.isFinite(side)) continue;
+                var normal = reference.normal();
+                double x = Math.fma(-2.0 * side, normal.x(), source.x()), y = Math.fma(-2.0 * side, normal.y(), source.y()), z = Math.fma(-2.0 * side, normal.z(), source.z());
+                if (!(Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z))) continue;
+                var image = new WavePathGeometry.Point(x, y, z);
+                var localImage = frame == null ? image : frame.local(image);
+                var center = reference.center();
+                double nx = normal.x(), ny = normal.y(), nz = normal.z();
+                double inverseNorm = 1.0 / Math.sqrt(Math.fma(nx, nx, Math.fma(ny, ny, nz * nz)));
+                nx *= inverseNorm;
+                ny *= inverseNorm;
+                nz *= inverseNorm;
+                double sourceSide = Math.fma(source.x() - center.x(), nx, Math.fma(source.y() - center.y(), ny, (source.z() - center.z()) * nz));
+                double mx = source.x() - 2.0 * sourceSide * nx, my = source.y() - 2.0 * sourceSide * ny, mz = source.z() - 2.0 * sourceSide * nz;
+                long p = 0L, n = 0L;
+                for (int i = 0; i < size; i++) {
+                    var edge = edges.get(i);
+                    int quadrant = openQuadrant(edge, localImage);
+                    if (quadrant == 0) continue;
+                    var start = frame == null ? edge.start() : frame.starts[i];
+                    var end = frame == null ? edge.end() : frame.ends[i];
+                    if (!surfaces.jointEdgeMayReflect(plane, mx, my, mz, sourceSide, nx, ny, nz, start, end)) continue;
+                    if (quadrant == 1) p |= 1L << i;
+                    else n |= 1L << i;
+                }
+                positive[plane] = p;
+                negative[plane] = n;
+                if ((p | n) != 0L) {
+                    active |= 1L << plane;
+                    images[plane] = image;
+                    localImages[plane] = localImage;
+                    int offset = plane * 7;
+                    planeValues[offset] = nx;
+                    planeValues[offset + 1] = ny;
+                    planeValues[offset + 2] = nz;
+                    planeValues[offset + 3] = sourceSide;
+                    planeValues[offset + 4] = mx;
+                    planeValues[offset + 5] = my;
+                    planeValues[offset + 6] = mz;
+                }
+            }
+            activePlanes = active;
+        }
+
+        long eligible(int plane, ReflectedPlan receiver) {
+            return receiver == null ? positive[plane] | negative[plane] : positive[plane] & receiver.openNegative | negative[plane] & receiver.openPositive;
+        }
+    }
+
+    static void visitReflected(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathSolver.PreparedSurfaces surfaces, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double amplitude, double phase, AirLeg legs, WaveArrivalSelection selection, WaveDiffractionPairs.Workspace workspace) {
+        visitReflected(edges, surfaces, source, receiver, frequency, speed, amplitude, phase, legs, selection, workspace, null, null, null, null, null);
+    }
+
+    static void visitReflected(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathSolver.PreparedSurfaces surfaces, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double amplitude, double phase, AirLeg legs, WaveArrivalSelection selection, WaveDiffractionPairs.Workspace workspace, WaveDiffractionPairs.FramedEdges frame, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, DoublePredicate matches, ReflectorMotion reflectorMotion) {
+        if (!(frequency > 0.0 && Double.isFinite(frequency) && speed > 0.0 && Double.isFinite(speed) && amplitude > 0.0 && Double.isFinite(amplitude) && Double.isFinite(phase)) || edges.isEmpty() || surfaces.planeCount() == 0 || cannotDisplace(source, receiver, amplitude, selection.minimumAmplitude())) return;
+        double scale = 4.0 * (frequency / speed);
+        if (!Double.isFinite(scale)) return;
+        ReflectedPlan forward = workspace.reflectedPlans().find(surfaces, edges, frame, source);
+        ReflectedPlan backward = workspace.reflectedPlans().find(surfaces, edges, frame, receiver);
+        var localSource = frame == null ? source : forward == null ? workspace.local(frame, source) : forward.localSource;
+        var localReceiver = frame == null ? receiver : backward == null ? workspace.local(frame, receiver) : backward.localSource;
+        boolean masked = edges.size() <= Long.SIZE;
+        long sourceOpen = !masked ? -1L : forward == null ? openMask(edges, localSource) : forward.openPositive | forward.openNegative;
+        long receiverOpen = !masked ? -1L : backward == null ? openMask(edges, localReceiver) : backward.openPositive | backward.openNegative;
+        if ((sourceOpen | receiverOpen) == 0L) return;
+        long planes = forward == null || backward == null ? -1L : forward.activePlanes | backward.activePlanes;
+        for (int next = 0; forward == null || backward == null ? next < surfaces.planeCount() : planes != 0L;) {
+            int plane;
+            if (forward == null || backward == null) plane = next++;
+            else {
+                plane = Long.numberOfTrailingZeros(planes);
+                planes &= planes - 1;
+            }
+            long first = forward == null ? receiverOpen : forward.eligible(plane, backward) & receiverOpen, second = backward == null ? sourceOpen : backward.eligible(plane, forward) & sourceOpen;
+            if ((first | second) == 0L) continue;
+            var reference = surfaces.jointPlaneReference(plane);
+            double planeAmplitude = Math.min(amplitude, Math.nextUp(amplitude * surfaces.jointPlaneMaximumCoefficient(plane)));
+            if (first != 0L) visitReflectedOrder(edges, surfaces, plane, reference, source, receiver, frequency, speed, scale, amplitude, planeAmplitude, phase, legs, selection, workspace, false, frame, localReceiver, forward, first, tx, rx, matches, reflectorMotion);
+            if (second != 0L) visitReflectedOrder(edges, surfaces, plane, reference, receiver, source, frequency, speed, scale, amplitude, planeAmplitude, phase, legs, selection, workspace, true, frame, localSource, backward, second, tx, rx, matches, reflectorMotion);
+        }
+    }
+
+    private static double planeSide(WavePathGeometry.Point point, WavePathSolver.Surface surface) {
+        var c = surface.center();
+        var n = surface.normal();
+        return Math.fma(point.x() - c.x(), n.x(), Math.fma(point.y() - c.y(), n.y(), (point.z() - c.z()) * n.z()));
+    }
+
+    private static void visitReflectedOrder(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathSolver.PreparedSurfaces surfaces, int plane, WavePathSolver.Surface reference, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double scale, double amplitude, double planeAmplitude, double phase, AirLeg legs, WaveArrivalSelection selection, WaveDiffractionPairs.Workspace workspace, boolean reverse, WaveDiffractionPairs.FramedEdges frame, WavePathGeometry.Point localReceiver, ReflectedPlan plan, long remaining, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, DoublePredicate matches, ReflectorMotion reflectorMotion) {
+        var center = reference.center();
+        double nx, ny, nz, sourceSide, mirrorX, mirrorY, mirrorZ;
+        WavePathGeometry.Point image, localImage;
+        if (plan == null) {
+            double side = planeSide(source, reference);
+            if (side == 0.0 || !Double.isFinite(side)) return;
+            var normal = reference.normal();
+            double x = Math.fma(-2.0 * side, normal.x(), source.x()), y = Math.fma(-2.0 * side, normal.y(), source.y()), z = Math.fma(-2.0 * side, normal.z(), source.z());
+            if (!(Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z))) return;
+            image = new WavePathGeometry.Point(x, y, z);
+            nx = normal.x();
+            ny = normal.y();
+            nz = normal.z();
+            double inverseNorm = 1.0 / Math.sqrt(Math.fma(nx, nx, Math.fma(ny, ny, nz * nz)));
+            nx *= inverseNorm;
+            ny *= inverseNorm;
+            nz *= inverseNorm;
+            sourceSide = Math.fma(source.x() - center.x(), nx, Math.fma(source.y() - center.y(), ny, (source.z() - center.z()) * nz));
+            mirrorX = source.x() - 2.0 * sourceSide * nx;
+            mirrorY = source.y() - 2.0 * sourceSide * ny;
+            mirrorZ = source.z() - 2.0 * sourceSide * nz;
+            localImage = frame == null ? image : frame.local(image);
+        } else {
+            image = plan.images[plane];
+            localImage = plan.localImages[plane];
+            int offset = plane * 7;
+            nx = plan.planeValues[offset];
+            ny = plan.planeValues[offset + 1];
+            nz = plan.planeValues[offset + 2];
+            sourceSide = plan.planeValues[offset + 3];
+            mirrorX = plan.planeValues[offset + 4];
+            mirrorY = plan.planeValues[offset + 5];
+            mirrorZ = plan.planeValues[offset + 6];
+        }
+        double direct = image.distanceTo(receiver);
+        if (!(direct > 0.0 && Double.isFinite(direct)) || cannotDisplace(direct, planeAmplitude, selection.minimumAmplitude())) return;
+        boolean masked = edges.size() <= Long.SIZE;
+        for (int next = 0; masked ? remaining != 0L : next < edges.size();) {
+            int i;
+            if (!masked) i = next++;
+            else {
+                i = Long.numberOfTrailingZeros(remaining);
+                remaining &= remaining - 1;
+            }
+            var edge = edges.get(i);
+            if (!shadow(edge, localImage, localReceiver)) continue;
+            int axis = edge.axis();
+            double position = WavePathGeometry.diffractionOffset(localImage.x(), localImage.y(), localImage.z(), localReceiver, edge.x(), edge.y(), edge.z(), axis, edge.length());
+            if (!Double.isFinite(position)) continue;
+            workspace.candidates++;
+            double ex = edge.x() + (axis == 0 ? position : 0.0), ey = edge.y() + (axis == 1 ? position : 0.0), ez = edge.z() + (axis == 2 ? position : 0.0);
+            WavePathGeometry.Point localBend = null, bend = null;
+            if (frame != null) {
+                var start = frame.starts[i];
+                var end = frame.ends[i];
+                double fraction = position / edge.length();
+                double px = Math.fma(end.x() - start.x(), fraction, start.x()), py = Math.fma(end.y() - start.y(), fraction, start.y()), pz = Math.fma(end.z() - start.z(), fraction, start.z());
+                if (!surfaces.jointBendMayReflect(plane, mirrorX, mirrorY, mirrorZ, sourceSide, nx, ny, nz, px, py, pz)) continue;
+                localBend = new WavePathGeometry.Point(ex, ey, ez);
+                bend = frame.world(localBend);
+                ex = bend.x(); ey = bend.y(); ez = bend.z();
+            }
+            double edgeSide = Math.fma(ex - center.x(), nx, Math.fma(ey - center.y(), ny, (ez - center.z()) * nz));
+            if (sourceSide * edgeSide <= 0.0) continue;
+            double denominator = sourceSide + edgeSide;
+            if (denominator == 0.0) continue;
+            double t = sourceSide / denominator;
+            double bx = Math.fma(ex - mirrorX, t, mirrorX), by = Math.fma(ey - mirrorY, t, mirrorY), bz = Math.fma(ez - mirrorZ, t, mirrorZ);
+            if (frame == null && !shadow(edge, bx, by, bz, localReceiver)) continue;
+            var face = surfaces.jointFaceAt(plane, bx, by, bz);
+            if (face == null) continue;
+            var bounce = new WavePathGeometry.Point(bx, by, bz);
+            if (frame != null && !shadow(edge, frame.local(bounce), localReceiver)) continue;
+            if (bend == null) bend = localBend = new WavePathGeometry.Point(ex, ey, ez);
+            var hit = face.surface();
+            double coefficient = hit.reflectionCoefficient();
+            if (hit.materialInterface() && planeSide(reverse ? bend : source, hit) > 0.0) coefficient = -coefficient;
+            if (coefficient == 0.0) continue;
+            double d1 = source.distanceTo(bounce), d2 = bounce.distanceTo(bend), d3 = bend.distanceTo(receiver), first = image.distanceTo(bend), distance = d1 + d2 + d3;
+            if (!(d1 > 0.0 && d2 > 0.0 && d3 > 0.0 && first > 0.0 && Double.isFinite(distance))) continue;
+            ThreeLegMotion motion = null;
+            double localScale = scale;
+            if (tx != null) {
+                motion = workspace.threeLegMotion();
+                var av = velocity(reflectorMotion.at(face.index(), bounce));
+                var bv = frame == null ? ZERO : frame.velocity(localBend);
+                if (!motion.evaluate(frequency, speed, reverse ? receiver : source, reverse ? bend : bounce, reverse ? bounce : bend, reverse ? source : receiver, tx, rx, reverse ? bv : av, reverse ? av : bv, matches, !reverse)) {
+                    workspace.motionRejected++;
+                    continue;
+                }
+                localScale = 4.0 / motion.fieldWavelength;
+            }
+            double squared = localScale * excessDistance(image, bend, receiver, first, d3, direct);
+            if (!(squared >= 0.0 && Double.isFinite(squared))) continue;
+            double parameter = Math.sqrt(squared);
+            if (!Double.isFinite(parameter * parameter)) continue;
+            double diffraction = WavePathGeometry.knifeEdgeAmplitudeFactor(parameter);
+            double factor = Math.abs(coefficient) * diffraction;
+            double unattenuated = FrequencyPropagation.amplitudeThroughPath(amplitude, distance, factor);
+            workspace.supported++;
+            if (!(unattenuated > selection.minimumAmplitude())) continue;
+            double loss;
+            if (motion == null) {
+                double l1 = reverse ? legs.lossDb(receiver, bend, d3) : legs.lossDb(source, bounce, d1);
+                if (!(l1 >= 0.0 && Double.isFinite(l1))) continue;
+                double l2 = reverse ? legs.lossDb(bend, bounce, d2) : legs.lossDb(bounce, bend, d2);
+                if (!(l2 >= 0.0 && Double.isFinite(l2))) continue;
+                double l3 = reverse ? legs.lossDb(bounce, source, d1) : legs.lossDb(bend, receiver, d3);
+                if (!(l3 >= 0.0 && Double.isFinite(l3))) continue;
+                loss = l1 + l2 + l3;
+            } else loss = validatedSpectralLoss(legs, reverse ? receiver : source, reverse ? bend : bounce, reverse ? bounce : bend, reverse ? source : receiver, reverse ? d3 : d1, d2, reverse ? d1 : d3, motion);
+            if (!Double.isFinite(loss)) continue;
+            workspace.validated++;
+            double received = unattenuated * FrequencyMaterialAttenuation.waveAmplitudeFactor(loss);
+            double delay = motion == null ? distance / speed : motion.delay, offset = phase + (coefficient < 0.0 ? Math.PI : 0.0) + WavePathGeometry.knifeEdgeShadowPhaseOffsetRadians(parameter);
+            if (!(received > selection.minimumAmplitude() && Double.isFinite(received) && Double.isFinite(frequency * delay) && Double.isFinite(offset))) continue;
+            if (motion == null) selection.accept(received, delay, offset);
+            else selection.acceptSpectral(motion.shifted, received, delay, offset);
+            workspace.offered++;
+        }
+    }
+
+    private record Spectral(FrequencyMotionSnapshot source, FrequencyMotionSnapshot receiver, DoublePredicate matches, WaveArrivalSelection selection) {}
+
+    static double incidentFrequency(double frequency, double speed, FrequencyMotionSnapshot source, WavePathGeometry.Point edge, double first) {
+        if (source.vx() == 0.0 && source.vy() == 0.0 && source.vz() == 0.0) return frequency;
+        return FrequencyDoppler.receivedFrequencyHz(frequency, speed, edge.x() - source.x(), edge.y() - source.y(), edge.z() - source.z(), first, source.vx(), source.vy(), source.vz(), 0.0, 0.0, 0.0);
+    }
+
+    static double receivedFrequency(double incident, double speed, FrequencyMotionSnapshot receiver, WavePathGeometry.Point edge, double second) {
+        if (receiver.vx() == 0.0 && receiver.vy() == 0.0 && receiver.vz() == 0.0) return incident;
+        return FrequencyDoppler.receivedFrequencyHz(incident, speed, receiver.x() - edge.x(), receiver.y() - edge.y(), receiver.z() - edge.z(), second, 0.0, 0.0, 0.0, receiver.vx(), receiver.vy(), receiver.vz());
+    }
+
+    static double movingDelay(double speed, FrequencyMotionSnapshot source, WavePathGeometry.Point edge, double first, double second) {
+        if (source.vx() == 0.0 && source.vy() == 0.0 && source.vz() == 0.0) return FrequencyPropagation.travelTimeSeconds(first + second, speed);
+        return WaveCapturedPathTiming.previousEventAge(second / speed, speed, edge.x() - source.x(), edge.y() - source.y(), edge.z() - source.z(), source.vx(), source.vy(), source.vz(), 0.0, 0.0, 0.0);
+    }
+
+    static void visitSpectral(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double amplitude, double phase, AirLeg legs, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, DoublePredicate matches, WaveArrivalSelection selection) {
+        visit(edges, source, receiver, frequency, speed, amplitude, phase, legs, selection, new Spectral(tx, rx, matches, selection));
+    }
+
+    static void visit(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double amplitude, double phase, AirLeg legs, Arrival arrivals) {
+        visitStationary(edges, source, receiver, frequency, speed, amplitude, phase, legs, arrivals);
+    }
+
+    static double movingEdgeDelay(double speed, FrequencyMotionSnapshot source, FrequencyMotionSnapshot receiver, WavePathGeometry.Point edge, WavePathGeometry.Point velocity) {
+        return WaveCapturedPathTiming.twoLegEventAge(speed, receiver.x() - edge.x(), receiver.y() - edge.y(), receiver.z() - edge.z(), edge.x() - source.x(), edge.y() - source.y(), edge.z() - source.z(), source.vx(), source.vy(), source.vz(), velocity.x(), velocity.y(), velocity.z(), receiver.vx(), receiver.vy(), receiver.vz());
+    }
+
+    static void visitInFrame(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathGeometry.Point source, WavePathGeometry.Point receiver, WavePathGeometry.Point worldSource, WavePathGeometry.Point worldReceiver, Frame frame, double frequency, double speed, double amplitude, double phase, AirLeg legs, Arrival arrivals, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, DoublePredicate matches) {
+        visitFrame(edges, source, receiver, frequency, speed, amplitude, phase, legs, arrivals, tx == null ? null : new Spectral(tx, rx, matches, (WaveArrivalSelection) arrivals), frame, worldSource, worldReceiver);
+    }
+
+    private static void visitFrame(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double amplitude, double phase, AirLeg legs, Arrival arrivals, Spectral spectral, Frame frame, WavePathGeometry.Point worldSource, WavePathGeometry.Point worldReceiver) {
+        if (!(frequency > 0.0 && Double.isFinite(frequency) && speed > 0.0 && Double.isFinite(speed) && amplitude > 0.0 && Double.isFinite(amplitude) && Double.isFinite(phase))) return;
+        double direct = source.distanceTo(receiver);
+        if (!(direct > 0.0 && Double.isFinite(direct))) return;
+        double cutoff = arrivals.minimumAmplitude();
+        if (cannotDisplace(direct, amplitude, cutoff)) return;
+        double scale = 4.0 * (frequency / speed);
+        if (!Double.isFinite(scale)) return;
+        for (int i = 0; i < edges.size(); i++) {
+            var edge = edges.get(i);
+            if (!shadow(edge, source, receiver)) continue;
+            var bend = edge.point(source, receiver);
+            if (bend == null) continue;
+            double first = source.distanceTo(bend), second = bend.distanceTo(receiver), distance = first + second;
+            if (!(first > 0.0 && second > 0.0 && Double.isFinite(distance))) continue;
+            var worldBend = frame.worldPoint(bend);
+            WavePathGeometry.Point velocity = null;
+            double localFrequency = frequency, shifted = frequency, localScale = scale, firstFrequency = frequency, secondFrequency = frequency;
+            if (spectral != null) {
+                try {
+                    velocity = frame.velocityAt(bend);
+                    if (velocity == null || velocity.x() == 0.0 && velocity.y() == 0.0 && velocity.z() == 0.0) {
+                        velocity = null;
+                        localFrequency = firstFrequency = secondFrequency = incidentFrequency(frequency, speed, spectral.source(), worldBend, first);
+                        shifted = receivedFrequency(secondFrequency, speed, spectral.receiver(), worldBend, second);
+                    } else {
+                        var frequencies = spectral.selection().interactionFrequencies();
+                        FrequencyDoppler.interactionFrequencies(frequency, speed, spectral.source(), spectral.receiver(), worldBend, velocity, first, second, frequencies);
+                        firstFrequency = frequencies[0];
+                        localFrequency = frequencies[1];
+                        secondFrequency = frequencies[2];
+                        shifted = frequencies[3];
+                    }
+                } catch (IllegalArgumentException exception) {
+                    continue;
+                }
+                if (!spectral.matches().test(shifted)) continue;
+                localScale = 4.0 * (localFrequency / speed);
+            }
+
+            double squared = localScale * excessDistance(source, bend, receiver, first, second, direct);
+            if (!(squared >= 0.0 && Double.isFinite(squared))) continue;
+            double parameter = Math.sqrt(squared);
+            if (!Double.isFinite(parameter * parameter)) continue;
+            double diffraction = WavePathGeometry.knifeEdgeAmplitudeFactor(parameter);
+            cutoff = arrivals.minimumAmplitude();
+            if (cutoff > 0.0 && FrequencyPropagation.amplitudeThroughPath(amplitude, distance, diffraction) <= cutoff) continue;
+            double firstLoss = spectral == null ? legs.lossDb(worldSource, worldBend, first) : legs.lossDbAtFrequency(worldSource, worldBend, first, firstFrequency);
+            if (!(firstLoss >= 0.0 && Double.isFinite(firstLoss))) continue;
+            double secondLoss = spectral == null ? legs.lossDb(worldBend, worldReceiver, second) : legs.lossDbAtFrequency(worldBend, worldReceiver, second, secondFrequency);
+            if (!(secondLoss >= 0.0 && Double.isFinite(secondLoss))) continue;
+            double factor = FrequencyMaterialAttenuation.waveAmplitudeFactor(firstLoss + secondLoss) * diffraction;
+            double received = FrequencyPropagation.amplitudeThroughPath(amplitude, distance, factor);
+            if (received > cutoff) {
+                double offset = phase + WavePathGeometry.knifeEdgeShadowPhaseOffsetRadians(parameter);
+                if (spectral == null) arrivals.accept(worldBend, received, FrequencyPropagation.travelTimeSeconds(distance, speed), offset);
+                else {
+                    double delay = velocity == null ? movingDelay(speed, spectral.source(), worldBend, first, second) : movingEdgeDelay(speed, spectral.source(), spectral.receiver(), worldBend, velocity);
+                    if (Double.isFinite(frequency * delay)) spectral.selection().acceptSpectral(shifted, received, delay, offset);
+                }
+            }
+        }
+    }
+
+    private static void visitStationary(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double amplitude, double phase, AirLeg legs, Arrival arrivals) {
+        if (!(frequency > 0.0 && Double.isFinite(frequency) && speed > 0.0 && Double.isFinite(speed) && amplitude > 0.0 && Double.isFinite(amplitude) && Double.isFinite(phase))) return;
+        double direct = source.distanceTo(receiver);
+        if (!(direct > 0.0 && Double.isFinite(direct))) return;
+        double cutoff = arrivals.minimumAmplitude();
+        if (cannotDisplace(direct, amplitude, cutoff)) return;
+        double scale = 4.0 * (frequency / speed);
+        if (!Double.isFinite(scale)) return;
+        double sx = source.x(), sy = source.y(), sz = source.z(), rx = receiver.x(), ry = receiver.y(), rz = receiver.z();
+        for (int i = 0; i < edges.size(); i++) {
+            var edge = edges.get(i);
+            if (!shadow(edge, sx, sy, sz, receiver)) continue;
+            int axis = edge.axis();
+            double position = WavePathGeometry.diffractionOffset(sx, sy, sz, receiver, edge.x(), edge.y(), edge.z(), axis, edge.length());
+            if (!Double.isFinite(position)) continue;
+            double x = edge.x() + (axis == 0 ? position : 0.0), y = edge.y() + (axis == 1 ? position : 0.0), z = edge.z() + (axis == 2 ? position : 0.0);
+            double ux = x - sx, uy = y - sy, uz = z - sz, vx = rx - x, vy = ry - y, vz = rz - z;
+            double first = Math.sqrt(Math.fma(ux, ux, Math.fma(uy, uy, uz * uz))), second = Math.sqrt(Math.fma(vx, vx, Math.fma(vy, vy, vz * vz))), distance = first + second;
+            if (!(first > 0.0 && second > 0.0 && Double.isFinite(distance))) continue;
+            double squared = scale * excessDistance(ux, uy, uz, vx, vy, vz, first, second, direct);
+            if (!(squared >= 0.0 && Double.isFinite(squared))) continue;
+            double parameter = Math.sqrt(squared);
+            if (!Double.isFinite(parameter * parameter)) continue;
+            double diffraction = WavePathGeometry.knifeEdgeAmplitudeFactor(parameter);
+            cutoff = arrivals.minimumAmplitude();
+            if (cutoff > 0.0 && FrequencyPropagation.amplitudeThroughPath(amplitude, distance, diffraction) <= cutoff) continue;
+            var bend = new WavePathGeometry.Point(x, y, z);
+            double firstLoss = legs.lossDb(source, bend, first);
+            if (!(firstLoss >= 0.0 && Double.isFinite(firstLoss))) continue;
+            double secondLoss = legs.lossDb(bend, receiver, second);
+            if (!(secondLoss >= 0.0 && Double.isFinite(secondLoss))) continue;
+            double factor = FrequencyMaterialAttenuation.waveAmplitudeFactor(firstLoss + secondLoss) * diffraction;
+            double received = FrequencyPropagation.amplitudeThroughPath(amplitude, distance, factor);
+            if (received > cutoff) arrivals.accept(bend, received, FrequencyPropagation.travelTimeSeconds(distance, speed), phase + WavePathGeometry.knifeEdgeShadowPhaseOffsetRadians(parameter));
+        }
+    }
+
+    private static void visit(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double amplitude, double phase, AirLeg legs, Arrival arrivals, Spectral spectral) {
+        if (!(frequency > 0.0 && Double.isFinite(frequency) && speed > 0.0 && Double.isFinite(speed) && amplitude > 0.0 && Double.isFinite(amplitude) && Double.isFinite(phase))) return;
+        double direct = source.distanceTo(receiver);
+        if (!(direct > 0.0 && Double.isFinite(direct))) return;
+        double cutoff = arrivals.minimumAmplitude();
+        if (cannotDisplace(direct, amplitude, cutoff)) return;
+        double scale = 4.0 * (frequency / speed);
+        if (!Double.isFinite(scale)) return;
+        for (int i = 0; i < edges.size(); i++) {
+            var edge = edges.get(i);
+            if (!shadow(edge, source, receiver)) continue;
+            var bend = edge.point(source, receiver);
+            if (bend == null) continue;
+            double first = source.distanceTo(bend), second = bend.distanceTo(receiver), distance = first + second;
+            if (!(first > 0.0 && second > 0.0 && Double.isFinite(distance))) continue;
+            double localFrequency, shifted;
+            try {
+                localFrequency = incidentFrequency(frequency, speed, spectral.source(), bend, first);
+                shifted = receivedFrequency(localFrequency, speed, spectral.receiver(), bend, second);
+            } catch (IllegalArgumentException exception) {
+                continue;
+            }
+            if (!spectral.matches().test(shifted)) continue;
+            double localScale = 4.0 * (localFrequency / speed);
+
+            double squared = localScale * excessDistance(source, bend, receiver, first, second, direct);
+            if (!(squared >= 0.0 && Double.isFinite(squared))) continue;
+            double parameter = Math.sqrt(squared);
+            if (!Double.isFinite(parameter * parameter)) continue;
+            double diffraction = WavePathGeometry.knifeEdgeAmplitudeFactor(parameter);
+            cutoff = arrivals.minimumAmplitude();
+            if (cutoff > 0.0 && FrequencyPropagation.amplitudeThroughPath(amplitude, distance, diffraction) <= cutoff) continue;
+            double firstLoss = legs.lossDbAtFrequency(source, bend, first, localFrequency);
+            if (!(firstLoss >= 0.0 && Double.isFinite(firstLoss))) continue;
+            double secondLoss = legs.lossDbAtFrequency(bend, receiver, second, localFrequency);
+            if (!(secondLoss >= 0.0 && Double.isFinite(secondLoss))) continue;
+            double factor = FrequencyMaterialAttenuation.waveAmplitudeFactor(firstLoss + secondLoss) * diffraction;
+            double received = FrequencyPropagation.amplitudeThroughPath(amplitude, distance, factor);
+            if (received > cutoff) {
+                double offset = phase + WavePathGeometry.knifeEdgeShadowPhaseOffsetRadians(parameter);
+                double delay = movingDelay(speed, spectral.source(), bend, first, second);
+                if (Double.isFinite(frequency * delay)) spectral.selection().acceptSpectral(shifted, received, delay, offset);
+            }
+        }
+    }
+}

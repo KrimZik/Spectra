@@ -27,6 +27,38 @@ repositories {
     }
 
     maven {
+        name = "JitPack"
+        url = "https://jitpack.io"
+        content {
+            includeGroup("com.github.Rubydesic")
+        }
+    }
+
+    maven {
+        name = "Valkyrien Skies"
+        url = "https://maven.valkyrienskies.org"
+        content {
+            includeGroupAndSubgroups("org.valkyrienskies")
+        }
+    }
+
+    maven {
+        name = "Kotlin for Forge"
+        url = "https://thedarkcolour.github.io/KotlinForForge/"
+        content {
+            includeGroup("thedarkcolour")
+        }
+    }
+
+    maven {
+        name = "Curse Maven"
+        url = "https://cursemaven.com"
+        content {
+            includeGroup("curse.maven")
+        }
+    }
+
+    maven {
         name = "BlameJared Maven"
         url = "https://maven.blamejared.com"
     }
@@ -154,25 +186,31 @@ tasks.named('test', Test) {
     })
 }
 
+def physicsEngine = providers.gradleProperty("physics_engine").orElse("sable").get()
+
+if (!(physicsEngine in ["sable", "vs2", "none"])) {
+    throw new GradleException("Invalid physics_engine: ${physicsEngine}")
+}
+
 dependencies {
     compileOnly("dev.ryanhcode.sable:sable-neoforge-${minecraft_version}:${sable_version}") {
         exclude group: "foundry.veil"
     }
 
+//    compileOnly("org.valkyrienskies:valkyrienskies-1-21-1-forge:${vs2_version}") {
+//        transitive = false
+//    }
+//
+//    compileOnly("org.valkyrienskies.core:api:${vscore_version}")
+//    compileOnly("org.valkyrienskies.core:internal:${vscore_version}")
+//    compileOnly("org.valkyrienskies.core:util:${vscore_version}")
+
     compileOnly("com.simibubi.create:create-${minecraft_version}:${create_version}:slim") {
         transitive = false
     }
+
     compileOnly("net.createmod.ponder:ponder-neoforge:${ponder_version}+mc${minecraft_version}")
     compileOnly("dev.engine-room.flywheel:flywheel-neoforge-api-${minecraft_version}:${flywheel_version}")
-
-    localRuntime("dev.ryanhcode.sable:sable-neoforge-${minecraft_version}:${sable_version}") {
-        exclude group: "foundry.veil"
-    }
-
-    localRuntime("foundry.veil:veil-neoforge-${minecraft_version}:${veil_version}") {
-        exclude group: "maven.modrinth"
-        exclude group: "me.fallenbreath"
-    }
 
     localRuntime("com.simibubi.create:create-${minecraft_version}:${create_version}") {
         transitive = false
@@ -182,14 +220,37 @@ dependencies {
     localRuntime("dev.engine-room.flywheel:flywheel-neoforge-${minecraft_version}:${flywheel_version}")
     localRuntime("com.tterrag.registrate:Registrate:${registrate_version}")
 
+    if (physicsEngine == "sable") {
+        localRuntime("dev.ryanhcode.sable:sable-neoforge-${minecraft_version}:${sable_version}") {
+            exclude group: "foundry.veil"
+        }
+
+        localRuntime("foundry.veil:veil-neoforge-${minecraft_version}:${veil_version}") {
+            exclude group: "maven.modrinth"
+            exclude group: "me.fallenbreath"
+        }
+
+        localRuntime("maven.modrinth:create-aeronautics:44pLdPGg") {
+            transitive = false
+        }
+    }
+
+    if (physicsEngine == "vs2") {
+        localRuntime("org.valkyrienskies:valkyrienskies-1-21-1-forge:${vs2_version}") {
+            transitive = false
+        }
+
+        localRuntime("thedarkcolour:kotlinforforge-neoforge:${kotlin_for_forge_version}")
+
+        localRuntime("curse.maven:clockwork-unoficial-port-1733991:${clockwork_version}") {
+            transitive = false
+        }
+    }
+
     jarJar(api("dev.ryanhcode.sable-companion:sable-companion-common-${minecraft_version}:[${sable_companion_version},)")) {
         version {
             prefer(sable_companion_version)
         }
-    }
-
-    localRuntime("maven.modrinth:create-aeronautics:44pLdPGg") {
-        transitive = false
     }
 
     localRuntime("maven.modrinth:l6YH9Als:v5qtqRQi") {
@@ -204,6 +265,7 @@ dependencies {
     mockitoAgent('org.mockito:mockito-core:5.18.0') {
         transitive = false
     }
+
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.4'
 }

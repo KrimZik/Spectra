@@ -11,14 +11,17 @@ public final class WaveMixedPathSolver {
     private static final int MAX_ITERATIONS = 64;
     private static final int MAX_BACKTRACKS = 32;
     private final WaveParallelPathSolver parallelSolver = new WaveParallelPathSolver();
+    private double[] inputNormals = new double[0];
     private double[] planes = new double[0], basis = new double[0], speeds = new double[0], weights = new double[0], offsets = new double[0];
     private boolean[] reflections = new boolean[0], configured = new boolean[0];
+    private double[] edgeLengths;
+    private boolean hasEdges;
     private double[] points = new double[0], trial = new double[0], gradient = new double[0], diagonal = new double[0], coupling = new double[0], basisCoupling = new double[0], inverse = new double[0], step = new double[0], coherentPoints = new double[0];
     private WavePathGeometry.Point parallelNormal;
     private int count, iterations;
-    private boolean coherentValid, unfoldedLast;
+    private boolean coherentValid, unfoldedLast, unfoldedOrderRejected;
     private int prepared;
-    private boolean parallel, hasReflections, validWeights, reciprocalSpeeds;
+    private boolean parallel, hasReflections, validWeights, reciprocalSpeeds, cardinalRunRejected;
     private int reducedCount, singleInterface;
     private WaveMixedPathSolver reduced;
     private WaveParallelPathSolver.Path reducedPath;
@@ -79,6 +82,7 @@ public final class WaveMixedPathSolver {
         if (count >= speeds.length) {
             int capacity = Math.max(4, Math.max(count, configured.length << 1));
             planes = new double[capacity * 6];
+            inputNormals = new double[capacity * 3];
             basis = new double[capacity * 6];
             speeds = new double[capacity + 1];
             weights = new double[capacity + 1];
@@ -105,6 +109,11 @@ public final class WaveMixedPathSolver {
             normalizedOutgoing = new double[capacity];
         }
         this.count = count;
+        hasEdges = false;
+        if (edgeLengths != null) {
+            if (edgeLengths.length < configured.length) edgeLengths = new double[configured.length];
+            else Arrays.fill(edgeLengths, 0, count, 0.0);
+        }
         coherentValid = false;
         factorValid = false;
         matrixValid = false;
@@ -132,7 +141,7 @@ public final class WaveMixedPathSolver {
     public boolean setInterfaceIfChanged(int index, double x, double y, double z, double nx, double ny, double nz, boolean reflection) {
         Objects.checkIndex(index, count);
         int p = index * 6;
-        if (configured[index] && reflections[index] == reflection && planes[p] == x && planes[p + 1] == y && planes[p + 2] == z && planes[p + 3] == nx && planes[p + 4] == ny && planes[p + 5] == nz) return true;
+        if (configured[index] && (edgeLengths == null || edgeLengths[index] == 0.0) && reflections[index] == reflection && planes[p] == x && planes[p + 1] == y && planes[p + 2] == z && inputNormals[index * 3] == nx && inputNormals[index * 3 + 1] == ny && inputNormals[index * 3 + 2] == nz) return true;
         setInterface(index, x, y, z, nx, ny, nz, reflection);
         return false;
     }
@@ -160,8 +169,13 @@ public final class WaveMixedPathSolver {
         prepared = 0;
         anchorCacheValid = false;
         configured[index] = false;
+        if (edgeLengths != null) edgeLengths[index] = 0.0;
         double maximum = Math.max(Math.abs(nx), Math.max(Math.abs(ny), Math.abs(nz)));
         if (!(Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z) && maximum > 0.0 && Double.isFinite(maximum))) throw new IllegalArgumentException("Invalid interface plane");
+        int n = index * 3;
+        inputNormals[n] = nx;
+        inputNormals[n + 1] = ny;
+        inputNormals[n + 2] = nz;
         nx /= maximum;
         ny /= maximum;
         nz /= maximum;
@@ -206,6 +220,31 @@ public final class WaveMixedPathSolver {
         if (index + 1 < count && configured[index + 1]) prepareCoupling(index);
     }
 
+    public void setDiffractionEdge(int index, WavePathGeometry.Point start, WavePathGeometry.Point end) {
+        Objects.checkIndex(index, count);
+        double dx = end.x() - start.x(), dy = end.y() - start.y(), dz = end.z() - start.z();
+        double length = Math.hypot(Math.hypot(dx, dy), dz);
+        if (!(length > 0.0 && Double.isFinite(length) && Double.isFinite(start.x()) && Double.isFinite(start.y()) && Double.isFinite(start.z()))) throw new IllegalArgumentException("Invalid diffraction edge");
+        if (edgeLengths == null) edgeLengths = new double[configured.length];
+        int p = index * 6;
+        planes[p] = start.x();
+        planes[p + 1] = start.y();
+        planes[p + 2] = start.z();
+        planes[p + 3] = planes[p + 4] = planes[p + 5] = 0.0;
+        basis[p] = dx / length;
+        basis[p + 1] = dy / length;
+        basis[p + 2] = dz / length;
+        basis[p + 3] = basis[p + 4] = basis[p + 5] = 0.0;
+        edgeLengths[index] = length;
+        configured[index] = true;
+        reflections[index] = false;
+        hasEdges = true;
+        coherentValid = factorValid = matrixValid = anchorCacheValid = false;
+        prepared = 0;
+        if (index > 0 && configured[index - 1]) prepareCoupling(index - 1);
+        if (index + 1 < count && configured[index + 1]) prepareCoupling(index);
+    }
+
     public boolean parallelInterfaces() {
         if (prepared == 0 && speeds.length != 0) prepare();
         return prepared > 0 && parallel;
@@ -213,6 +252,24 @@ public final class WaveMixedPathSolver {
 
     public int iterations() { return iterations; }
     public double residual() { return residual; }
+    public boolean unfoldedOrderRejected() { return unfoldedOrderRejected; }
+
+    public String diagnosticConfiguration() {
+        if (count > 64) return "count=" + count + " configuration=omitted";
+        var description = new StringBuilder().append("count=").append(count).append(" speeds=").append(Arrays.toString(Arrays.copyOf(speeds, count + 1))).append(" interfaces=[");
+        for (int i = 0; i < count; i++) {
+            if (i != 0) description.append(',');
+            int p = i * 6, n = i * 3;
+            description.append('(').append(planes[p]).append(',').append(planes[p + 1]).append(',').append(planes[p + 2]).append(';');
+            if (edgeLengths != null && edgeLengths[i] != 0.0) {
+                description.append("edge,").append(basis[p]).append(',').append(basis[p + 1]).append(',').append(basis[p + 2]).append(',').append(edgeLengths[i]);
+            } else {
+                description.append(inputNormals[n]).append(',').append(inputNormals[n + 1]).append(',').append(inputNormals[n + 2]).append(',').append(reflections[i]);
+            }
+            description.append(')');
+        }
+        return description.append(']').toString();
+    }
 
     public boolean solveInto(WavePathGeometry.Point source, WavePathGeometry.Point receiver, WaveParallelPathSolver.Path path) {
         return solveInto(source.x(), source.y(), source.z(), receiver.x(), receiver.y(), receiver.z(), path);
@@ -231,6 +288,7 @@ public final class WaveMixedPathSolver {
     }
 
     public boolean solveCoherentInto(double sx, double sy, double sz, double rx, double ry, double rz, WaveParallelPathSolver.Path path) {
+        if (hasEdges) return solveInto(sx, sy, sz, rx, ry, rz, path);
         boolean reuse = coherentValid, wasUnfolded = unfoldedLast;
         retainFactor = implicitEnabled;
         if (!reuse) factorValid = false;
@@ -259,6 +317,10 @@ public final class WaveMixedPathSolver {
         if (from == to) return 0;
         if (prepared == 0 && speeds.length != 0) prepare();
         int solved = 0;
+        if (hasEdges) {
+            for (int i = from; i < to; i++) if (solveInto(sx, sy, sz, receiverX[i], receiverY[i], receiverZ[i], paths[i])) solved++;
+            return solved;
+        }
         try {
             if (prepared > 0 && Double.isFinite(sx) && Double.isFinite(sy) && Double.isFinite(sz)) prepareSource(sx, sy, sz);
             if (vectorBatch && sharedSource && !parallel && validWeights && count >= 2 && count <= 16 && !(count == 2 && reducedCount == 1 && hasReflections) && to - from >= (count <= 4 ? 32 : 12) && prepareBatchPolynomial(sx, sy, sz, receiverX, receiverY, receiverZ, from, to)) {
@@ -536,6 +598,7 @@ public final class WaveMixedPathSolver {
         path.clear();
         boolean wasUnfolded = unfoldedLast;
         unfoldedLast = false;
+        unfoldedOrderRejected = false;
         reusedFactorLast = false;
         implicitLast = false;
         iterations = 0;
@@ -545,6 +608,7 @@ public final class WaveMixedPathSolver {
         if (prepared == 0) prepare();
         if (prepared < 0) return false;
         if (count == 0) return WaveParallelPathSolver.solveUniformInto(dx, dy, dz, speeds[0], path);
+        if (hasEdges) return solveEdgeSequence(sx, sy, sz, dx, dy, dz, path);
         if (count == 1 && !reflections[0]) {
             double nx = planes[3], ny = planes[4], nz = planes[5];
             double offset = dot(planes[0] - sx, planes[1] - sy, planes[2] - sz, nx, ny, nz);
@@ -565,6 +629,7 @@ public final class WaveMixedPathSolver {
                 return true;
             }
         }
+        if (unfoldedOrderRejected) return false;
         iterations = 0;
         residual = Double.NaN;
         boolean useImplicit = retainFactor && reuse && !wasUnfolded && matrixValid && needsImplicit(sx, sy, sz, rx, ry, rz);
@@ -661,19 +726,70 @@ public final class WaveMixedPathSolver {
         return iterate(sx, sy, sz, dx, dy, dz, scale, end, path);
     }
 
+    private boolean solveEdgeSequence(double sx, double sy, double sz, double dx, double dy, double dz, WaveParallelPathSolver.Path path) {
+        if (!validWeights) return false;
+        double scale = Math.max(Math.abs(dx), Math.max(Math.abs(dy), Math.abs(dz)));
+        for (int i = 0; i < count; i++) {
+            int p = i * 6;
+            scale = Math.max(scale, Math.max(Math.abs(planes[p] - sx), Math.max(Math.abs(planes[p + 1] - sy), Math.abs(planes[p + 2] - sz))));
+        }
+
+        if (!(scale > 0.0 && Double.isFinite(scale))) return false;
+        dx /= scale;
+        dy /= scale;
+        dz /= scale;
+        points[0] = points[1] = points[2] = 0.0;
+        int end = (count + 1) * 3;
+        points[end] = dx;
+        points[end + 1] = dy;
+        points[end + 2] = dz;
+        for (int i = 0; i < count; i++) {
+            int p = i * 6, q = (i + 1) * 3;
+            double x = (planes[p] - sx) / scale, y = (planes[p + 1] - sy) / scale, z = (planes[p + 2] - sz) / scale;
+            double fraction = (i + 1.0) / (count + 1.0);
+            if (edgeLengths[i] > 0.0) {
+                offsets[i] = 0.0;
+                double u = dot(dx * fraction - x, dy * fraction - y, dz * fraction - z, basis[p], basis[p + 1], basis[p + 2]);
+                points[q] = Math.fma(u, basis[p], x);
+                points[q + 1] = Math.fma(u, basis[p + 1], y);
+                points[q + 2] = Math.fma(u, basis[p + 2], z);
+            } else {
+                offsets[i] = dot(x, y, z, planes[p + 3], planes[p + 4], planes[p + 5]);
+                seed(i, dx * fraction, dy * fraction, dz * fraction);
+            }
+        }
+
+        if (iterate(sx, sy, sz, dx, dy, dz, scale, end, path)) return true;
+        for (int i = 0; i < count; i++) {
+            int p = i * 6, q = (i + 1) * 3;
+            double x = (planes[p] - sx) / scale, y = (planes[p + 1] - sy) / scale, z = (planes[p + 2] - sz) / scale;
+            if (edgeLengths[i] > 0.0) {
+                double u = 0.5 * (edgeLengths[i] / scale);
+                points[q] = Math.fma(u, basis[p], x);
+                points[q + 1] = Math.fma(u, basis[p + 1], y);
+                points[q + 2] = Math.fma(u, basis[p + 2], z);
+            } else seed(i, x, y, z);
+        }
+        return iterate(sx, sy, sz, dx, dy, dz, scale, end, path);
+    }
+
     private void prepare() {
         prepared = -1;
+        cardinalRunRejected = false;
         batchAxesPrepared = false;
         double minimum = Double.POSITIVE_INFINITY;
         parallel = true;
         hasReflections = false;
+        hasEdges = false;
         reducedCount = 0;
         for (int i = 0; i <= count; i++) {
             double speed = speeds[i];
             if (!(speed > 0.0 && Double.isFinite(speed))) return;
             minimum = Math.min(minimum, speed);
             if (i == count) continue;
-            if (!configured[i] || reflections[i] && speed != speeds[i + 1]) return;
+            boolean edge = edgeLengths != null && edgeLengths[i] > 0.0;
+            if (!configured[i] || (reflections[i] || edge) && speed != speeds[i + 1]) return;
+            hasEdges |= edge;
             hasReflections |= reflections[i];
             if (!reflections[i]) reducedCount++;
             int p = i * 6;
@@ -693,7 +809,10 @@ public final class WaveMixedPathSolver {
             normalizedIncident[i] = weights[i] * residualScales[i];
             normalizedOutgoing[i] = weights[i + 1] * residualScales[i];
         }
-        if (hasReflections && !parallel) {
+        if (hasEdges) parallel = false;
+        if (hasReflections && !parallel && !hasEdges) {
+            cardinalRunRejected = rejectCardinalReflectionRun() || rejectCardinalSlowness();
+            if (cardinalRunRejected || rejectAngularTransmissionRun()) return;
             originX = planes[0];
             originY = planes[1];
             originZ = planes[2];
@@ -780,6 +899,160 @@ public final class WaveMixedPathSolver {
         if (reverse) path.setSolvedTwo(bx, by, bz, qx, qy, qz, distance, delay);
         else path.setSolvedTwo(qx, qy, qz, bx, by, bz, distance, delay);
         return true;
+    }
+
+    public boolean impossibleCardinalReflectionRun() {
+        if (prepared == 0 && speeds.length != 0) prepare();
+        return prepared < 0 && cardinalRunRejected;
+    }
+
+    private boolean rejectCardinalReflectionRun() {
+        for (int i = 1; i < count - 1; i++) {
+            if (!reflections[i] || reflections[i - 1]) continue;
+            int first = i, last = i;
+            while (last + 1 < count && reflections[last + 1]) last++;
+            i = last;
+            if (last + 1 == count || !configured[first - 1] || !configured[last + 1]) continue;
+            int entry = (first - 1) * 6, exit = (last + 1) * 6;
+            int axis = cardinalAxis(entry), exitAxis = cardinalAxis(exit);
+            if (axis < 0 || exitAxis < 0) continue;
+            double speed = speeds[first], before = speeds[first - 1], after = speeds[last + 2];
+            if (!(speed >= Double.MIN_NORMAL && Double.isFinite(speed) && before >= Double.MIN_NORMAL && Double.isFinite(before) && after >= Double.MIN_NORMAL && Double.isFinite(after))) continue;
+            boolean cardinal = true, crossesNormal = false;
+            double x = 0.0, y = 0.0, z = 0.0, previousX = 0.0, previousY = 0.0, previousZ = 0.0;
+            int seen = 0;
+            for (int j = first; j <= last; j++) {
+                int p = j * 6, side = cardinalAxis(p);
+                if (!configured[j] || side < 0 || speeds[j] != speed || speeds[j + 1] != speed) {
+                    cardinal = false;
+                    break;
+                }
+                crossesNormal |= side == axis;
+                int bit = 1 << side;
+                boolean repeated = (seen & bit) != 0;
+                if (side == 0) {
+                    if (repeated) x += Math.abs(planes[p] - previousX);
+                    previousX = planes[p];
+                } else if (side == 1) {
+                    if (repeated) y += Math.abs(planes[p + 1] - previousY);
+                    previousY = planes[p + 1];
+                } else {
+                    if (repeated) z += Math.abs(planes[p + 2] - previousZ);
+                    previousZ = planes[p + 2];
+                }
+                seen |= bit;
+            }
+            if (!cardinal) continue;
+            if (axis != exitAxis) {
+                if (speed < before && speed < after) {
+                    double a = speed / before, b = speed / after;
+                    if (a * a + b * b < 1.0 - 1.0e-12 * (last - first + 3)) return true;
+                }
+            } else if (!crossesNormal) {
+                double a = axis == 0 ? y : x, b = axis == 2 ? y : z;
+                double separation = a == 0.0 ? b : b == 0.0 ? a : Math.hypot(a, b);
+                if (impossibleParallelSlabReflection(speed, Math.max(before, after), Math.abs(planes[exit + axis] - planes[entry + axis]), separation, last - first + 3)) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean rejectAngularTransmissionRun() {
+        if (reducedCount < 2 || !validWeights) return false;
+        for (int first = 0; first < count - 1; first++) {
+            if (reflections[first] || !(speeds[first + 1] < speeds[first])) continue;
+            int last = first + 1;
+            while (last < count && reflections[last]) last++;
+            if (last == count) break;
+            double speed = speeds[first + 1];
+            if (speed < speeds[last + 1]) {
+                double a = speed / speeds[first], b = speed / speeds[last + 1];
+                double limit = 1.0 - a * a - b * b - 1.0e-12 * (last - first + 2);
+                if (limit > 0.0) {
+                    int p = first * 6, q = last * 6;
+                    double x = planes[p + 3], y = planes[p + 4], z = planes[p + 5];
+                    for (int j = first + 1; j < last; j++) {
+                        int r = j * 6;
+                        double nx = planes[r + 3], ny = planes[r + 4], nz = planes[r + 5];
+                        double projection = 2.0 * dot(x, y, z, nx, ny, nz);
+                        x -= projection * nx;
+                        y -= projection * ny;
+                        z -= projection * nz;
+                    }
+                    double cosine = Math.abs(dot(x, y, z, planes[q + 3], planes[q + 4], planes[q + 5]));
+                    if (cosine * (cosine + 2.0 * a * b) < limit) return true;
+                }
+            }
+            first = last - 1;
+        }
+        return false;
+    }
+
+    private boolean rejectCardinalSlowness() {
+        double x = 0.0, y = 0.0, z = 0.0, minX = 0.0, minY = 0.0, minZ = 0.0;
+        double previous = weights[0] * weights[0], initial = previous;
+        for (int i = 0; i < count; i++) {
+            int axis = cardinalAxis(i * 6);
+            if (axis < 0) return false;
+            double next = weights[i + 1] * weights[i + 1], delta = next - previous;
+            switch (axis) {
+                case 0 -> { x += delta; minX = Math.min(minX, x); }
+                case 1 -> { y += delta; minY = Math.min(minY, y); }
+                default -> { z += delta; minZ = Math.min(minZ, z); }
+            }
+            previous = next;
+        }
+        return -(minX + minY + minZ) > initial + 1.0e-12 * (count + 1);
+    }
+
+    private static boolean impossibleParallelSlabReflection(double speed, double maximum, double thickness, double separation, int count) {
+        if (!(count >= 4 && maximum >= Double.MIN_NORMAL && Double.isFinite(maximum) && speed > 0.0 && speed < maximum && thickness >= Double.MIN_NORMAL && Double.isFinite(thickness) && separation > 0.0 && Double.isFinite(separation))) return false;
+        if (speed <= maximum * 0.5 && separation >= thickness) return true;
+        double scale = Math.max(thickness, separation);
+        double normal = thickness / scale, tangent = separation / scale, ratio = speed / maximum;
+        double tangentSquared = tangent * tangent;
+        return tangentSquared >= Double.MIN_NORMAL && tangentSquared > ratio * ratio * (normal * normal + tangentSquared) * (1.0 + 1.0e-12 * count);
+    }
+
+    public static int parallelSlabReflectionRejection(WaveRefractionChain entry, WaveRefractionChain exit, WavePathSolver.PreparedSurfaces surfaces, int[] planes, int reflections, double[] seedStartSpeeds, double[] seedEndSpeeds) {
+        if (reflections < 2 || entry.boundaryCount() != 1 || exit.boundaryCount() != 1) return 0;
+        int axis = entry.enteredAxes(0);
+        if (axis != exit.enteredAxes(0)) return 0;
+        var normal = WaveInterfaceNormals.cardinal(axis);
+        if (normal == null || !WaveInterfaceNormals.parallel(normal, entry.normal(0)) || !WaveInterfaceNormals.parallel(normal, exit.normal(0))) return 0;
+        double speed = seedEndSpeeds[0];
+        for (int i = 1; i <= reflections; i++) if (seedStartSpeeds[i] != speed || i < reflections && seedEndSpeeds[i] != speed) return 0;
+        double entryPlane = entry.cardinalPlane(0), exitPlane = exit.cardinalPlane(0);
+        double a = Math.rint(entryPlane), b = Math.rint(exitPlane);
+        if (!(Math.abs(entryPlane - a) <= Math.max(1.0e-9, 8.0 * Math.ulp(a)) && Math.abs(exitPlane - b) <= Math.max(1.0e-9, 8.0 * Math.ulp(b)))) return 0;
+        var surface = surfaces.jointPlaneReference(planes[0]);
+        var side = surface.normal();
+        int sideAxis = cardinalAxis(side.x(), side.y(), side.z());
+        sideAxis = sideAxis < 0 ? 0 : 1 << sideAxis;
+        if (sideAxis == 0 || sideAxis == axis) return 0;
+        var center = surface.center();
+        double previous = sideAxis == 1 ? center.x() : sideAxis == 2 ? center.y() : center.z();
+        double separation = 0.0;
+        for (int i = 1; i < reflections; i++) {
+            surface = surfaces.jointPlaneReference(planes[i]);
+            if (!WaveInterfaceNormals.parallel(side, surface.normal())) return 0;
+            center = surface.center();
+            double next = sideAxis == 1 ? center.x() : sideAxis == 2 ? center.y() : center.z();
+            separation += Math.abs(next - previous);
+            previous = next;
+        }
+        return impossibleParallelSlabReflection(speed, Math.max(seedStartSpeeds[0], seedEndSpeeds[reflections]), Math.abs(b - a), separation, reflections + 2) ? -1 : 1;
+    }
+
+    private int cardinalAxis(int p) {
+        return cardinalAxis(planes[p + 3], planes[p + 4], planes[p + 5]);
+    }
+
+    private static int cardinalAxis(double x, double y, double z) {
+        if (Math.abs(x) == 1.0 && y == 0.0 && z == 0.0) return 0;
+        if (x == 0.0 && Math.abs(y) == 1.0 && z == 0.0) return 1;
+        if (x == 0.0 && y == 0.0 && Math.abs(z) == 1.0) return 2;
+        return -1;
     }
 
     private double tangentResidualSquared(int p, double x, double y, double z) {
@@ -888,7 +1161,14 @@ public final class WaveMixedPathSolver {
                     double nx = unfoldedPlanes[u], ny = unfoldedPlanes[u + 1], nz = unfoldedPlanes[u + 2];
                     double dx = tx - x, dy = ty - y, dz = tz - z;
                     double fraction = (unfoldedPlanes[u + 3] - dot(x, y, z, nx, ny, nz)) / dot(dx, dy, dz, nx, ny, nz);
-                    if (!(fraction > previous && fraction < 1.0)) return false;
+                    if (!(fraction > previous && fraction < 1.0)) {
+                        if (reducedCount > 1 && (fraction < 0.0 || fraction > 1.0) && certifyUnfoldedOrder(sx - originX, sy - originY, sz - originZ, a, b, c, j, u)) {
+                            unfoldedOrderRejected = true;
+                            iterations = reduced.iterations;
+                            residual = reduced.residual;
+                        }
+                        return false;
+                    }
                     previous = fraction;
                     ux = x + fraction * dx;
                     uy = y + fraction * dy;
@@ -946,6 +1226,97 @@ public final class WaveMixedPathSolver {
         reusedFactorLast = reducedCount > 1 && reduced.reusedFactorLast;
         implicitLast = reducedCount > 1 && reduced.implicitLast;
         return true;
+    }
+
+    private boolean certifyUnfoldedOrder(double sx, double sy, double sz, double rx, double ry, double rz, int leg, int reflection) {
+        if (count > 16 || reducedPath.count() != reducedCount || !(reduced.residual <= TOLERANCE)) return false;
+        double coordinateScale = Math.max(1.0, Math.max(Math.abs(sx), Math.max(Math.abs(sy), Math.abs(sz))));
+        coordinateScale = Math.max(coordinateScale, Math.max(Math.abs(rx), Math.max(Math.abs(ry), Math.abs(rz))));
+        coordinateScale = Math.max(coordinateScale, Math.max(Math.abs(originX), Math.max(Math.abs(originY), Math.abs(originZ))));
+        for (int i = 0; i < count; i++) {
+            int p = i * 6, f = (i + 1) * 12;
+            coordinateScale = Math.max(coordinateScale, Math.max(Math.abs(planes[p]), Math.max(Math.abs(planes[p + 1]), Math.abs(planes[p + 2]))));
+            coordinateScale = Math.max(coordinateScale, Math.max(Math.abs(frames[f + 9]), Math.max(Math.abs(frames[f + 10]), Math.abs(frames[f + 11]))));
+            coordinateScale = Math.max(coordinateScale, Math.abs(unfoldedPlanes[i * 4 + 3]));
+        }
+        double minimumWeight = 1.0, cost = 0.0, shortest = Double.POSITIVE_INFINITY;
+        double px = sx, py = sy, pz = sz;
+        int index = 0;
+        for (int i = 0; i <= reducedCount; i++) {
+            double x = i == reducedCount ? rx : reducedPath.x(i), y = i == reducedCount ? ry : reducedPath.y(i), z = i == reducedCount ? rz : reducedPath.z(i);
+            coordinateScale = Math.max(coordinateScale, Math.max(Math.abs(x), Math.max(Math.abs(y), Math.abs(z))));
+            double dx = x - px, dy = y - py, dz = z - pz, length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (!(length > 0.0 && Double.isFinite(length))) return false;
+            int p = i * 3;
+            trial[p] = dx / length;
+            trial[p + 1] = dy / length;
+            trial[p + 2] = dz / length;
+            shortest = Math.min(shortest, length);
+            double weight = weights[index];
+            minimumWeight = Math.min(minimumWeight, weight);
+            cost += weight * length;
+            while (index < count && reflections[index]) index++;
+            index++;
+            px = x;
+            py = y;
+            pz = z;
+        }
+
+        double epsilon = 128.0 * (count + 1) * Math.ulp(coordinateScale);
+        if (!(minimumWeight >= 1.0e-4 && shortest > 1024.0 * epsilon && Double.isFinite(cost))) return false;
+        double travel = (cost + 4.0 * (count + 1) * epsilon) / minimumWeight;
+        double error = 0.0;
+        index = 0;
+        for (int i = 0; i < count; i++) {
+            if (reflections[i]) continue;
+            int u = i * 4, p = index * 3;
+            double nx = unfoldedPlanes[u], ny = unfoldedPlanes[u + 1], nz = unfoldedPlanes[u + 2];
+            double planeError = Math.abs(dot(reducedPath.x(index), reducedPath.y(index), reducedPath.z(index), nx, ny, nz) - unfoldedPlanes[u + 3]);
+            if (!(planeError <= epsilon)) return false;
+            double gx = weights[i] * trial[p] - weights[i + 1] * trial[p + 3], gy = weights[i] * trial[p + 1] - weights[i + 1] * trial[p + 4], gz = weights[i] * trial[p + 2] - weights[i + 1] * trial[p + 5];
+            double normal = dot(gx, gy, gz, nx, ny, nz);
+            gx -= normal * nx;
+            gy -= normal * ny;
+            gz -= normal * nz;
+            double tangent = Math.sqrt(gx * gx + gy * gy + gz * gz);
+            if (!(tangent <= 1.0e-10)) return false;
+            error += tangent;
+            index++;
+        }
+
+        double budget = 4.0 * travel * (error + (count + 1) * epsilon / shortest) + 16.0 * (count + 1) * epsilon;
+        double perpendicular = Math.sqrt(2.0 * travel * budget / minimumWeight);
+        if (!(perpendicular < shortest * 0.125)) return false;
+        lengths[0] = 0.0;
+        index = 0;
+        for (int i = 0; i < count; i++) {
+            if (reflections[i]) continue;
+            int u = i * 4, p = index * 3;
+            double cosine = Math.abs(dot(trial[p], trial[p + 1], trial[p + 2], unfoldedPlanes[u], unfoldedPlanes[u + 1], unfoldedPlanes[u + 2]));
+            if (!(cosine > 0.125)) return false;
+            lengths[index + 1] = (lengths[index] + perpendicular + epsilon) / cosine;
+            index++;
+        }
+
+        lengths[reducedCount + 1] = 0.0;
+        double reverseRadius = 0.0;
+        index = reducedCount;
+        for (int i = count - 1; i >= 0; i--) {
+            if (reflections[i]) continue;
+            int u = i * 4, p = index * 3;
+            double cosine = Math.abs(dot(trial[p], trial[p + 1], trial[p + 2], unfoldedPlanes[u], unfoldedPlanes[u + 1], unfoldedPlanes[u + 2]));
+            if (!(cosine > 0.125)) return false;
+            reverseRadius = (reverseRadius + perpendicular + epsilon) / cosine;
+            lengths[index] = Math.min(lengths[index], reverseRadius);
+            index--;
+        }
+
+        double ax = leg == 0 ? sx : reducedPath.x(leg - 1), ay = leg == 0 ? sy : reducedPath.y(leg - 1), az = leg == 0 ? sz : reducedPath.z(leg - 1);
+        double bx = leg == reducedCount ? rx : reducedPath.x(leg), by = leg == reducedCount ? ry : reducedPath.y(leg), bz = leg == reducedCount ? rz : reducedPath.z(leg);
+        double nx = unfoldedPlanes[reflection], ny = unfoldedPlanes[reflection + 1], nz = unfoldedPlanes[reflection + 2], offset = unfoldedPlanes[reflection + 3];
+        double first = dot(ax, ay, az, nx, ny, nz) - offset, second = dot(bx, by, bz, nx, ny, nz) - offset;
+        double firstRadius = lengths[leg] + epsilon, secondRadius = lengths[leg + 1] + epsilon;
+        return first > firstRadius && second > secondRadius || first < -firstRadius && second < -secondRadius;
     }
 
     private double predict(double sx, double sy, double sz, double rx, double ry, double rz) {
@@ -1536,7 +1907,12 @@ public final class WaveMixedPathSolver {
             distance += length;
             delay += reciprocalSpeeds ? length * inverseSpeeds[i] : length / speeds[i];
             if (i < count) {
-                if (!geometryValidated) {
+                if (hasEdges && edgeLengths[i] > 0.0) {
+                    int b = i * 6;
+                    double x = points[p + 3] * scale - (planes[b] - sx), y = points[p + 4] * scale - (planes[b + 1] - sy), z = points[p + 5] * scale - (planes[b + 2] - sz);
+                    double u = dot(x, y, z, basis[b], basis[b + 1], basis[b + 2]);
+                    if (!(u > 0.0 && u < edgeLengths[i])) return false;
+                } else if (!geometryValidated) {
                     int b = i * 6;
                     double nx = planes[b + 3], ny = planes[b + 4], nz = planes[b + 5];
                     double incident = side(p, nx, ny, nz, offsets[i]);

@@ -24,13 +24,13 @@ class FrequencyMaterialConfigTest {
 
     @Test
     void enabledPropagationLimitsExcludeDisabledValues() {
-        ModConfigSpec.ValueSpec paths = FrequencyMaterialConfig.SPEC.getSpec().get(List.of("waves", "multipathing", "maxPropagationPaths"));
+        ModConfigSpec.ValueSpec paths = FrequencyMaterialConfig.SPEC.getSpec().get(List.of("multipathing", "maxPropagationPaths"));
         assertFalse(paths.test(1));
         assertTrue(paths.test(2));
         assertTrue(paths.test(8));
         assertFalse(paths.test(9));
 
-        ModConfigSpec.ValueSpec bounces = FrequencyMaterialConfig.SPEC.getSpec().get(List.of("waves", "reflection", "maxReflectionBounces"));
+        ModConfigSpec.ValueSpec bounces = FrequencyMaterialConfig.SPEC.getSpec().get(List.of("reflection", "maxReflectionBounces"));
         assertFalse(bounces.test(0));
         assertTrue(bounces.test(1));
         assertTrue(bounces.test(2));
@@ -40,12 +40,24 @@ class FrequencyMaterialConfigTest {
 
     @Test
     void refractionAndNoiseHaveDedicatedGroups() {
-        ModConfigSpec.ValueSpec refraction = FrequencyMaterialConfig.SPEC.getSpec().get(List.of("waves", "refraction", "refractionEnabled"));
+        ModConfigSpec.ValueSpec refraction = FrequencyMaterialConfig.SPEC.getSpec().get(List.of("refraction", "refractionEnabled"));
         assertNotNull(refraction);
         assertTrue(refraction.test(true));
         assertTrue(refraction.test(false));
-        assertNull(FrequencyMaterialConfig.SPEC.getSpec().get(List.of("waves", "diffractionEnabled")));
-        assertNull(FrequencyMaterialConfig.SPEC.getSpec().get(List.of("waves", "refractionEnabled")));
+        assertNull(FrequencyMaterialConfig.SPEC.getSpec().get(List.of("waves")));
+        ModConfigSpec.ValueSpec diffraction = FrequencyMaterialConfig.SPEC.getSpec().get(List.of("diffraction", "diffractionEnabled"));
+        assertNotNull(diffraction);
+        assertTrue(diffraction.test(true));
+        assertTrue(diffraction.test(false));
+        assertEquals(true, diffraction.getDefault());
+        ModConfigSpec.ValueSpec edges = FrequencyMaterialConfig.SPEC.getSpec().get(List.of("diffraction", "maxDiffractionEdges"));
+        assertNotNull(edges);
+        assertEquals(2, edges.getDefault());
+        assertFalse(edges.test(0));
+        assertTrue(edges.test(1));
+        assertTrue(edges.test(2));
+        assertFalse(edges.test(3));
+        assertNull(FrequencyMaterialConfig.SPEC.getSpec().get(List.of("refractionEnabled")));
 
         ModConfigSpec.ValueSpec noise = FrequencyMaterialConfig.SPEC.getSpec().get(List.of("reception", "environmentalNoise"));
         assertNotNull(noise);

@@ -341,16 +341,25 @@ public final class MaterialPathOverlay implements FrequencyMaterialAttenuation.M
 
         if (count == 2 && ships[0] != ships[1]) {
             int world = ships[0] ? 1 : 0, ship = world ^ 1;
-            if (starts[world] == 0.0 && ends[world] == 1.0 && starts[ship] > 0.0 && ends[ship] < 1.0 && !materials[world].equals(materials[ship]) && (materials[world].equals(FrequencyMaterialClassifier.AIR) || materials[world].equals(FrequencyMaterialClassifier.WATER))) {
-                singleResult(0, world, 0.0, starts[ship], null);
-                singleResult(1, ship, starts[ship], ends[ship], oriented ? shipEntries[ship] : null);
-                singleResult(2, world, ends[ship], 1.0, oriented ? shipExits[ship] : null);
-                if (oriented) {
-                    resultFaceSources[1] = ship + 1;
-                    resultFaceSources[2] = -(ship + 1);
-                    resultExterior[1] = resultExterior[2] = true;
+            if (starts[world] == 0.0 && ends[world] == 1.0 && !materials[world].equals(materials[ship]) && (materials[world].equals(FrequencyMaterialClassifier.AIR) || materials[world].equals(FrequencyMaterialClassifier.WATER))) {
+                int index = 0;
+                boolean entering = starts[ship] > 0.0;
+                if (entering) singleResult(index++, world, 0.0, starts[ship], null);
+                singleResult(index, ship, starts[ship], ends[ship], oriented && entering ? shipEntries[ship] : null);
+                if (oriented && entering) {
+                    resultFaceSources[index] = ship + 1;
+                    resultExterior[index] = true;
                 }
-                resultCount = 3;
+                index++;
+                if (ends[ship] < 1.0) {
+                    singleResult(index, world, ends[ship], 1.0, oriented ? shipExits[ship] : null);
+                    if (oriented) {
+                        resultFaceSources[index] = -(ship + 1);
+                        resultExterior[index] = true;
+                    }
+                    index++;
+                }
+                resultCount = index;
                 return true;
             }
         }

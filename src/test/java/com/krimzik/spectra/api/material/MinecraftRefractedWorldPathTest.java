@@ -4,6 +4,7 @@ import com.krimzik.spectra.math.FrequencyMath;
 import com.krimzik.spectra.math.WaveParallelPathSolver;
 import com.krimzik.spectra.math.WaveMixedPathSolver;
 import com.krimzik.spectra.propagation.WaveMedium;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -391,6 +393,71 @@ class MinecraftRefractedWorldPathTest {
         assertEquals(inward, irregular.uniformInteriorLeg(8.0, 67.75, 2.75, 4.0, 66.25, 1.25));
         assertNull(irregular.uniformPathCell(3.75, 66.25, 1.25, 4.25, 66.25, 1.25));
         assertNull(irregular.uniformInteriorLeg(4.25, 66.25, 14.75, 4.25, 66.25, 15.75));
+    }
+
+    private record MaterialSegment(ResourceLocation material, double from, double to, int axes, double loss) {}
+
+    private static final class SegmentCollector implements FrequencyMaterialAttenuation.MaterialSegmentConsumer {
+        final ArrayList<MaterialSegment> segments = new ArrayList<>();
+
+        @Override
+        public void accept(ResourceLocation material, double from, double to, int axes) {
+            throw new AssertionError("Missing material loss");
+        }
+
+        @Override
+        public void acceptWithLoss(ResourceLocation material, double from, double to, int axes, double loss) {
+            segments.add(new MaterialSegment(material, from, to, axes, loss));
+        }
+    }
+
+    private static double interior(double coordinate, double other) {
+        return other < coordinate && coordinate == Math.floor(coordinate) ? Math.nextDown(coordinate) : coordinate;
+    }
+
+    private static boolean referenceCollection(FrequencyMaterialWorldSnapshot world, Vec3 a, Vec3 b, SegmentCollector consumer) {
+        if (a.equals(b)) return true;
+        var uniform = world.uniformInteriorLeg(a.x, a.y, a.z, b.x, b.y, b.z);
+        if (uniform != null) {
+            consumer.acceptWithLoss(uniform.material(), 0.0, 1.0, 0, uniform.lossDbPerMeter());
+            return true;
+        }
+        var section = world.sameSection(interior(a.x, b.x), interior(a.y, b.y), interior(a.z, b.z), interior(b.x, a.x), interior(b.y, a.y), interior(b.z, a.z));
+        var layers = world.layerRuns(section);
+        if (layers != null && FrequencyMaterialAttenuation.collectProvenPlanarMaterials(layers, a.x, a.y, a.z, b.x, b.y, b.z, consumer)) return true;
+        FrequencyMaterialAttenuation.beginTraversalStats();
+        try {
+            return FrequencyMaterialAttenuation.collectValidatedSnapshotMaterials(world, a.x, a.y, a.z, b.x, b.y, b.z, consumer);
+        } finally {
+            FrequencyMaterialAttenuation.endTraversalStats();
+        }
+    }
+
+    @Test
+    void fusedInteriorCollectionMatchesPreviousShortcutsAndStrictTraversal() {
+        var worlds = List.of(snapshot(false, -1, -1, -1, -1), slab(), snapshot(true, 4, 15, -1, -1), snapshot(true, -1, -1, 11, 8, true), snapshot(true, -1, -1, -1, -1, false, true));
+        var random = new Random(1574L);
+        var expected = new SegmentCollector();
+        var actual = new SegmentCollector();
+        for (var world : worlds) for (int i = 0; i < 2048; i++) {
+            double ax = random.nextDouble() * 16.0, ay = 64.0 + random.nextDouble() * 16.0, az = random.nextDouble() * 16.0;
+            double bx = random.nextDouble() * 16.0, by = 64.0 + random.nextDouble() * 16.0, bz = random.nextDouble() * 16.0;
+            if (i % 4 == 0) { ax = Math.floor(ax); bx = Math.ceil(bx); }
+            if (i % 7 == 0) { ay = 64.0; by = 80.0; }
+            if (i % 11 == 0) { az = Math.floor(az); bz = Math.ceil(bz); }
+            if (i % 13 == 0) bx = 20.5;
+            var a = new Vec3(ax, ay, az);
+            var b = new Vec3(bx, by, bz);
+            for (int direction = 0; direction < 2; direction++) {
+                expected.segments.clear();
+                actual.segments.clear();
+                assertEquals(referenceCollection(world, a, b, expected), FrequencyMaterialAttenuation.collectValidatedSnapshotMaterials(world, a.x, a.y, a.z, b.x, b.y, b.z, actual));
+                assertEquals(expected.segments, actual.segments);
+                var swap = a;
+                a = b;
+                b = swap;
+            }
+        }
     }
 
     @Test

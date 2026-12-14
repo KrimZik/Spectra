@@ -643,6 +643,8 @@ class WaveMaterialGeometryCacheTest {
         var cache = new WaveMaterialGeometryCache();
         var first = cache.captureReflection(level, bounds, resolver);
         var initial = first.prepare();
+        var edges = first.diffractionEdges();
+        assertSame(edges, first.diffractionEdges());
         var changes = new java.util.BitSet();
         states.set(15, 15, 15, net.minecraft.world.level.block.Blocks.GLASS.defaultBlockState());
         changes.set(4095);
@@ -652,6 +654,8 @@ class WaveMaterialGeometryCacheTest {
         assertNotSame(first.jointPathScope(), outside.jointPathScope());
         assertSame(initial.surfaces(), outside.prepare().surfaces());
         assertSame(initial.grid().geometry(), outside.prepare().grid().geometry());
+        assertSame(initial.diffraction(), outside.prepare().diffraction());
+        assertSame(edges, outside.diffractionEdges());
         changes.clear();
         states.set(3, 3, 3, net.minecraft.world.level.block.Blocks.GLASS.defaultBlockState());
         changes.set((3 << 8) | (3 << 4) | 3);
@@ -659,6 +663,7 @@ class WaveMaterialGeometryCacheTest {
         var inside = cache.captureReflection(level, bounds, resolver);
         assertNotSame(outside.jointPathScope(), inside.jointPathScope());
         assertNotSame(initial.grid().geometry(), inside.prepare().grid().geometry());
+        assertNotSame(initial.diffraction(), inside.prepare().diffraction());
         assertEquals(WaveMaterialGeometry.capture(inside.snapshot(), 0, 64, 0, 7, 71, 7), inside.prepare().grid().geometry());
         assertTrue(inside.prepare().interfaces() > 0);
     }

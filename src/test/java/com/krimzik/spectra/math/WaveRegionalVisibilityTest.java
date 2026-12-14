@@ -74,4 +74,45 @@ class WaveRegionalVisibilityTest {
         assertTrue(pruned > 0);
         assertTrue(hits > 0);
     }
+
+    @Test
+    void clusteredRegionPrefixesPreserveExactArrivalsAcrossCellBoundariesAndPoseChanges() {
+        var random = new Random(721);
+        long pruned = 0, reflected = 0;
+        for (double shift : new double[]{0.0, 9e6, -9e6}) {
+            for (double angle : new double[]{0.0, .31}) {
+                var coldA = geometry(shift, 3, angle);
+                var coldB = geometry(shift, 3, angle);
+                var shared = geometry(shift, 3, angle);
+                var tx = new WavePathGeometry.Point[6];
+                var rx = new WavePathGeometry.Point[48];
+                for (int i = 0; i < tx.length; i++) tx[i] = p(shift + .5 + (random.nextDouble() - .5) * .18, .5 + (random.nextDouble() - .5) * .18, .5 + (random.nextDouble() - .5) * .18);
+                for (int i = 0; i < rx.length; i++) {
+                    double center = i < 24 ? 2.0 : i < 40 ? 2.25 : 1.875;
+                    double delta = i < 40 ? (random.nextDouble() - .5) * .18 : (i % 2 == 0 ? 1e-9 : -1e-9);
+                    rx[i] = p(shift + center + delta, .5 + (random.nextDouble() - .5) * .18, .5 + (random.nextDouble() - .5) * .18);
+                }
+                var expected = new ArrayList<Reception>();
+                int at = 0;
+                for (var from : tx) for (int i = 0; i < rx.length; i++) {
+                    int depth = i % 23 == 0 ? 2 : 3, paths = i % 11 == 0 ? 4 : 8;
+                    double power = i % 5 == 0 ? .5 : 1.5;
+                    var result = receive((at++ & 1) == 0 ? coldA : coldB, from, rx[i], depth, paths, power, 915e6);
+                    expected.add(result);
+                    reflected += result.arrivals().size() - 1;
+                }
+                at = 0;
+                try (var profile = WavePathSolver.beginCacheProfiling()) {
+                    for (var from : tx) for (int i = 0; i < rx.length; i++) {
+                        int depth = i % 23 == 0 ? 2 : 3, paths = i % 11 == 0 ? 4 : 8;
+                        double power = i % 5 == 0 ? .5 : 1.5;
+                        assertEquals(expected.get(at++), receive(shared, from, rx[i], depth, paths, power, 915e6));
+                    }
+                    pruned += profile.regionalPruned();
+                }
+            }
+        }
+        assertTrue(pruned > 0);
+        assertTrue(reflected > 0);
+    }
 }

@@ -161,6 +161,68 @@ class StationaryJointPathCacheTest {
         assertTrue(cache.summary().contains("retainedPairs=0 capacity=128 protectedPairs=0"));
         assertTrue(cache.summary().contains("retainedArrivalBytes=0"));
     }
+    private static StationaryJointPathCache.Key spectralKey(StationaryJointPathCache cache, Object scope, Vec3 receiver) {
+        return cache.key(scope, TX, List.of(receiver), FREQUENCY, SPEED, 1.0, true, 8, 3, StationaryJointPathCache.Route.SPECTRAL);
+    }
+
+    @Test
+    void repeatedSlabRejectionsAreDistinctFromEmptyArrivalsAndInvalidateExactly() {
+        var cache = new StationaryJointPathCache();
+        var scope = new Object();
+        var key = spectralKey(cache, scope, RX);
+        cache.putSlabRejection(key);
+        assertNull(cache.get(key));
+        cache.putSlabRejection(spectralKey(cache, scope, RX));
+        assertTrue(StationaryJointPathCache.slabRejected(cache.get(spectralKey(cache, scope, RX))));
+        assertNull(cache.get(spectralKey(cache, scope, new Vec3(Math.nextUp(RX.x), RX.y, RX.z))));
+        assertNull(cache.get(spectralKey(cache, new Object(), RX)));
+        assertNull(cache.get(cache.key(scope, TX, List.of(RX), FREQUENCY + 1.0, SPEED, 1.0, true, 8, 3, StationaryJointPathCache.Route.SPECTRAL)));
+        assertNull(cache.get(key(cache, scope, RX)));
+        var emptyKey = spectralKey(cache, scope, TX);
+        cache.put(emptyKey, new StationaryJointPathCache.Paths[]{StationaryJointPathCache.Paths.of(new double[0], 0)});
+        assertFalse(StationaryJointPathCache.slabRejected(cache.get(emptyKey)));
+        assertTrue(cache.summary().contains("slabRejectionHits=1 slabRejectionsRecorded=1"), cache.summary());
+        cache.setEnabled(false);
+        assertNull(cache.get(key));
+        cache.setEnabled(true);
+        cache.clear();
+        cache.putSlabRejection(key);
+        cache.putSlabRejection(key);
+        assertNull(cache.get(spectralKey(cache, scope, RX)));
+    }
+
+    @Test
+    void slabRejectionAdmissionCannotEvictOrPromoteSuccessfulPaths() {
+        var cache = new StationaryJointPathCache(32);
+        var scope = new Object();
+        var hot = spectralKey(cache, scope, RX);
+        cache.put(hot, paths());
+        for (int i = 0, count = 0; count < 64; i++) {
+            var cold = spectralKey(cache, scope, new Vec3(i + 100, 64, 2));
+            if (shard(cold) != shard(hot)) continue;
+            cache.putSlabRejection(cold);
+            cache.putSlabRejection(cold);
+            assertNull(cache.get(cold));
+            count++;
+        }
+        assertNotNull(cache.get(hot));
+        assertFalse(StationaryJointPathCache.slabRejected(cache.get(hot)));
+        cache.clear();
+        hot = spectralKey(cache, scope, RX);
+        cache.putSlabRejection(hot);
+        cache.putSlabRejection(hot);
+        for (int i = 0; i < 8; i++) assertTrue(StationaryJointPathCache.slabRejected(cache.get(hot)));
+        assertTrue(cache.summary().contains("protectedPairs=0"), cache.summary());
+        for (int i = 0; ; i++) {
+            var next = spectralKey(cache, scope, new Vec3(i + 100, 64, 2));
+            if (shard(next) != shard(hot)) continue;
+            cache.put(next, paths());
+            assertNotNull(cache.get(next));
+            assertNull(cache.get(hot));
+            break;
+        }
+    }
+
     private record ReferenceKey(Object generation, Object scope, Vec3 source, List<Vec3> receivers, double frequency, double speed, double amplitude, boolean boundaryTransmission, int maxPaths, int maxBounces, StationaryJointPathCache.Route route) {}
 
     @Test
@@ -177,5 +239,93 @@ class StationaryJointPathCacheTest {
                 assertEquals(Double.compare(a, b) == 0, first.equals(second));
             }
         }
+    }
+
+    @Test
+    void singleLookupPreservesExactKeysAndDoesNotRetainTheProbe() {
+        var cache = new StationaryJointPathCache();
+        var scope = new Object();
+        var lookup = new StationaryJointPathCache.SingleLookup();
+        var route = StationaryJointPathCache.Route.SPECTRAL;
+        assertNull(cache.lookupSingle(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, true, 8, 3, route));
+        var missed = lookup.takeMissedKey();
+        assertEquals(spectralKey(cache, scope, RX), missed);
+        assertNull(lookup.takeMissedKey());
+        cache.putSlabRejection(missed);
+        assertNull(cache.lookupSingle(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, true, 8, 3, route));
+        cache.putSlabRejection(lookup.takeMissedKey());
+        assertTrue(StationaryJointPathCache.slabRejected(cache.lookupSingle(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, true, 8, 3, route)));
+        assertNull(lookup.takeMissedKey());
+        assertNull(cache.lookupSingle(lookup, scope, TX, RX, FREQUENCY + 1.0, SPEED, 1.0, true, 8, 3, route));
+        var different = lookup.takeMissedKey();
+        assertFalse(missed.equals(different));
+        assertEquals(spectralKey(cache, scope, RX), missed);
+        cache.clear();
+        cache.putSlabRejection(missed);
+        cache.putSlabRejection(missed);
+        assertNull(cache.lookupSingle(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, true, 8, 3, route));
+        assertFalse(missed.equals(lookup.takeMissedKey()));
+        cache.setEnabled(false);
+        assertNull(cache.lookupSingle(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, true, 8, 3, route));
+        assertNull(lookup.takeMissedKey());
+    }
+
+    @Test
+    void singleLookupPromotesAnIndependentKeyAndPreservesSingletonGroups() {
+        var cache = new StationaryJointPathCache();
+        var scope = new Object();
+        var lookup = new StationaryJointPathCache.SingleLookup();
+        for (var route : StationaryJointPathCache.Route.values()) {
+            var key = cache.key(scope, TX, List.of(RX), FREQUENCY, SPEED, 1.0, true, 8, 3, route);
+            assertNull(cache.lookupSingle(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, true, 8, 3, route));
+            var missed = lookup.takeMissedKey();
+            assertEquals(key, missed);
+            cache.put(missed, paths());
+            var first = cache.lookupSingle(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, true, 8, 3, route);
+            assertNotNull(first);
+            assertNull(lookup.takeMissedKey());
+            assertNull(cache.lookupSingle(lookup, scope, TX, TX, FREQUENCY, SPEED, 1.0, true, 8, 3, route));
+            assertNotNull(lookup.takeMissedKey());
+            assertTrue(first == cache.get(key));
+            assertTrue(first == cache.lookupSingle(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, true, 8, 3, route));
+            assertNull(lookup.takeMissedKey());
+        }
+        assertTrue(cache.summary().contains("protectedPairs=" + StationaryJointPathCache.Route.values().length), cache.summary());
+    }
+    @Test
+    void stationaryDiffractionReusesCompleteArrivalsWithExactParameters() {
+        var cache = new StationaryJointPathCache();
+        var scope = new Object();
+        var lookup = new StationaryJointPathCache.SingleLookup();
+        var selection = new WaveArrivalSelection();
+        var reference = new java.util.ArrayList<java.util.List<Double>>();
+        selection.reset(8, FREQUENCY);
+        selection.accept(0.4, 2e-8, -0.0);
+        selection.accept(0.3, 4e-8, Math.PI + 0.3);
+        selection.forEachSpectral((f, a, d, p) -> reference.add(List.of(f, a, d, p)));
+        assertNull(cache.lookupDiffraction(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, 0.3, true, 8, 3, 6));
+        var key = lookup.takeMissedKey();
+        cache.put(key, new StationaryJointPathCache.Paths[]{selection.stationaryPaths(FREQUENCY)});
+        for (int i = 0; i < 1024; i++) {
+            var replay = cache.lookupDiffraction(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, 0.3, true, 8, 3, 6);
+            assertNotNull(replay);
+            assertNull(lookup.takeMissedKey());
+            selection.reset(8, FREQUENCY);
+            replay[0].replay(FREQUENCY, selection);
+            var actual = new java.util.ArrayList<java.util.List<Double>>();
+            selection.forEachSpectral((f, a, d, p) -> actual.add(List.of(f, a, d, p)));
+            assertEquals(reference, actual);
+        }
+        assertNull(cache.lookupDiffraction(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, Math.nextUp(0.3), true, 8, 3, 6));
+        assertNull(cache.lookupDiffraction(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, 0.3, true, 8, 3, 5));
+        assertNull(cache.lookupDiffraction(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, 0.3, true, 8, 3, 2));
+        assertNull(cache.lookupDiffraction(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, 0.3, false, 8, 3, 6));
+        assertNull(cache.lookupDiffraction(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, 0.3, true, 8, 1, 6));
+        assertNull(cache.lookupDiffraction(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, 0.3, true, 4, 3, 6));
+        assertNull(cache.lookupDiffraction(lookup, new Object(), TX, RX, FREQUENCY, SPEED, 1.0, 0.3, true, 8, 3, 6));
+        assertNull(cache.lookupSingle(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, true, 8, 3, StationaryJointPathCache.Route.SPECTRAL));
+        cache.clear();
+        cache.put(key, paths());
+        assertNull(cache.lookupDiffraction(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, 0.3, true, 8, 3, 6));
     }
 }

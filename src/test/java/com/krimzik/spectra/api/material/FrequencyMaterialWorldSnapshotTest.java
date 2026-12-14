@@ -100,6 +100,53 @@ class FrequencyMaterialWorldSnapshotTest {
         assertSame(cell, replacement.uniformPathCell(start.x, start.y, start.z, end.x, end.y, end.z));
     }
 
+    @Test
+    void repeatedSmallPathCoverageAndTransferredSnapshotRemainImmutable() {
+        var level = mock(ServerLevel.class);
+        var server = mock(MinecraftServer.class);
+        var chunks = mock(ServerChunkCache.class);
+        var chunk = mock(LevelChunk.class);
+        when(level.getServer()).thenReturn(server);
+        when(server.isSameThread()).thenReturn(true);
+        when(level.getChunkSource()).thenReturn(chunks);
+        when(level.getMinBuildHeight()).thenReturn(-64);
+        when(level.getMaxBuildHeight()).thenReturn(320);
+        when(chunk.getSections()).thenReturn(new LevelChunkSection[24]);
+        when(chunks.getChunkNow(-1, -1)).thenReturn(chunk);
+        when(chunks.getChunkNow(-1, 0)).thenReturn(chunk);
+        when(chunks.getChunkNow(0, -1)).thenReturn(chunk);
+
+        var low = new Vec3(-2.25, 65.25, -2.25);
+        var high = new Vec3(2.25, 66.25, 2.25);
+        var upperLow = new Vec3(-2.25, 81.25, -2.25);
+        var upperHigh = new Vec3(2.25, 82.25, 2.25);
+        var builder = FrequencyMaterialWorldSnapshot.builder(level);
+        for (int i = 0; i < 128; i++) builder.includePath(low, high);
+        builder.includePath(upperHigh, upperLow);
+        var snapshot = builder.build();
+        assertEquals(6, builder.refreshedSections());
+        verify(chunks, times(1)).getChunkNow(-1, -1);
+        verify(chunks, times(1)).getChunkNow(-1, 0);
+        verify(chunks, times(1)).getChunkNow(0, -1);
+        verify(chunks, times(1)).getChunkNow(0, 0);
+        assertTrue(snapshot.chunk(-1, -1).loaded());
+        assertTrue(snapshot.chunk(-1, 0).loaded());
+        assertTrue(snapshot.chunk(0, -1).loaded());
+        assertFalse(snapshot.chunk(0, 0).loaded());
+        assertNotNull(snapshot.sectionIdentityAt(-2, 65, -2));
+        assertNotNull(snapshot.sectionIdentityAt(-2, 81, -2));
+        assertNull(snapshot.sectionIdentityAt(-2, 97, -2));
+        assertTrue(snapshot.currentOnServer());
+        assertFalse(snapshot.currentOnServer(true));
+        assertThrows(IllegalStateException.class, () -> builder.includePath(low, high));
+        assertThrows(IllegalStateException.class, builder::build);
+        var reused = FrequencyMaterialWorldSnapshot.builder(level).reuseSections(snapshot).includeBounds(low, upperHigh);
+        var next = reused.build();
+        assertEquals(6, reused.reusedSections());
+        assertSame(snapshot.sectionIdentityAt(-2, 65, -2), next.sectionIdentityAt(-2, 65, -2));
+        assertTrue(next.currentOnServer());
+    }
+
     private static void clearSource(Object captured) throws ReflectiveOperationException {
         var field = captured.getClass().getDeclaredField("source");
         field.setAccessible(true);

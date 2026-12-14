@@ -186,7 +186,7 @@ public final class FrequencySpectralReception {
     }
 
     static Wave evaluate(FrequencySignal signal, long tick, FrequencyMotionSnapshot from, FrequencyMotionSnapshot to, double frequency, double bandwidth, double skirt, double directAmplitude, double delay, double shifted, WaveReceptionReflection.Capture capture, WavePathSolver.PreparedSurfaces surfaces, int maxPaths, boolean refraction) {
-        boolean reflected = capture != null && surfaces != null && surfaces.surfaceCount() != 0 && maxPaths > 1
+        boolean reflected = capture != null && surfaces != null && (surfaces.surfaceCount() != 0 || capture.diffractionEnabled()) && maxPaths > 1
                 && signal.bandwidthHz() == 0.0 && signal.amplitude() > 0.0;
         var builder = new Builder(signal, tick, frequency, bandwidth, skirt, reflected ? maxPaths : 1);
         double directGain = builder.gain(shifted);
@@ -196,6 +196,7 @@ public final class FrequencySpectralReception {
 
         builder.addWithGain(shifted, directAmplitude, delay, signal.phaseRadians(), directGain);
         if (reflected) {
+            if (capture.diffractionEnabled() && capture.forEachReceptionDiffractionComponent(from, to, signal, maxPaths, refraction, shiftedFrequency -> builder.gain(shiftedFrequency) > 0.0, builder::add)) return builder.finish(directGain);
             if (refraction && capture.forEachJointSpectralComponent(surfaces, from, to, signal, maxPaths, shiftedFrequency -> builder.gain(shiftedFrequency) > 0.0, builder::add)) return builder.finish(directGain);
             if (capture.supportsStationarySpectralComponents(surfaces, from, to)) {
                 double reflectedGain = builder.gain(signal.frequencyHz());

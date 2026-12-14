@@ -1,5 +1,6 @@
 package com.krimzik.spectra.api.material;
 
+import com.krimzik.spectra.propagation.geometry.SegmentAabbClip;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import net.minecraft.server.MinecraftServer;
@@ -96,25 +97,8 @@ public final class FrequencyMaterialWorldSnapshot {
             this.entries = entries;
         }
 
-        static ChunkWindow create(Long2ObjectOpenHashMap<Chunk> chunks) {
-            if (chunks.isEmpty()) {
-                return null;
-            }
-
-            int minX = Integer.MAX_VALUE;
-            int minZ = Integer.MAX_VALUE;
-            int maxX = Integer.MIN_VALUE;
-            int maxZ = Integer.MIN_VALUE;
-
-            for (var entry : chunks.long2ObjectEntrySet()) {
-                long key = entry.getLongKey();
-                int x = ChunkPos.getX(key);
-                int z = ChunkPos.getZ(key);
-                minX = Math.min(minX, x);
-                minZ = Math.min(minZ, z);
-                maxX = Math.max(maxX, x);
-                maxZ = Math.max(maxZ, z);
-            }
+        static ChunkWindow create(Long2ObjectOpenHashMap<Chunk> chunks, int minX, int minZ, int maxX, int maxZ) {
+            if (chunks.isEmpty()) return null;
 
             long width = (long) maxX - minX + 1L;
             long height = (long) maxZ - minZ + 1L;
@@ -155,12 +139,13 @@ public final class FrequencyMaterialWorldSnapshot {
     private final double airLoss;
     private final double effectiveAirLoss;
     private final FrequencyMaterialSectionSnapshot.Cell airCell;
+    private volatile int airLegProof;
 
-    private FrequencyMaterialWorldSnapshot(ServerLevel level, Long2ObjectOpenHashMap<Chunk> chunks, long revision, boolean enabled, boolean skipAir, double airLoss, double effectiveAirLoss) {
+    private FrequencyMaterialWorldSnapshot(ServerLevel level, Long2ObjectOpenHashMap<Chunk> chunks, ChunkWindow chunkWindow, long revision, boolean enabled, boolean skipAir, double airLoss, double effectiveAirLoss) {
         this.level = level;
         this.server = level.getServer();
         this.chunks = chunks;
-        this.chunkWindow = ChunkWindow.create(chunks);
+        this.chunkWindow = chunkWindow;
         this.minY = level.getMinBuildHeight();
         this.maxY = level.getMaxBuildHeight();
         this.revision = revision;
@@ -177,6 +162,15 @@ public final class FrequencyMaterialWorldSnapshot {
         Builder builder = new Builder(level);
         if (profile != null) profile.builderSetupNanos += System.nanoTime() - started;
         return builder;
+    }
+
+    static void profileFreshCapture(ServerLevel level, Vec3 start, Vec3 end) {
+        var builder = builder(level).freshSections();
+        var profile = FrequencyMaterialCaptureProfile.current();
+        long started = profile == null ? 0L : System.nanoTime();
+        builder.includeBounds(start, end);
+        if (profile != null) profile.coverageNanos += System.nanoTime() - started;
+        builder.build();
     }
 
     Object sectionIdentityAt(int x, int y, int z) {
@@ -248,8 +242,14 @@ public final class FrequencyMaterialWorldSnapshot {
 
     Section sameSection(double startX, double startY, double startZ, double endX, double endY, double endZ) {
         if (!(startY >= minY && startY < maxY && endY >= minY && endY < maxY && startX >= Integer.MIN_VALUE && startX < Integer.MAX_VALUE && startZ >= Integer.MIN_VALUE && startZ < Integer.MAX_VALUE && endX >= Integer.MIN_VALUE && endX < Integer.MAX_VALUE && endZ >= Integer.MIN_VALUE && endZ < Integer.MAX_VALUE)) return null;
-        int x = (int) Math.floor(startX) >> 4, y = (int) Math.floor(startY) >> 4, z = (int) Math.floor(startZ) >> 4;
-        if (x != (int) Math.floor(endX) >> 4 || y != (int) Math.floor(endY) >> 4 || z != (int) Math.floor(endZ) >> 4) return null;
+        return sameVoxelSection((int) Math.floor(startX), (int) Math.floor(startY), (int) Math.floor(startZ), (int) Math.floor(endX), (int) Math.floor(endY), (int) Math.floor(endZ));
+    }
+
+    private Section sameVoxelSection(int x, int y, int z, int ex, int ey, int ez) {
+        if ((((x ^ ex) | (y ^ ey) | (z ^ ez)) >> 4) != 0) return null;
+        x >>= 4;
+        y >>= 4;
+        z >>= 4;
         Chunk chunk = chunkWindow == null ? chunks.get(ChunkPos.asLong(x, z)) : chunkWindow.get(x, z);
         if (chunk == null || !chunk.loaded()) return null;
         int index = y - (minY >> 4);
@@ -265,8 +265,16 @@ public final class FrequencyMaterialWorldSnapshot {
     FrequencyMaterialSectionSnapshot.Cell uniformWithinSection(Section section, double startX, double startY, double startZ, double endX, double endY, double endZ) {
         var uniform = uniformCell(section);
         if (uniform != null || section.snapshot() == null) return uniform;
-        int x = (int) Math.floor(startX), y = (int) Math.floor(startY), z = (int) Math.floor(startZ);
-        int ex = (int) Math.floor(endX), ey = (int) Math.floor(endY), ez = (int) Math.floor(endZ);
+        return uniformRegion(section, (int) Math.floor(startX), (int) Math.floor(startY), (int) Math.floor(startZ), (int) Math.floor(endX), (int) Math.floor(endY), (int) Math.floor(endZ));
+    }
+
+    private FrequencyMaterialSectionSnapshot.Cell uniformWithinSection(Section section, int x, int y, int z, int ex, int ey, int ez) {
+        var uniform = uniformCell(section);
+        if (uniform != null || section.snapshot() == null) return uniform;
+        return uniformRegion(section, x, y, z, ex, ey, ez);
+    }
+
+    private FrequencyMaterialSectionSnapshot.Cell uniformRegion(Section section, int x, int y, int z, int ex, int ey, int ez) {
         if (((x ^ ex) | (y ^ ey) | (z ^ ez)) >> 3 != 0) return null;
         var grid = section.snapshot().grid();
         int region = grid.region(x & 15, y & 15, z & 15);
@@ -291,11 +299,102 @@ public final class FrequencyMaterialWorldSnapshot {
         double end = axis == 1 ? bx : axis == 2 ? by : bz;
         int first = (int) Math.floor(interiorCoordinate(start, end)) & 15;
         int last = (int) Math.floor(interiorCoordinate(end, start)) & 15;
+        return uniformInteriorLayer(layers, first, last);
+    }
+
+    private static FrequencyMaterialSectionSnapshot.Cell uniformInteriorLayer(FrequencyMaterialSectionSnapshot.LayerRuns layers, int first, int last) {
         return last >= layers.lower[first] && last < layers.upper[first] ? layers.cells[first] : null;
     }
 
-    Section sameInteriorSection(double startX, double startY, double startZ, double endX, double endY, double endZ) {
-        return sameSection(interiorCoordinate(startX, endX), interiorCoordinate(startY, endY), interiorCoordinate(startZ, endZ), interiorCoordinate(endX, startX), interiorCoordinate(endY, startY), interiorCoordinate(endZ, startZ));
+    boolean supportsAirLegProof() {
+        int state = airLegProof;
+        if (state == 0) {
+            synchronized (this) {
+                state = airLegProof;
+                if (state == 0) airLegProof = state = prepareAirLegProof() ? 1 : -1;
+            }
+        }
+        return state > 0;
+    }
+
+    private boolean prepareAirLegProof() {
+        int count = 0;
+        for (var chunk : chunks.values()) {
+            if (!chunk.loaded()) return false;
+            for (var section : chunk.sections) {
+                if (section == null) continue;
+                if (++count > 32) return false;
+                var cell = uniformCell(section);
+                if (cell != null) {
+                    if (!FrequencyMaterialClassifier.AIR.equals(cell.material())) return false;
+                } else if (section.snapshot() == null || !section.snapshot().grid().supportsAirLegProof()) return false;
+            }
+        }
+        return count > 0;
+    }
+
+    double provenAirLeg(double startX, double startY, double startZ, double endX, double endY, double endZ, SegmentAabbClip.Interval interval) {
+        if (!(startY >= minY && startY <= maxY && endY >= minY && endY <= maxY && startX > Integer.MIN_VALUE && startX < Integer.MAX_VALUE && startZ > Integer.MIN_VALUE && startZ < Integer.MAX_VALUE && endX > Integer.MIN_VALUE && endX < Integer.MAX_VALUE && endZ > Integer.MIN_VALUE && endZ < Integer.MAX_VALUE)) return Double.NaN;
+        int x = interiorVoxel(startX, endX), y = interiorVoxel(startY, endY), z = interiorVoxel(startZ, endZ);
+        int ex = interiorVoxel(endX, startX), ey = interiorVoxel(endY, startY), ez = interiorVoxel(endZ, startZ);
+        if (y < minY || y >= maxY || ey < minY || ey >= maxY) return Double.NaN;
+        int lx = Math.min(x, ex), ly = Math.min(y, ey), lz = Math.min(z, ez), hx = Math.max(x, ex), hy = Math.max(y, ey), hz = Math.max(z, ez);
+        int ax = lx >> 4, ay = ly >> 4, az = lz >> 4, bx = hx >> 4, by = hy >> 4, bz = hz >> 4;
+        if ((bx - ax) + (by - ay) + (bz - az) > 2) return Double.NaN;
+        double first = Double.NaN;
+        for (int cx = ax; cx <= bx; cx++) for (int cz = az; cz <= bz; cz++) {
+            Chunk chunk = chunkWindow == null ? chunks.get(ChunkPos.asLong(cx, cz)) : chunkWindow.get(cx, cz);
+            if (chunk == null || !chunk.loaded()) return Double.NaN;
+            for (int cy = ay; cy <= by; cy++) {
+                int index = cy - (minY >> 4);
+                if (index < 0 || index >= chunk.sections.length) return Double.NaN;
+                var section = chunk.sections[index];
+                if (section == null) return Double.NaN;
+                var cell = uniformCell(section);
+                double loss;
+                if (cell != null) {
+                    if (!FrequencyMaterialClassifier.AIR.equals(cell.material())) return Double.NaN;
+                    loss = cell.lossDbPerMeter();
+                } else {
+                    if (section.snapshot() == null) return Double.NaN;
+                    loss = section.snapshot().grid().airLeg(cx == ax ? lx & 15 : 0, cy == ay ? ly & 15 : 0, cz == az ? lz & 15 : 0, cx == bx ? hx & 15 : 15, cy == by ? hy & 15 : 15, cz == bz ? hz & 15 : 15, cx << 4, cy << 4, cz << 4, startX, startY, startZ, endX, endY, endZ, interval);
+                }
+                if (Double.isNaN(loss)) return Double.NaN;
+                if (first == Double.POSITIVE_INFINITY || loss == Double.POSITIVE_INFINITY) first = Double.POSITIVE_INFINITY;
+                else if (!Double.isNaN(first) && first != loss) return Double.NaN;
+                else first = loss;
+            }
+        }
+        return first;
+    }
+
+    boolean collectInteriorMaterials(double startX, double startY, double startZ, double endX, double endY, double endZ, FrequencyMaterialAttenuation.MaterialSegmentConsumer consumer) {
+        if (!(startY >= minY && startY <= maxY && endY >= minY && endY <= maxY && startX >= Integer.MIN_VALUE && startX <= Integer.MAX_VALUE && startZ >= Integer.MIN_VALUE && startZ <= Integer.MAX_VALUE && endX >= Integer.MIN_VALUE && endX <= Integer.MAX_VALUE && endZ >= Integer.MIN_VALUE && endZ <= Integer.MAX_VALUE)) return false;
+        int x = interiorVoxel(startX, endX), y = interiorVoxel(startY, endY), z = interiorVoxel(startZ, endZ);
+        int ex = interiorVoxel(endX, startX), ey = interiorVoxel(endY, startY), ez = interiorVoxel(endZ, startZ);
+        if (y < minY || y >= maxY || ey < minY || ey >= maxY || x == Integer.MAX_VALUE || z == Integer.MAX_VALUE || ex == Integer.MAX_VALUE || ez == Integer.MAX_VALUE) return false;
+        var section = sameVoxelSection(x, y, z, ex, ey, ez);
+        if (section == null) return false;
+        var uniform = uniformWithinSection(section, x, y, z, ex, ey, ez);
+        if (uniform != null) {
+            consumer.acceptWithLoss(uniform.material(), 0.0, 1.0, 0, uniform.lossDbPerMeter());
+            return true;
+        }
+        var layers = layerRuns(section);
+        if (layers == null) return false;
+        int first = (layers.axis == 1 ? x : layers.axis == 2 ? y : z) & 15;
+        int last = (layers.axis == 1 ? ex : layers.axis == 2 ? ey : ez) & 15;
+        uniform = uniformInteriorLayer(layers, first, last);
+        if (uniform != null) {
+            consumer.acceptWithLoss(uniform.material(), 0.0, 1.0, 0, uniform.lossDbPerMeter());
+            return true;
+        }
+        return FrequencyMaterialAttenuation.collectProvenPlanarMaterials(layers, startX, startY, startZ, endX, endY, endZ, consumer);
+    }
+
+    private static int interiorVoxel(double coordinate, double other) {
+        int voxel = (int) Math.floor(coordinate);
+        return other < coordinate && coordinate == voxel ? voxel - 1 : voxel;
     }
 
     private static double interiorCoordinate(double coordinate, double other) {
@@ -493,7 +592,9 @@ public final class FrequencyMaterialWorldSnapshot {
         private final boolean skipAir;
         private final double airLoss;
         private final double effectiveAirLoss;
-        private final Long2ObjectOpenHashMap<MutableChunk> chunks = new Long2ObjectOpenHashMap<>();
+        private final Long2ObjectOpenHashMap<Chunk> chunks = new Long2ObjectOpenHashMap<>();
+        private boolean freshSections;
+        private int minChunkX = Integer.MAX_VALUE, minChunkZ = Integer.MAX_VALUE, maxChunkX = Integer.MIN_VALUE, maxChunkZ = Integer.MIN_VALUE;
         private final FrequencyMaterialCaptureProfile profile = FrequencyMaterialCaptureProfile.current();
         private int capturedSections;
         private int reusedSections;
@@ -501,22 +602,6 @@ public final class FrequencyMaterialWorldSnapshot {
         private FrequencyMaterialWorldSnapshot previous;
         private FrequencyMaterialWorldSnapshot shared;
         private boolean built;
-
-        private static final class MutableChunk {
-            final LevelChunk source;
-            final LevelChunkSection[] sections;
-            final Section[] captured;
-
-            MutableChunk(LevelChunk source) {
-                this.source = source;
-                this.sections = source == null ? new LevelChunkSection[0] : source.getSections();
-                this.captured = new Section[sections.length];
-            }
-
-            Chunk freeze() {
-                return new Chunk(source, captured.clone());
-            }
-        }
 
         private Builder(ServerLevel level) {
             this.level = Objects.requireNonNull(level);
@@ -533,6 +618,12 @@ public final class FrequencyMaterialWorldSnapshot {
             if (!server.isSameThread() || built) {
                 throw new IllegalStateException("Invalid material snapshot builder access");
             }
+        }
+
+        private Builder freshSections() {
+            requireServerThread();
+            freshSections = true;
+            return this;
         }
 
         Builder reuseSections(FrequencyMaterialWorldSnapshot snapshot) {
@@ -595,7 +686,9 @@ public final class FrequencyMaterialWorldSnapshot {
 
         private void captureChunk(int cx, int cz, int minSectionY, int maxSectionY, int baseSectionY) {
             long key = ChunkPos.asLong(cx, cz);
-            MutableChunk chunk = chunks.get(key);
+            Chunk chunk = chunks.get(key);
+            LevelChunk loaded = null;
+            LevelChunkSection[] sections = null;
 
             if (chunk == null) {
                 if (chunks.size() >= MAX_CHUNKS) {
@@ -603,47 +696,55 @@ public final class FrequencyMaterialWorldSnapshot {
                 }
 
                 long started = profile == null ? 0L : System.nanoTime();
-                LevelChunk loaded = level.getChunkSource().getChunkNow(cx, cz);
+                loaded = level.getChunkSource().getChunkNow(cx, cz);
                 if (profile != null) {
                     profile.chunkLookups++;
                     if (loaded == null) profile.missingChunks++;
                     profile.chunkLookupNanos += System.nanoTime() - started;
                 }
-                chunk = new MutableChunk(loaded);
+                if (loaded != null) sections = loaded.getSections();
+                chunk = new Chunk(loaded, new Section[sections == null ? 0 : sections.length]);
                 chunks.put(key, chunk);
+                minChunkX = Math.min(minChunkX, cx);
+                minChunkZ = Math.min(minChunkZ, cz);
+                maxChunkX = Math.max(maxChunkX, cx);
+                maxChunkZ = Math.max(maxChunkZ, cz);
             }
 
-            if (chunk.source == null) {
-                return;
-            }
-
-            Chunk prior = previous == null ? null : previous.chunks.get(key);
-            if (prior != null && !prior.matches(chunk.source)) prior = null;
-            Chunk sharedChunk = shared == null ? null : shared.chunks.get(key);
-            if (sharedChunk != null && !sharedChunk.matches(chunk.source)) sharedChunk = null;
+            if (!chunk.loaded()) return;
             int first = Math.max(0, minSectionY - baseSectionY);
             int last = Math.min(chunk.sections.length - 1, maxSectionY - baseSectionY);
+            while (first <= last && chunk.sections[first] != null) first++;
+            if (first > last) return;
+            if (loaded == null) loaded = requireSource(chunk.source);
+            if (sections == null) sections = loaded.getSections();
+            if (sections.length != chunk.sections.length) throw new IllegalStateException("Material chunk changed during capture");
+
+            Chunk prior = previous == null ? null : previous.chunks.get(key);
+            if (prior != null && !prior.matches(loaded)) prior = null;
+            Chunk sharedChunk = shared == null ? null : shared.chunks.get(key);
+            if (sharedChunk != null && !sharedChunk.matches(loaded)) sharedChunk = null;
 
             for (int i = first; i <= last; i++) {
-                if (chunk.captured[i] != null) {
+                if (chunk.sections[i] != null) {
                     continue;
                 }
 
-                LevelChunkSection section = chunk.sections[i];
+                LevelChunkSection section = sections[i];
                 if (section != null && ++capturedSections > MAX_SECTIONS) {
                     throw new IllegalArgumentException("Material snapshot section limit exceeded");
                 }
 
                 Section saved = prior == null || i >= prior.sections.length ? null : prior.sections[i];
                 if (saved != null && previous.currentSection(saved, section)) {
-                    chunk.captured[i] = saved;
+                    chunk.sections[i] = saved;
                     reusedSections++;
                     continue;
                 }
 
                 Section sharedSection = sharedChunk == null || i >= sharedChunk.sections.length ? null : sharedChunk.sections[i];
                 if (sharedSection != null && sharedSection != saved && shared.currentSection(sharedSection, section)) {
-                    chunk.captured[i] = sharedSection;
+                    chunk.sections[i] = sharedSection;
                     reusedSections++;
                     if (profile != null) profile.sharedSectionReuses++;
                     continue;
@@ -653,7 +754,7 @@ public final class FrequencyMaterialWorldSnapshot {
 
                 if (section == null) {
                     if (profile != null) profile.airSections++;
-                    chunk.captured[i] = new Section(null, null, true);
+                    chunk.sections[i] = new Section(null, null, true);
                     continue;
                 }
 
@@ -666,7 +767,7 @@ public final class FrequencyMaterialWorldSnapshot {
                     }
 
                     long started = profile == null ? 0L : System.nanoTime();
-                    snapshot = access.spectra$materialSnapshot(server);
+                    snapshot = freshSections ? FrequencyMaterialSectionSnapshot.capture(section) : access.spectra$materialSnapshot(server);
                     if (profile != null) {
                         profile.sectionRequests++;
                         profile.sectionAccessNanos += System.nanoTime() - started;
@@ -675,7 +776,7 @@ public final class FrequencyMaterialWorldSnapshot {
                     profile.airSections++;
                 }
 
-                chunk.captured[i] = new Section(section, snapshot, onlyAir);
+                chunk.sections[i] = new Section(section, snapshot, onlyAir);
             }
         }
 
@@ -714,6 +815,11 @@ public final class FrequencyMaterialWorldSnapshot {
 
             int endCx = ((int) Math.floor(end.x)) >> 4;
             int endCz = ((int) Math.floor(end.z)) >> 4;
+
+            if (maxChunkX - minChunkX <= 1 && maxChunkZ - minChunkZ <= 1) {
+                for (int x = minChunkX; x <= maxChunkX; x++) for (int z = minChunkZ; z <= maxChunkZ; z++) captureChunk(x, z, minSectionY, maxSectionY, baseSectionY);
+                return this;
+            }
 
             int stepX = Double.compare(dx, 0.0);
             int stepZ = Double.compare(dz, 0.0);
@@ -769,12 +875,9 @@ public final class FrequencyMaterialWorldSnapshot {
             }
 
             long started = profile == null ? 0L : System.nanoTime();
-            Long2ObjectOpenHashMap<Chunk> frozen = new Long2ObjectOpenHashMap<>(chunks.size());
-            for (var entry : chunks.long2ObjectEntrySet()) {
-                frozen.put(entry.getLongKey(), entry.getValue().freeze());
-            }
-
-            var result = new FrequencyMaterialWorldSnapshot(level, frozen, revision, enabled, skipAir, airLoss, effectiveAirLoss);
+            var result = new FrequencyMaterialWorldSnapshot(level, chunks, ChunkWindow.create(chunks, minChunkX, minChunkZ, maxChunkX, maxChunkZ), revision, enabled, skipAir, airLoss, effectiveAirLoss);
+            previous = null;
+            shared = null;
             if (profile != null) profile.freezeNanos += System.nanoTime() - started;
             return result;
         }

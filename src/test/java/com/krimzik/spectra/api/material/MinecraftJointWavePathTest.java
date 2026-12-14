@@ -10,6 +10,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 
@@ -88,6 +89,47 @@ class MinecraftJointWavePathTest {
         assertEquals(loss, result.attenuationDb(), 1.0e-10);
         assertEquals(Math.pow(0.75, result.crossingCount() - bounces), result.transmittedEnergyFraction(), 1.0e-12);
         assertEquals(Math.pow(-0.5, bounces), result.reflectionCoefficient(), 1.0e-12);
+    }
+
+    @Test
+    void stationarySpectralSelectionMatchesObjectSeedsAndKeepsNestedArrivals() {
+        var geometry = geometry(MinecraftRefractedWorldPathTest.slab());
+        var resolver = MaterialWaveAccumulatorTest.resolver();
+        var prepared = WavePathSolver.prepareSurfaces(List.of(face(12, 7, 8), face(1, 7, 8)));
+        var reference = new MinecraftJointWavePath();
+        var work = new MinecraftJointWavePath();
+        var random = new Random(1717);
+        record Arrival(double frequency, double amplitude, double delay, double phase) {}
+        var expected = new ArrayList<Arrival>();
+        var actual = new ArrayList<Arrival>();
+        int arrivals = 0;
+        for (int i = 0; i < 32; i++) {
+            var a = new Vec3(2.25 + random.nextDouble() * 0.25, 66.5, 2.25 + random.nextDouble() * 0.25);
+            var b = new Vec3(2.75, 66.5, 5.75 + random.nextDouble() * 0.25);
+            for (int bounces = 1; bounces <= 3; bounces++) for (int limit = 2; limit <= 8; limit++) {
+                expected.clear();
+                actual.clear();
+                boolean complete = reference.visitSpectralCandidates(geometry, resolver, prepared, a, b, FREQUENCY, SPEED, 0.7, 0.3, limit, bounces, null, null, false, ignored -> true, (frequency, amplitude, delay, phase) -> expected.add(new Arrival(frequency, amplitude, delay, phase)));
+                assertEquals(complete, work.visitSpectralCandidates(geometry, resolver, prepared, a, b, FREQUENCY, SPEED, 0.7, 0.3, limit, bounces, null, null, false, MinecraftJointWavePath.ALL_FREQUENCIES, (frequency, amplitude, delay, phase) -> actual.add(new Arrival(frequency, amplitude, delay, phase))));
+                assertEquals(expected, actual);
+                if (!complete) assertTrue(actual.isEmpty());
+                arrivals += actual.size();
+            }
+        }
+        assertTrue(arrivals > 0);
+
+        var air = geometry(MinecraftRefractedWorldPathTest.snapshot(false, -1, -1, -1, -1));
+        var a = new Vec3(2.25, 66.5, 2.25);
+        var b = new Vec3(2.75, 66.5, 5.75);
+        expected.clear();
+        actual.clear();
+        assertTrue(reference.visitSpectralCandidates(air, resolver, prepared, a, b, FREQUENCY, SPEED, 0.7, 0.3, 8, 1, null, null, false, ignored -> true, (frequency, amplitude, delay, phase) -> expected.add(new Arrival(frequency, amplitude, delay, phase))));
+        assertTrue(expected.size() > 1);
+        assertTrue(work.visitSpectralCandidates(air, resolver, prepared, a, b, FREQUENCY, SPEED, 0.7, 0.3, 8, 1, null, null, false, MinecraftJointWavePath.ALL_FREQUENCIES, (frequency, amplitude, delay, phase) -> {
+            assertTrue(work.visitSpectralCandidates(air, resolver, prepared, b, a, FREQUENCY, SPEED, 0.5, 0.0, 2, 1, null, null, false, MinecraftJointWavePath.ALL_FREQUENCIES, (hz, strength, time, offset) -> {}));
+            actual.add(new Arrival(frequency, amplitude, delay, phase));
+        }));
+        assertEquals(expected, actual);
     }
 
     @Test
@@ -591,6 +633,11 @@ class MinecraftJointWavePathTest {
         var shipLevel = MinecraftRefractedWorldPathTest.materialLevel(true, -1, -1, -1, -1, false, false);
         var shipEntry = cache.captureShip(shipLevel, BOUNDS, resolver);
         var random = new Random(812);
+        var independent = new MinecraftJointWavePath();
+        independent.useMovingReuse(false);
+        var expected = new MinecraftJointWavePath.Result();
+        var shipSource = new Object();
+        int reused = 0;
         MinecraftJointWavePath.Geometry geometry = null;
         for (int i = 0; i < 64; i++) {
             var pose = new Pose3d();
@@ -598,15 +645,31 @@ class MinecraftJointWavePathTest {
             pose.rotationPoint().set(7.5, 66.5, 7.5);
             pose.orientation().rotationY(0.6 * random.nextDouble() - 0.3);
             pose.scale().set(0.8 + 0.2 * random.nextDouble(), 1.0, 0.8 + 0.2 * random.nextDouble());
-            var ship = new MinecraftJointWavePath.Ship(new Object(), pose, BOUNDS, shipEntry);
+            var ship = new MinecraftJointWavePath.Ship(shipSource, pose, BOUNDS, shipEntry);
             geometry = new MinecraftJointWavePath.Geometry(air.snapshot(), air, BOUNDS, List.of(ship));
             a = pose.transformPosition(new Vec3(1.5, 66.5, 2.25));
             b = pose.transformPosition(new Vec3(2.5, 66.5, 6.25));
             var surface = WaveReceptionReflection.transformSurface(face(12, 7, 8), pose);
             prepared = WavePathSolver.prepareSurfaces(List.of(surface));
-            assertTrue(work.evaluate(geometry, resolver, prepared, a, b, seed(a, b, surface, 0), FREQUENCY, SPEED, true, result));
-            assertEquals(5, result.crossingCount());
+            for (int lane = 0; lane < 8; lane++) {
+                b = pose.transformPosition(new Vec3(2.5, 66.5 + lane * 0.001, 6.25 + lane * 0.001));
+                var pathSeed = seed(a, b, surface, 0);
+                assertTrue(independent.evaluate(geometry, resolver, prepared, a, b, pathSeed, FREQUENCY, SPEED, true, expected));
+                assertTrue(work.evaluate(geometry, resolver, prepared, a, b, pathSeed, FREQUENCY, SPEED, true, result));
+                assertEquals(5, result.crossingCount());
+                assertEquals(expected.distance(), result.distance(), 1e-8);
+                assertEquals(expected.delaySeconds(), result.delaySeconds(), 1e-16);
+                assertEquals(expected.attenuationDb(), result.attenuationDb(), 1e-8);
+                assertEquals(expected.amplitudeFactor(), result.amplitudeFactor(), 1e-8);
+                for (int j = 0; j < result.crossingCount(); j++) {
+                    assertEquals(expected.x(j), result.x(j), 1e-8);
+                    assertEquals(expected.y(j), result.y(j), 1e-8);
+                    assertEquals(expected.z(j), result.z(j), 1e-8);
+                }
+                if (result.preparedGeometryReused()) reused++;
+            }
         }
+        assertTrue(reused > 0);
         cache.invalidate(shipLevel);
         assertFalse(work.evaluate(geometry, resolver, prepared, a, b, List.of(), FREQUENCY, SPEED, true, result));
         assertFalse(result.valid());
@@ -665,4 +728,28 @@ class MinecraftJointWavePathTest {
         assertEquals(1, selected[0]);
     }
 
+
+    @Test
+    void failedMovingJointSearchSkipsDiscardedSolvesWithoutSkippingBandCollection() {
+        var geometry = geometry(MinecraftRefractedWorldPathTest.snapshot(false, -1, -1, -1, -1));
+        var resolver = MaterialWaveAccumulatorTest.resolver();
+        var prepared = WavePathSolver.prepareSurfaces(List.of(face(17, 7, 8), face(18, 7, 8)));
+        var a = new Vec3(2.25, 66.5, 2.25);
+        var b = new Vec3(2.75, 66.5, 5.75);
+        var tx = new com.krimzik.spectra.api.motion.FrequencyMotionSnapshot(a.x, a.y, a.z, 1, 0, 0);
+        var rx = new com.krimzik.spectra.api.motion.FrequencyMotionSnapshot(b.x, b.y, b.z, 0, 0, 0);
+        var work = new MinecraftJointWavePath();
+        var trace = new MinecraftJointWavePath.Profile(true);
+        assertFalse(work.visitProfiledSpectralCandidates(geometry, resolver, prepared, a, b, FREQUENCY, SPEED, 1.0, 0.0, 8, 1, tx, rx, true, trace));
+        assertEquals(1, trace.candidateAttempts);
+        assertEquals(1, trace.candidateRejected);
+        assertTrue(trace.skippedAfterRejection > 0);
+        trace.reset();
+        try (var band = FrequencyMaterialRules.beginMovingBand(FREQUENCY * 0.9, FREQUENCY * 1.1)) {
+            assertFalse(work.visitProfiledSpectralCandidates(geometry, resolver, prepared, a, b, FREQUENCY, SPEED, 1.0, 0.0, 8, 1, tx, rx, true, trace));
+            assertTrue(trace.candidateAttempts > 1);
+            assertEquals(trace.candidateAttempts, trace.candidateRejected);
+            assertEquals(0, trace.skippedAfterRejection);
+        }
+    }
 }

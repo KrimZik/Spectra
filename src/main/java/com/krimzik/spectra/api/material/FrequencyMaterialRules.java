@@ -238,6 +238,8 @@ public final class FrequencyMaterialRules {
         }
     }
 
+    static boolean collectingMovingBand() { return MOVING_BAND.get() != null; }
+
     public static MovingBand beginMovingBand(double low, double high) {
         if (!(low >= 0.0 && high > low && Double.isFinite(high))) throw new IllegalArgumentException("Invalid moving band");
         return new MovingBand(low, high);

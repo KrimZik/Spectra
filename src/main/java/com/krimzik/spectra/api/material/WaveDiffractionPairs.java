@@ -1,0 +1,904 @@
+package com.krimzik.spectra.api.material;
+
+import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
+import com.krimzik.spectra.math.WavePathGeometry;
+import com.krimzik.spectra.math.WaveDoubleKnifeEdge;
+import com.krimzik.spectra.math.WaveMixedPathSolver;
+import com.krimzik.spectra.math.WaveParallelPathSolver;
+import com.krimzik.spectra.math.FrequencyPropagation;
+import com.krimzik.spectra.math.MaterialAttenuationMath;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.function.DoublePredicate;
+import java.util.function.UnaryOperator;
+
+final class WaveDiffractionPairs {
+    @FunctionalInterface
+    interface Candidate {
+        void accept(WaveMaterialGeometry.DiffractionEdge first, WaveMaterialGeometry.DiffractionEdge second, double firstPosition, double secondPosition);
+    }
+
+    @FunctionalInterface
+    interface IsolatedArrival {
+        void accept(WavePathGeometry.Point first, WavePathGeometry.Point second, double amplitude, double distance, double firstParameter, double secondParameter);
+    }
+
+    enum Model { ISOLATED, COUPLED, PERPENDICULAR, REFLECTED, PRODUCTION }
+
+    static final class Workspace {
+        private IsolatedEvaluation evaluation;
+        private CoupledEvaluation coupled;
+        private WaveMixedPathSolver crossSolver;
+        private WaveParallelPathSolver.Path crossPath;
+        private final CrossProjection[] crossProjections = new CrossProjection[4];
+        private int nextCrossProjection;
+        private WavePathGeometry.Point[] crossNormals = new WavePathGeometry.Point[0];
+        private boolean[] crossEligible = new boolean[0];
+        private EndpointCache endpoints;
+
+        WavePathGeometry.Point local(FramedEdges frame, WavePathGeometry.Point point) {
+            if (frame.inverse == null) return point;
+            if (endpoints == null) endpoints = new EndpointCache();
+            return endpoints.local(frame, point);
+        }
+
+        private static final class EndpointCache {
+            private final EndpointTable[] tables = new EndpointTable[4];
+            private int next;
+            private EndpointTable last;
+
+            WavePathGeometry.Point local(FramedEdges frame, WavePathGeometry.Point point) {
+                var identity = frame.identity;
+                var table = last;
+                if (table == null || table.frame != identity) {
+                    table = null;
+                    for (var candidate : tables) if (candidate != null && candidate.frame == identity) { table = candidate; break; }
+                    if (table == null) {
+                        table = tables[next];
+                        if (table == null) tables[next] = table = new EndpointTable();
+                        table.reset(identity);
+                        next = (next + 1) % tables.length;
+                    }
+                    last = table;
+                }
+                return table.local(frame, point);
+            }
+        }
+
+        private static final class EndpointTable {
+            private static final int SIZE = 256, PROBES = 8;
+            private final WavePathGeometry.Point[] world = new WavePathGeometry.Point[SIZE], local = new WavePathGeometry.Point[SIZE];
+            private Object frame;
+            private WavePathGeometry.Point previous, transformed, alternate, alternateLocal;
+            private int queries, hits, bypass;
+
+            void reset(Object identity) {
+                frame = identity;
+                Arrays.fill(world, null);
+                previous = transformed = alternate = alternateLocal = null;
+                queries = hits = bypass = 0;
+            }
+
+            WavePathGeometry.Point local(FramedEdges frame, WavePathGeometry.Point point) {
+                if (point.equals(previous)) return transformed;
+                if (point.equals(alternate)) return remember(point, alternateLocal);
+                if (bypass > 0) {
+                    bypass--;
+                    return remember(point, frame.local(point));
+                }
+                if (queries == 128) {
+                    boolean lowReuse = hits < 8;
+                    queries = hits = 0;
+                    if (lowReuse) {
+                        bypass = 255;
+                        return remember(point, frame.local(point));
+                    }
+                }
+                queries++;
+                int hash = point.hashCode();
+                hash = (hash ^ hash >>> 16) * 0x85ebca6b;
+                int home = (hash ^ hash >>> 13) & (SIZE - 1), slot = home;
+                for (int probe = 0; probe < PROBES; probe++, slot = (slot + 1) & (SIZE - 1)) {
+                    if (point.equals(world[slot])) {
+                        hits++;
+                        return remember(point, local[slot]);
+                    }
+                    if (world[slot] == null) break;
+                }
+                if (world[slot] != null) slot = home;
+                var result = frame.local(point);
+                world[slot] = point;
+                local[slot] = result;
+                return remember(point, result);
+            }
+
+            private WavePathGeometry.Point remember(WavePathGeometry.Point point, WavePathGeometry.Point result) {
+                alternate = previous;
+                alternateLocal = transformed;
+                previous = point;
+                return transformed = result;
+            }
+        }
+
+        private WaveDiffractionPaths.ReflectedPlanCache reflectedPlans;
+
+        WaveDiffractionPaths.ReflectedPlanCache reflectedPlans() {
+            if (reflectedPlans == null) reflectedPlans = new WaveDiffractionPaths.ReflectedPlanCache();
+            return reflectedPlans;
+        }
+
+        private CrossProjection crossProjection(FramedEdges first, FramedEdges second) {
+            for (var projection : crossProjections) if (projection != null && projection.first == first.identity && projection.second == second.identity) return projection;
+            var projection = new CrossProjection(first, second);
+            crossProjections[nextCrossProjection] = projection;
+            nextCrossProjection = (nextCrossProjection + 1) % crossProjections.length;
+            return projection;
+        }
+        private WaveDiffractionPaths.ThreeLegMotion threeLegMotion;
+
+        WaveDiffractionPaths.ThreeLegMotion threeLegMotion() {
+            if (threeLegMotion == null) threeLegMotion = new WaveDiffractionPaths.ThreeLegMotion();
+            return threeLegMotion;
+        }
+        long candidates, supported, validated, offered, nonparallelOffered, motionRejected;
+
+        private final int[][] groups = new int[3][0];
+        private final int[] counts = new int[3];
+        private final double[] minimum = new double[3], maximum = new double[3];
+        private final int[] directions = new int[3];
+        private int[] eligible = new int[0];
+        private final double[] lower = new double[3], upper = new double[3];
+        private final double[] positions = new double[2];
+        private double[] sourceDistances = new double[0];
+        private double[] receiverDistances = new double[0], receiverWeightA = new double[0], receiverWeightB = new double[0];
+
+        void resetProfile() {
+            candidates = supported = validated = offered = nonparallelOffered = motionRejected = 0L;
+        }
+
+        long retainedArrayBytes() {
+            long integers = (long) counts.length + directions.length + eligible.length;
+            for (var group : groups) integers += group.length;
+            long doubles = (coupled == null ? 0L : coupled.field.length) + minimum.length + maximum.length + lower.length + upper.length + positions.length + sourceDistances.length + receiverDistances.length + receiverWeightA.length + receiverWeightB.length;
+            return integers * Integer.BYTES + doubles * Double.BYTES + (reflectedPlans == null ? 0L : reflectedPlans.retainedArrayBytes());
+        }
+
+        private void prepare(int size, WavePathGeometry.Point source, WavePathGeometry.Point receiver) {
+            Arrays.fill(counts, 0);
+            if (receiverDistances.length < size) {
+                receiverDistances = new double[size];
+                sourceDistances = new double[size];
+                eligible = new int[size];
+                receiverWeightA = new double[size];
+                receiverWeightB = new double[size];
+            }
+            for (int axis = 0; axis < 3; axis++) {
+                double start = along(source, axis), end = along(receiver, axis);
+                minimum[axis] = Math.min(start, end);
+                maximum[axis] = Math.max(start, end);
+                double max = Math.max(Math.abs(start), Math.abs(end));
+                double margin = 4.0 * Math.ulp(max);
+                lower[axis] = max <= Integer.MAX_VALUE ? Math.min(start, end) - margin : Double.NEGATIVE_INFINITY;
+                upper[axis] = max <= Integer.MAX_VALUE ? Math.max(start, end) + margin : Double.POSITIVE_INFINITY;
+                directions[axis] = (along(receiver, (axis + 1) % 3) > along(source, (axis + 1) % 3) ? 1 : 0) | (along(receiver, (axis + 2) % 3) > along(source, (axis + 2) % 3) ? 2 : 0);
+            }
+        }
+
+        private void add(int group, int index) {
+            int count = counts[group];
+            if (count == groups[group].length) groups[group] = Arrays.copyOf(groups[group], Math.max(4, count * 2));
+            groups[group][count] = index;
+            counts[group] = count + 1;
+        }
+    }
+
+    private static final double MAX_EDGE_TRANSMISSION = MaterialAttenuationMath.amplitudeFactor(15.0);
+    private static final double MAX_ISOLATED_TRANSMISSION = WavePathGeometry.isolatedDoubleEdgeMaximumAmplitudeFactor() * (1.0 + 1.0e-12);
+    private static final double MAX_COUPLED_TRANSMISSION = 0.500000001;
+    private static final WavePathGeometry.Point ZERO = new WavePathGeometry.Point(0.0, 0.0, 0.0);
+    private static final double MAX_PARAXIAL_SLOPE = 0.25, MAX_PARAXIAL_PHASE_CORRECTION = 0.25;
+
+    private final WaveMaterialGeometry.DiffractionEdge[] edges;
+    private final boolean ordered, mixedAxes;
+    private final WavePathGeometry.Point[] starts;
+
+    WaveDiffractionPairs(List<WaveMaterialGeometry.DiffractionEdge> edges) {
+        this.edges = edges.toArray(WaveMaterialGeometry.DiffractionEdge[]::new);
+        var last = new int[]{Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE};
+        boolean sorted = true;
+        int axes = 0;
+        for (int i = 0; i < this.edges.length; i++) {
+            var edge = this.edges[i];
+            axes |= 1 << edge.axis();
+            if (edge.acrossA() < last[edge.axis()]) sorted = false;
+            last[edge.axis()] = edge.acrossA();
+        }
+
+        ordered = sorted;
+        mixedAxes = Integer.bitCount(axes) > 1;
+        starts = mixedAxes ? new WavePathGeometry.Point[this.edges.length] : null;
+        if (starts != null) for (int i = 0; i < starts.length; i++) starts[i] = this.edges[i].start();
+    }
+
+    private static double along(WavePathGeometry.Point point, int axis) {
+        return axis == 0 ? point.x() : axis == 1 ? point.y() : point.z();
+    }
+
+    private static double transverseDistance(double a, double b) {
+        return Math.sqrt(Math.fma(a, a, b * b));
+    }
+
+    private static double acrossA(WavePathGeometry.Point point, WaveMaterialGeometry.DiffractionEdge edge) {
+        return along(point, (edge.axis() + 1) % 3) - edge.acrossA();
+    }
+
+    private static double acrossB(WavePathGeometry.Point point, WaveMaterialGeometry.DiffractionEdge edge) {
+        return along(point, (edge.axis() + 2) % 3) - edge.acrossB();
+    }
+
+    private static boolean inRange(WaveMaterialGeometry.DiffractionEdge edge, Workspace workspace) {
+        return edge.along() <= workspace.upper[edge.axis()] && (double) edge.along() + edge.length() >= workspace.lower[edge.axis()];
+    }
+
+    private static int bound(WaveMaterialGeometry.DiffractionEdge[] edges, int[] group, int count, int coordinate, boolean upper) {
+        int low = 0, high = count;
+        while (low < high) {
+            int mid = (low + high) >>> 1;
+            int value = edges[group[mid]].acrossA();
+            if (value < coordinate || upper && value == coordinate) low = mid + 1;
+            else high = mid;
+        }
+        return low;
+    }
+
+    void visit(WavePathGeometry.Point source, WavePathGeometry.Point receiver, Workspace workspace, Candidate candidate) {
+        visit(source, receiver, workspace, candidate, Double.POSITIVE_INFINITY);
+    }
+
+    void visitCompetitiveIsolated(WavePathGeometry.Point source, WavePathGeometry.Point receiver, Workspace workspace, double amplitude, WaveArrivalSelection selection, Candidate candidate) {
+        if (!(amplitude > 0.0 && Double.isFinite(amplitude))) return;
+        double cutoff = selection.minimumAmplitude();
+        if (cutoff == Double.POSITIVE_INFINITY) return;
+        if (!(cutoff >= Double.MIN_NORMAL && amplitude >= Double.MIN_NORMAL)) {
+            visit(source, receiver, workspace, candidate);
+            return;
+        }
+
+        double limit = Math.nextUp(amplitude / cutoff * MAX_ISOLATED_TRANSMISSION);
+        if (!Double.isFinite(limit)) {
+            visit(source, receiver, workspace, candidate);
+            return;
+        }
+
+        if (limit < 1.0) return;
+        double direct = source.distanceTo(receiver);
+        if (Double.isFinite(direct) && limit < direct) return;
+        visit(source, receiver, workspace, candidate, limit);
+    }
+
+    void visitIsolatedPaths(WavePathGeometry.Point source, WavePathGeometry.Point receiver, Workspace workspace, double frequency, double speed, double amplitude, WaveArrivalSelection selection, WaveDiffractionPaths.AirLeg legs, IsolatedArrival arrivals) {
+        if (!(frequency > 0.0 && Double.isFinite(frequency) && speed > 0.0 && Double.isFinite(speed) && amplitude > 0.0 && Double.isFinite(amplitude))) return;
+        double scale = 4.0 * (frequency / speed);
+        if (!(scale > 0.0 && Double.isFinite(scale))) return;
+        var evaluation = workspace.evaluation;
+        if (evaluation == null) workspace.evaluation = evaluation = new IsolatedEvaluation();
+        evaluation.source = source;
+        evaluation.receiver = receiver;
+        evaluation.scale = scale;
+        evaluation.amplitude = amplitude;
+        evaluation.selection = selection;
+        evaluation.legs = legs;
+        evaluation.arrivals = arrivals;
+        try {
+            visitCompetitiveIsolated(source, receiver, workspace, amplitude, selection, evaluation);
+        } finally {
+            evaluation.source = evaluation.receiver = null;
+            evaluation.selection = null;
+            evaluation.legs = null;
+            evaluation.arrivals = null;
+        }
+    }
+
+    private static final class IsolatedEvaluation implements Candidate {
+        private WavePathGeometry.Point source, receiver;
+        private double scale, amplitude;
+        private WaveArrivalSelection selection;
+        private WaveDiffractionPaths.AirLeg legs;
+        private IsolatedArrival arrivals;
+
+        @Override
+        public void accept(WaveMaterialGeometry.DiffractionEdge first, WaveMaterialGeometry.DiffractionEdge second, double p, double q) {
+            var a = first.point(p);
+            var b = second.point(q);
+            double d1 = source.distanceTo(a), d2 = a.distanceTo(b), d3 = b.distanceTo(receiver);
+            double distance = d1 + d2 + d3;
+            if (!(d1 > 0.0 && d2 > 0.0 && d3 > 0.0 && Double.isFinite(distance))) return;
+            double cutoff = selection.minimumAmplitude();
+            double squared1 = scale * WaveDiffractionPaths.excessDistance(source, a, b, d1, d2, source.distanceTo(b));
+            if (!(squared1 >= 0.0 && Double.isFinite(squared1))) return;
+            double v1 = Math.sqrt(squared1);
+            if (!Double.isFinite(v1 * v1)) return;
+            double f1 = WavePathGeometry.knifeEdgeAmplitudeFactor(v1);
+            if (!(f1 <= MAX_EDGE_TRANSMISSION)) return;
+            double unattenuated = FrequencyPropagation.amplitudeAtDistance(amplitude, distance);
+            double squared2 = scale * WaveDiffractionPaths.excessDistance(a, b, receiver, d2, d3, a.distanceTo(receiver));
+            if (!(squared2 >= 0.0 && Double.isFinite(squared2))) return;
+            double v2 = Math.sqrt(squared2);
+            if (!Double.isFinite(v2 * v2)) return;
+            double f2 = WavePathGeometry.knifeEdgeAmplitudeFactor(v2);
+            double factor = WavePathGeometry.isolatedDoubleEdgeAmplitudeFactor(f1, f2, d1, d2, d3);
+            if (!(factor >= 0.0 && Double.isFinite(factor)) || !(unattenuated * factor > cutoff)) return;
+            double l1 = legs.lossDb(source, a, d1);
+            if (!(l1 >= 0.0 && Double.isFinite(l1))) return;
+            double l2 = legs.lossDb(a, b, d2);
+            if (!(l2 >= 0.0 && Double.isFinite(l2))) return;
+            double l3 = legs.lossDb(b, receiver, d3);
+            if (!(l3 >= 0.0 && Double.isFinite(l3))) return;
+            double loss = l1 + l2 + l3;
+            if (!Double.isFinite(loss)) return;
+            double received = unattenuated * (factor * MaterialAttenuationMath.amplitudeFactor(loss));
+            if (received > selection.minimumAmplitude()) arrivals.accept(a, b, received, distance, v1, v2);
+        }
+    }
+
+    private static double validatedLoss(WaveDiffractionPaths.AirLeg legs, WavePathGeometry.Point source, WavePathGeometry.Point first, WavePathGeometry.Point second, WavePathGeometry.Point receiver, double d1, double d2, double d3) {
+        double l1 = legs.lossDb(source, first, d1);
+        if (!(l1 >= 0.0 && Double.isFinite(l1))) return Double.NaN;
+        double l2 = legs.lossDb(first, second, d2);
+        if (!(l2 >= 0.0 && Double.isFinite(l2))) return Double.NaN;
+        double l3 = legs.lossDb(second, receiver, d3);
+        if (!(l3 >= 0.0 && Double.isFinite(l3))) return Double.NaN;
+        return l1 + l2 + l3;
+    }
+
+    void visitCoupledPaths(WavePathGeometry.Point source, WavePathGeometry.Point receiver, Workspace workspace, double frequency, double speed, double amplitude, double phase, WaveArrivalSelection selection, WaveDiffractionPaths.AirLeg legs) {
+        workspace.resetProfile();
+        visitCoupledPathsInFrame(source, receiver, source, receiver, null, workspace, frequency, speed, amplitude, phase, selection, legs, null, null, null);
+    }
+
+    void visitCoupledPathsInFrame(WavePathGeometry.Point source, WavePathGeometry.Point receiver, WavePathGeometry.Point worldSource, WavePathGeometry.Point worldReceiver, WaveDiffractionPaths.Frame frame, Workspace workspace, double frequency, double speed, double amplitude, double phase, WaveArrivalSelection selection, WaveDiffractionPaths.AirLeg legs, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, DoublePredicate matches) {
+        if ((tx == null) != (rx == null) || tx != null && matches == null) return;
+        double direct = source.distanceTo(receiver), wavelength = speed / frequency;
+        if (!(direct > 0.0 && Double.isFinite(direct) && wavelength > 0.0 && Double.isFinite(wavelength) && frequency > 0.0 && Double.isFinite(frequency) && speed > 0.0 && Double.isFinite(speed) && amplitude > 0.0 && Double.isFinite(amplitude) && Double.isFinite(phase))) return;
+        double unattenuated = FrequencyPropagation.amplitudeAtDistance(amplitude, direct);
+        if (Math.nextUp(unattenuated * MAX_COUPLED_TRANSMISSION) <= selection.minimumAmplitude()) return;
+        var evaluation = workspace.coupled;
+        if (evaluation == null) workspace.coupled = evaluation = new CoupledEvaluation();
+        evaluation.source = source;
+        evaluation.receiver = receiver;
+        evaluation.wavelength = wavelength;
+        evaluation.frequency = frequency;
+        evaluation.speed = speed;
+        evaluation.direct = direct;
+        evaluation.amplitude = unattenuated;
+        evaluation.phase = phase;
+        evaluation.selection = selection;
+        evaluation.legs = legs;
+        evaluation.workspace = workspace;
+        evaluation.worldSource = worldSource;
+        evaluation.worldReceiver = worldReceiver;
+        evaluation.frame = frame;
+        evaluation.tx = tx;
+        evaluation.rx = rx;
+        evaluation.matches = matches;
+        try {
+            visit(source, receiver, workspace, evaluation);
+            if (mixedAxes) visitPerpendicular(source, receiver, workspace, evaluation);
+        } finally {
+            evaluation.source = evaluation.receiver = null;
+            evaluation.selection = null;
+            evaluation.legs = null;
+            evaluation.workspace = null;
+            evaluation.worldSource = evaluation.worldReceiver = null;
+            evaluation.frame = null;
+            evaluation.tx = evaluation.rx = null;
+            evaluation.matches = null;
+        }
+    }
+
+    static final class FramedEdges {
+        final Object identity = new Object();
+        final WaveDiffractionPaths.Frame frame;
+        final UnaryOperator<WavePathGeometry.Point> inverse;
+        final WaveMaterialGeometry.DiffractionEdge[] edges;
+        final List<WaveMaterialGeometry.DiffractionEdge> edgeList;
+        final WavePathGeometry.Point[] starts, ends;
+        final WavePathGeometry.Point axisX, axisY, axisZ;
+
+        FramedEdges(WaveDiffractionPairs pairs, WaveDiffractionPaths.Frame frame, UnaryOperator<WavePathGeometry.Point> inverse) {
+            this.frame = frame;
+            this.inverse = inverse;
+            edges = pairs.edges;
+            edgeList = Arrays.asList(edges);
+            starts = new WavePathGeometry.Point[edges.length];
+            ends = new WavePathGeometry.Point[edges.length];
+            for (int i = 0; i < edges.length; i++) {
+                starts[i] = world(edges[i].start());
+                ends[i] = world(edges[i].end());
+            }
+            if (frame != null && edges.length != 0) {
+                var start = edges[0].start();
+                axisX = difference(world(new WavePathGeometry.Point(start.x() + 1.0, start.y(), start.z())), starts[0]);
+                axisY = difference(world(new WavePathGeometry.Point(start.x(), start.y() + 1.0, start.z())), starts[0]);
+                axisZ = difference(world(new WavePathGeometry.Point(start.x(), start.y(), start.z() + 1.0)), starts[0]);
+            } else axisX = axisY = axisZ = null;
+        }
+
+        private static WavePathGeometry.Point difference(WavePathGeometry.Point a, WavePathGeometry.Point b) {
+            return new WavePathGeometry.Point(a.x() - b.x(), a.y() - b.y(), a.z() - b.z());
+        }
+
+        WavePathGeometry.Point world(WavePathGeometry.Point point) { return frame == null ? point : frame.worldPoint(point); }
+        WavePathGeometry.Point local(WavePathGeometry.Point point) { return inverse == null ? point : inverse.apply(point); }
+        WavePathGeometry.Point velocity(WavePathGeometry.Point local) {
+            var result = frame == null ? null : frame.velocityAt(local);
+            return result == null ? ZERO : result;
+        }
+
+        WavePathGeometry.Point normal(int index, WavePathGeometry.Point from, WavePathGeometry.Point to, double distance) {
+            var normal = projectedNormal(edges[index], (to.x() - from.x()) / distance, (to.y() - from.y()) / distance, (to.z() - from.z()) / distance);
+            if (normal == null || frame == null) return normal;
+            double x = Math.fma(axisX.x(), normal.x(), Math.fma(axisY.x(), normal.y(), axisZ.x() * normal.z()));
+            double y = Math.fma(axisX.y(), normal.x(), Math.fma(axisY.y(), normal.y(), axisZ.y() * normal.z()));
+            double z = Math.fma(axisX.z(), normal.x(), Math.fma(axisY.z(), normal.y(), axisZ.z() * normal.z()));
+            double length = Math.sqrt(Math.fma(x, x, Math.fma(y, y, z * z)));
+            return length > 0.0 && Double.isFinite(length) ? new WavePathGeometry.Point(x / length, y / length, z / length) : null;
+        }
+    }
+
+    private static final class CrossProjection {
+        final Object first, second;
+        final WavePathGeometry.Point[] firstStarts, firstEnds, secondStarts, secondEnds;
+
+        CrossProjection(FramedEdges first, FramedEdges second) {
+            this.first = first.identity;
+            this.second = second.identity;
+            firstStarts = new WavePathGeometry.Point[first.edges.length];
+            firstEnds = new WavePathGeometry.Point[first.edges.length];
+            secondStarts = new WavePathGeometry.Point[second.edges.length];
+            secondEnds = new WavePathGeometry.Point[second.edges.length];
+            for (int i = 0; i < firstStarts.length; i++) {
+                firstStarts[i] = second.local(first.starts[i]);
+                firstEnds[i] = second.local(first.ends[i]);
+            }
+            for (int i = 0; i < secondStarts.length; i++) {
+                secondStarts[i] = first.local(second.starts[i]);
+                secondEnds[i] = first.local(second.ends[i]);
+            }
+        }
+    }
+
+    static void visitCrossFrame(FramedEdges first, FramedEdges second, WavePathGeometry.Point source, WavePathGeometry.Point receiver, Workspace workspace, double frequency, double speed, double amplitude, double phase, WaveArrivalSelection selection, WaveDiffractionPaths.AirLeg legs, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, DoublePredicate matches) {
+        double direct = source.distanceTo(receiver), wavelength = speed / frequency;
+        if (first == second || first.edges.length == 0 || second.edges.length == 0 || !(direct > 0.0 && Double.isFinite(direct) && wavelength > 0.0 && Double.isFinite(wavelength) && amplitude > 0.0 && Double.isFinite(amplitude) && Double.isFinite(phase))) return;
+        double unattenuated = FrequencyPropagation.amplitudeAtDistance(amplitude, direct);
+        if (Math.nextUp(unattenuated * MAX_COUPLED_TRANSMISSION) <= selection.minimumAmplitude()) return;
+        if (workspace.crossSolver == null) {
+            workspace.crossSolver = new WaveMixedPathSolver();
+            workspace.crossPath = new WaveParallelPathSolver.Path();
+        }
+        var solver = workspace.crossSolver;
+        var path = workspace.crossPath;
+        var evaluation = workspace.coupled;
+        if (evaluation == null) workspace.coupled = evaluation = new CoupledEvaluation();
+        evaluation.source = evaluation.worldSource = source;
+        evaluation.receiver = evaluation.worldReceiver = receiver;
+        evaluation.wavelength = wavelength;
+        evaluation.frequency = frequency;
+        evaluation.speed = speed;
+        evaluation.direct = direct;
+        evaluation.amplitude = unattenuated;
+        evaluation.phase = phase;
+        evaluation.selection = selection;
+        evaluation.legs = legs;
+        evaluation.workspace = workspace;
+        evaluation.tx = tx;
+        evaluation.rx = rx;
+        evaluation.matches = matches;
+        var localFrom = workspace.local(first, source);
+        var localTo = workspace.local(second, receiver);
+        var firstTo = workspace.local(first, receiver);
+        var secondFrom = workspace.local(second, source);
+        var projection = first.edges.length + (long) second.edges.length <= 1024 ? workspace.crossProjection(first, second) : null;
+        int size = second.edges.length;
+        if (workspace.crossNormals.length < size) {
+            workspace.crossNormals = new WavePathGeometry.Point[size];
+            workspace.crossEligible = new boolean[size];
+        }
+        var normals = workspace.crossNormals;
+        var eligible = workspace.crossEligible;
+        double dx = (receiver.x() - source.x()) / direct, dy = (receiver.y() - source.y()) / direct, dz = (receiver.z() - source.z()) / direct;
+        for (int j = 0; j < size; j++) {
+            eligible[j] = openEndpoint(second.edges[j], localTo) && possibleParaxialSegment(receiver, second.starts[j], second.ends[j], -dx, -dy, -dz);
+            normals[j] = null;
+        }
+        try {
+            for (int i = 0; i < first.edges.length; i++) {
+                if (Math.nextUp(unattenuated * MAX_COUPLED_TRANSMISSION) <= selection.minimumAmplitude()) break;
+                var edge = first.edges[i];
+                if (!openEndpoint(edge, localFrom) || !possibleParaxialSegment(source, first.starts[i], first.ends[i], dx, dy, dz)) continue;
+                WavePathGeometry.Point n1 = null;
+                for (int j = 0; j < second.edges.length; j++) {
+                    var other = second.edges[j];
+                    if (!eligible[j] || !possibleShadow(edge, localFrom, projection == null ? first.local(second.starts[j]) : projection.secondStarts[j], projection == null ? first.local(second.ends[j]) : projection.secondEnds[j]) || !possibleShadow(other, localTo, projection == null ? second.local(first.starts[i]) : projection.firstStarts[i], projection == null ? second.local(first.ends[i]) : projection.firstEnds[i])) continue;
+                    if (n1 == null) {
+                        n1 = first.normal(i, localFrom, firstTo, direct);
+                        if (n1 == null) break;
+                    }
+                    var n2 = normals[j];
+                    if (n2 == null) {
+                        n2 = second.normal(j, secondFrom, localTo, direct);
+                        if (n2 == null) {
+                            eligible[j] = false;
+                            continue;
+                        }
+                        normals[j] = n2;
+                    }
+                    workspace.candidates++;
+                    solver.begin(2);
+                    solver.setSpeed(0, speed);
+                    solver.setSpeed(1, speed);
+                    solver.setSpeed(2, speed);
+                    solver.setDiffractionEdge(0, first.starts[i], first.ends[i]);
+                    solver.setDiffractionEdge(1, second.starts[j], second.ends[j]);
+                    if (!solver.solveInto(source, receiver, path)) continue;
+                    var a = new WavePathGeometry.Point(path.x(0), path.y(0), path.z(0));
+                    var b = new WavePathGeometry.Point(path.x(1), path.y(1), path.z(1));
+                    var la = first.local(a);
+                    var lb = second.local(b);
+                    if (!WaveDiffractionPaths.shadow(edge, localFrom, first.local(b)) || !WaveDiffractionPaths.shadow(other, second.local(a), localTo)) continue;
+                    double p = along(la, edge.axis()), q = along(lb, other.axis());
+                    double d1 = source.distanceTo(a), d2 = a.distanceTo(b), d3 = b.distanceTo(receiver);
+                    if (tx != null && !evaluation.motion(a, b, first.velocity(la), second.velocity(lb))) {
+                        workspace.motionRejected++;
+                        continue;
+                    }
+                    double wave = tx == null ? wavelength : workspace.threeLegMotion().fieldWavelength;
+                    if (!interiorScreen(edge, p, wave, d1, d2) || !interiorScreen(other, q, wave, d2, d3)) continue;
+                    long previous = workspace.offered;
+                    evaluation.projectedField(a, b, n1, n2, d1, d2, d3, wave);
+                    workspace.nonparallelOffered += workspace.offered - previous;
+                }
+            }
+        } finally {
+            evaluation.source = evaluation.receiver = null;
+            evaluation.selection = null;
+            evaluation.legs = null;
+            evaluation.workspace = null;
+            evaluation.worldSource = evaluation.worldReceiver = null;
+            evaluation.frame = null;
+            evaluation.tx = evaluation.rx = null;
+            evaluation.matches = null;
+        }
+    }
+
+    private static int screenSide(WaveMaterialGeometry.DiffractionEdge edge, double normalA, double normalB) {
+        double a = (edge.solidQuadrant() & 1) == 0 ? -normalA : normalA;
+        double b = (edge.solidQuadrant() & 2) == 0 ? -normalB : normalB;
+        if (a < 0.0 && b < 0.0) return 1;
+        if (a > 0.0 && b > 0.0) return -1;
+        return 0;
+    }
+
+    private static boolean interiorScreen(WaveMaterialGeometry.DiffractionEdge edge, double position, double wavelength, double incoming, double outgoing) {
+        double radius = Math.sqrt(wavelength * (incoming / (incoming + outgoing)) * outgoing);
+        return position - edge.along() >= radius && (double) edge.along() + edge.length() - position >= radius;
+    }
+
+    private static final class CoupledEvaluation implements Candidate {
+        private final double[] field = new double[3];
+        private WavePathGeometry.Point worldSource, worldReceiver;
+        private WaveDiffractionPaths.Frame frame;
+        private FrequencyMotionSnapshot tx, rx;
+        private DoublePredicate matches;
+        private WavePathGeometry.Point source, receiver;
+        private double wavelength, frequency, speed, direct, amplitude, phase;
+        private WaveArrivalSelection selection;
+        private WaveDiffractionPaths.AirLeg legs;
+        private Workspace workspace;
+
+        @Override
+        public void accept(WaveMaterialGeometry.DiffractionEdge first, WaveMaterialGeometry.DiffractionEdge second, double p, double q) {
+            workspace.candidates++;
+            if (Math.nextUp(amplitude * MAX_COUPLED_TRANSMISSION) <= selection.minimumAmplitude()) return;
+            if (first.axis() != second.axis()) {
+                projected(first, second, p, q);
+                return;
+            }
+            int axis = first.axis();
+            double dx = along(receiver, (axis + 1) % 3) - along(source, (axis + 1) % 3), dy = along(receiver, (axis + 2) % 3) - along(source, (axis + 2) % 3);
+            double transverse = transverseDistance(dx, dy);
+            if (!(transverse > 0.0 && Double.isFinite(transverse))) return;
+            double ux = dx / transverse, uy = dy / transverse;
+            int firstSide = screenSide(first, -uy, ux), secondSide = screenSide(second, -uy, ux);
+            if (firstSide == 0 || secondSide == 0) return;
+            double ax = -acrossA(source, first), ay = -acrossB(source, first), bx = (double) second.acrossA() - first.acrossA(), by = (double) second.acrossB() - first.acrossB(), cx = acrossA(receiver, second), cy = acrossB(receiver, second);
+            double a = Math.fma(ax, ux, ay * uy), b = Math.fma(bx, ux, by * uy), c = Math.fma(cx, ux, cy * uy);
+            double h1 = Math.fma(-ax, uy, ay * ux), middleHeight = Math.fma(-bx, uy, by * ux), h2 = h1 + middleHeight, lastHeight = Math.fma(-cx, uy, cy * ux);
+            if (!(a > 0.0 && b > 0.0 && c > 0.0 && Math.abs(h1) <= MAX_PARAXIAL_SLOPE * a && Math.abs(middleHeight) <= MAX_PARAXIAL_SLOPE * b && Math.abs(lastHeight) <= MAX_PARAXIAL_SLOPE * c)) return;
+            double stretch = direct / transverse;
+            a *= stretch;
+            b *= stretch;
+            c *= stretch;
+            double firstAlong = p - along(source, axis), middleAlong = q - p, lastAlong = along(receiver, axis) - q;
+            double d1 = Math.sqrt(Math.fma(firstAlong, firstAlong, Math.fma(ax, ax, ay * ay))), d2 = Math.sqrt(Math.fma(middleAlong, middleAlong, Math.fma(bx, bx, by * by))), d3 = Math.sqrt(Math.fma(lastAlong, lastAlong, Math.fma(cx, cx, cy * cy))), distance = d1 + d2 + d3;
+            if (!(d1 > 0.0 && d2 > 0.0 && d3 > 0.0 && Double.isFinite(distance)) || !interiorScreen(first, p, wavelength, d1, d2) || !interiorScreen(second, q, wavelength, d2, d3)) return;
+            double excess = 0.5 * (h1 * h1 / a + middleHeight * middleHeight / b + h2 * h2 / c);
+            double correction = 2.0 * Math.PI * ((distance - direct - excess) / wavelength);
+            if (!(Math.abs(correction) <= MAX_PARAXIAL_PHASE_CORRECTION)) return;
+            if (tx != null) {
+                var firstPoint = first.point(p);
+                var secondPoint = second.point(q);
+                if (!motion(firstPoint, secondPoint)) {
+                    workspace.motionRejected++;
+                    return;
+                }
+                if (!interiorScreen(first, p, workspace.threeLegMotion().fieldWavelength, d1, d2) || !interiorScreen(second, q, workspace.threeLegMotion().fieldWavelength, d2, d3)) return;
+                if (!WaveDoubleKnifeEdge.evaluateParaxialProfile(a, b, c, h1, h2, firstSide, secondSide, workspace.threeLegMotion().fieldWavelength, selection.minimumAmplitude() / amplitude, field)) return;
+                offer(firstPoint, secondPoint, excess, true);
+                return;
+            }
+            if (!WaveDoubleKnifeEdge.evaluateParaxialProfile(a, b, c, h1, h2, firstSide, secondSide, wavelength, selection.minimumAmplitude() / amplitude, field)) return;
+            workspace.supported++;
+            double unattenuated = amplitude * Math.hypot(field[0], field[1]);
+            if (!(unattenuated > selection.minimumAmplitude())) return;
+            var firstPoint = first.point(p);
+            var secondPoint = second.point(q);
+            d1 = source.distanceTo(firstPoint);
+            d2 = firstPoint.distanceTo(secondPoint);
+            d3 = secondPoint.distanceTo(receiver);
+            double loss = frame == null ? validatedLoss(legs, source, firstPoint, secondPoint, receiver, d1, d2, d3) : validatedLoss(legs, worldSource, frame.worldPoint(firstPoint), frame.worldPoint(secondPoint), worldReceiver, d1, d2, d3);
+            if (!Double.isFinite(loss)) return;
+            workspace.validated++;
+            double received = unattenuated * MaterialAttenuationMath.amplitudeFactor(loss);
+            distance = d1 + d2 + d3;
+            correction = 2.0 * Math.PI * ((distance - direct - excess) / wavelength);
+            if (!(Math.abs(correction) <= MAX_PARAXIAL_PHASE_CORRECTION)) return;
+            double delay = FrequencyPropagation.travelTimeSeconds(distance, speed), offset = phase + Math.atan2(field[1], field[0]) + correction;
+            if (!(received > selection.minimumAmplitude() && Double.isFinite(received) && Double.isFinite(frequency * delay) && Double.isFinite(offset))) return;
+            selection.accept(received, delay, offset);
+            workspace.offered++;
+        }
+
+        private void projected(WaveMaterialGeometry.DiffractionEdge first, WaveMaterialGeometry.DiffractionEdge second, double p, double q) {
+            var a = first.point(p);
+            var b = second.point(q);
+            double dx = (receiver.x() - source.x()) / direct, dy = (receiver.y() - source.y()) / direct, dz = (receiver.z() - source.z()) / direct;
+            var n1 = projectedNormal(first, dx, dy, dz);
+            var n2 = projectedNormal(second, dx, dy, dz);
+            if (n1 == null || n2 == null) return;
+            double d1 = source.distanceTo(a), d2 = a.distanceTo(b), d3 = b.distanceTo(receiver);
+            if (tx != null && !motion(a, b)) {
+                workspace.motionRejected++;
+                return;
+            }
+            double wave = tx == null ? wavelength : workspace.threeLegMotion().fieldWavelength;
+            if (!interiorScreen(first, p, wave, d1, d2) || !interiorScreen(second, q, wave, d2, d3)) return;
+            long previous = workspace.offered;
+            projectedField(a, b, n1, n2, d1, d2, d3, wave);
+            workspace.nonparallelOffered += workspace.offered - previous;
+        }
+
+        private void projectedField(WavePathGeometry.Point a, WavePathGeometry.Point b, WavePathGeometry.Point n1, WavePathGeometry.Point n2, double d1, double d2, double d3, double wave) {
+            double dx = (receiver.x() - source.x()) / direct, dy = (receiver.y() - source.y()) / direct, dz = (receiver.z() - source.z()) / direct;
+            double x = a.x() - source.x(), y = a.y() - source.y(), z = a.z() - source.z();
+            double l1 = Math.fma(x, dx, Math.fma(y, dy, z * dz));
+            double h1 = Math.fma(x, n1.x(), Math.fma(y, n1.y(), z * n1.z()));
+            x = b.x() - a.x(); y = b.y() - a.y(); z = b.z() - a.z();
+            double l2 = Math.fma(x, dx, Math.fma(y, dy, z * dz));
+            x = b.x() - source.x(); y = b.y() - source.y(); z = b.z() - source.z();
+            double h2 = Math.fma(x, n2.x(), Math.fma(y, n2.y(), z * n2.z()));
+            double l3 = direct - l1 - l2;
+            if (!paraxialLeg(l1, d1) || !paraxialLeg(l2, d2) || !paraxialLeg(l3, d3)) return;
+            double dot = Math.fma(n1.x(), n2.x(), Math.fma(n1.y(), n2.y(), n1.z() * n2.z()));
+            if (!WaveDoubleKnifeEdge.evaluateProjectedProfile(l1, l2, l3, h1, h2, Math.max(-1.0, Math.min(1.0, dot)), wave, selection.minimumAmplitude() / amplitude, field)) return;
+            offer(a, b, field[2], tx != null);
+        }
+
+        private boolean motion(WavePathGeometry.Point a, WavePathGeometry.Point b) {
+            var wa = frame == null ? a : frame.worldPoint(a);
+            var wb = frame == null ? b : frame.worldPoint(b);
+            var av = frame == null ? ZERO : frame.velocityAt(a);
+            var bv = frame == null ? ZERO : frame.velocityAt(b);
+            return motion(wa, wb, av == null ? ZERO : av, bv == null ? ZERO : bv);
+        }
+
+        private boolean motion(WavePathGeometry.Point wa, WavePathGeometry.Point wb, WavePathGeometry.Point av, WavePathGeometry.Point bv) {
+            return workspace.threeLegMotion().evaluate(frequency, speed, worldSource, wa, wb, worldReceiver, tx, rx, av, bv, matches, false);
+        }
+
+        private void offer(WavePathGeometry.Point a, WavePathGeometry.Point b, double excess, boolean moving) {
+            double d1 = source.distanceTo(a), d2 = a.distanceTo(b), d3 = b.distanceTo(receiver), distance = d1 + d2 + d3;
+            var motion = moving ? workspace.threeLegMotion() : null;
+            double wave = moving ? motion.fieldWavelength : wavelength;
+            double correction = 2.0 * Math.PI * ((distance - direct - excess) / wave);
+            if (!(Math.abs(correction) <= MAX_PARAXIAL_PHASE_CORRECTION)) return;
+            workspace.supported++;
+            double unattenuated = amplitude * Math.hypot(field[0], field[1]);
+            if (!(unattenuated > selection.minimumAmplitude())) return;
+            var wa = frame == null ? a : frame.worldPoint(a);
+            var wb = frame == null ? b : frame.worldPoint(b);
+            double loss = moving ? WaveDiffractionPaths.validatedSpectralLoss(legs, worldSource, wa, wb, worldReceiver, d1, d2, d3, motion) : validatedLoss(legs, worldSource, wa, wb, worldReceiver, d1, d2, d3);
+            if (!Double.isFinite(loss)) return;
+            workspace.validated++;
+            double received = unattenuated * MaterialAttenuationMath.amplitudeFactor(loss);
+            double time = moving ? motion.delay : FrequencyPropagation.travelTimeSeconds(distance, speed), offset = phase + Math.atan2(field[1], field[0]) + correction;
+            if (!(received > selection.minimumAmplitude() && Double.isFinite(received) && Double.isFinite(frequency * time) && Double.isFinite(offset))) return;
+            if (moving) selection.acceptSpectral(motion.shifted, received, time, offset);
+            else selection.accept(received, time, offset);
+            workspace.offered++;
+        }
+    }
+
+    private static boolean possibleParaxialSegment(WavePathGeometry.Point origin, WavePathGeometry.Point start, WavePathGeometry.Point end, double dx, double dy, double dz) {
+        double ax = start.x() - origin.x(), ay = start.y() - origin.y(), az = start.z() - origin.z();
+        double bx = end.x() - origin.x(), by = end.y() - origin.y(), bz = end.z() - origin.z();
+        double a = Math.fma(ax, dx, Math.fma(ay, dy, az * dz)), b = Math.fma(bx, dx, Math.fma(by, dy, bz * dz));
+        double margin = 0.0001 + 1.0e-6 * Math.max(Math.abs(ax) + Math.abs(ay) + Math.abs(az), Math.abs(bx) + Math.abs(by) + Math.abs(bz));
+        double maximum = Math.max(a, b) + margin;
+        if (maximum <= 0.0) return false;
+        double bound = MAX_PARAXIAL_SLOPE * maximum + margin;
+        double x = minimumMagnitude(Math.fma(ay, dz, -az * dy), Math.fma(by, dz, -bz * dy));
+        double y = minimumMagnitude(Math.fma(az, dx, -ax * dz), Math.fma(bz, dx, -bx * dz));
+        double z = minimumMagnitude(Math.fma(ax, dy, -ay * dx), Math.fma(bx, dy, -by * dx));
+        return !(Math.fma(x, x, Math.fma(y, y, z * z)) > bound * bound);
+    }
+
+    private static double minimumMagnitude(double a, double b) {
+        return a > 0.0 && b > 0.0 ? Math.min(a, b) : a < 0.0 && b < 0.0 ? -Math.max(a, b) : 0.0;
+    }
+
+    private static boolean paraxialLeg(double axial, double length) {
+        return axial > 0.0 && length > 0.0 && length <= axial * Math.sqrt(1.0 + MAX_PARAXIAL_SLOPE * MAX_PARAXIAL_SLOPE);
+    }
+
+    private static WavePathGeometry.Point projectedNormal(WaveMaterialGeometry.DiffractionEdge edge, double dx, double dy, double dz) {
+        double x = 0.0, y = 0.0, z = 0.0;
+        switch (edge.axis()) {
+            case 0 -> { y = -dz; z = dy; }
+            case 1 -> { z = -dx; x = dz; }
+            default -> { x = -dy; y = dx; }
+        }
+        double a = edge.axis() == 0 ? y : edge.axis() == 1 ? z : x;
+        double b = edge.axis() == 0 ? z : edge.axis() == 1 ? x : y;
+        int side = screenSide(edge, a, b);
+        if (side == 0) return null;
+        double length = transverseDistance(a, b);
+        if (!(length > 0.0 && Double.isFinite(length))) return null;
+        double scale = side / length;
+        return new WavePathGeometry.Point(x * scale, y * scale, z * scale);
+    }
+
+    void visitPerpendicularPaths(WavePathGeometry.Point source, WavePathGeometry.Point receiver, Workspace workspace, WaveDiffractionPaths.AirLeg legs) {
+        workspace.resetProfile();
+        visitPerpendicular(source, receiver, workspace, (first, second, p, q) -> {
+            workspace.candidates++;
+            var a = first.point(p);
+            var b = second.point(q);
+            double d1 = source.distanceTo(a), d2 = a.distanceTo(b), d3 = b.distanceTo(receiver);
+            if (!(d1 > 0.0 && d2 > 0.0 && d3 > 0.0 && Double.isFinite(d1 + d2 + d3))) return;
+            if (Double.isFinite(validatedLoss(legs, source, a, b, receiver, d1, d2, d3))) workspace.validated++;
+        });
+    }
+
+    private void visitPerpendicular(WavePathGeometry.Point source, WavePathGeometry.Point receiver, Workspace workspace, Candidate candidate) {
+        if (!mixedAxes) return;
+        if (workspace.eligible.length < edges.length) workspace.eligible = new int[edges.length];
+        int count = 0;
+        for (int i = 0; i < edges.length; i++) if (openEndpoint(edges[i], receiver)) workspace.eligible[count++] = i;
+        for (int i = 0; i < edges.length; i++) {
+            var first = edges[i];
+            if (!openEndpoint(first, source)) continue;
+            var firstStart = starts[i];
+            for (int k = 0; k < count; k++) {
+                int j = workspace.eligible[k];
+                var second = edges[j];
+                if (first.axis() == second.axis()) continue;
+                double firstOrigin = first.axis() == (second.axis() + 1) % 3 ? second.acrossA() : second.acrossB();
+                double secondOrigin = second.axis() == (first.axis() + 1) % 3 ? first.acrossA() : first.acrossB();
+                double start = along(source, first.axis()), end = along(receiver, second.axis());
+                if (first.along() >= Math.max(start, firstOrigin) || (double) first.along() + first.length() <= Math.min(start, firstOrigin) || second.along() >= Math.max(end, secondOrigin) || (double) second.along() + second.length() <= Math.min(end, secondOrigin)) continue;
+                if (!possibleShadow(first, source, second) || !possibleShadow(second, receiver, first)) continue;
+                if (!WavePathGeometry.perpendicularDiffractionPositions(source, receiver, firstStart, first.axis(), first.length(), starts[j], second.axis(), second.length(), workspace.positions)) continue;
+                var a = first.point(workspace.positions[0]);
+                var b = second.point(workspace.positions[1]);
+                if (!WaveDiffractionPaths.shadow(first, source, b) || !WaveDiffractionPaths.shadow(second, a, receiver)) continue;
+                candidate.accept(first, second, workspace.positions[0], workspace.positions[1]);
+            }
+        }
+    }
+
+    private static boolean possibleShadow(WaveMaterialGeometry.DiffractionEdge edge, WavePathGeometry.Point endpoint, WaveMaterialGeometry.DiffractionEdge other) {
+        int axisA = (edge.axis() + 1) % 3, axisB = (edge.axis() + 2) % 3;
+        double a = acrossA(endpoint, edge), b = acrossB(endpoint, edge);
+        double c = (double) (axisA == 0 ? other.x() : axisA == 1 ? other.y() : other.z()) - edge.acrossA();
+        double d = (double) (axisB == 0 ? other.x() : axisB == 1 ? other.y() : other.z()) - edge.acrossB();
+        double cEnd = c + (other.axis() == axisA ? other.length() : 0), dEnd = d + (other.axis() == axisB ? other.length() : 0);
+        if ((edge.solidQuadrant() & 1) == 0) { a = -a; c = -c; cEnd = -cEnd; }
+        if ((edge.solidQuadrant() & 2) == 0) { b = -b; d = -d; dEnd = -dEnd; }
+        if (a > 0.0 && b < 0.0) return Math.min(c, cEnd) < 0.0 && Math.max(d, dEnd) > 0.0 && a * Math.max(d, dEnd) > b * Math.max(c, cEnd);
+        return a < 0.0 && b > 0.0 && Math.max(c, cEnd) > 0.0 && Math.min(d, dEnd) < 0.0 && b * Math.max(c, cEnd) > a * Math.max(d, dEnd);
+    }
+
+    private static boolean possibleShadow(WaveMaterialGeometry.DiffractionEdge edge, WavePathGeometry.Point endpoint, WavePathGeometry.Point start, WavePathGeometry.Point end) {
+        double a = acrossA(endpoint, edge), b = acrossB(endpoint, edge), c = acrossA(start, edge), d = acrossB(start, edge), cEnd = acrossA(end, edge), dEnd = acrossB(end, edge);
+        if ((edge.solidQuadrant() & 1) == 0) { a = -a; c = -c; cEnd = -cEnd; }
+        if ((edge.solidQuadrant() & 2) == 0) { b = -b; d = -d; dEnd = -dEnd; }
+        if (a > 0.0 && b < 0.0) return Math.min(c, cEnd) < 0.0 && Math.max(d, dEnd) > 0.0 && a * Math.max(d, dEnd) > b * Math.max(c, cEnd);
+        return a < 0.0 && b > 0.0 && Math.max(c, cEnd) > 0.0 && Math.min(d, dEnd) < 0.0 && b * Math.max(c, cEnd) > a * Math.max(d, dEnd);
+    }
+
+    private static boolean openEndpoint(WaveMaterialGeometry.DiffractionEdge edge, WavePathGeometry.Point endpoint) {
+        double a = acrossA(endpoint, edge), b = acrossB(endpoint, edge);
+        if (a == 0.0 || b == 0.0) return false;
+        int quadrant = (a > 0.0 ? 1 : 0) | (b > 0.0 ? 2 : 0);
+        int sides = quadrant ^ edge.solidQuadrant();
+        return sides == 1 || sides == 2;
+    }
+
+    private void visit(WavePathGeometry.Point source, WavePathGeometry.Point receiver, Workspace workspace, Candidate candidate, double limit) {
+        int size = edges.length;
+        if (size < 2) return;
+        workspace.prepare(size, source, receiver);
+        int eligible = 0;
+        for (int i = 0; i < size; i++) {
+            var edge = edges[i];
+            int axis = edge.axis(), axisA = (axis + 1) % 3, axisB = (axis + 2) % 3;
+            int a = edge.acrossA(), b = edge.acrossB();
+            if (!(a > workspace.minimum[axisA] && a < workspace.maximum[axisA] && b > workspace.minimum[axisB] && b < workspace.maximum[axisB])) continue;
+            int direction = workspace.directions[axis];
+            int sides = direction ^ edge.solidQuadrant();
+            if ((sides != 1 && sides != 2) || !inRange(edge, workspace)) continue;
+            double ra = acrossA(receiver, edge), rb = acrossB(receiver, edge);
+            double last = transverseDistance(ra, rb);
+            double first = transverseDistance(acrossA(source, edge), acrossB(source, edge));
+            if (limit < Double.POSITIVE_INFINITY) {
+                double lower = transverseDistance(first + last, along(receiver, axis) - along(source, axis));
+                if (Double.isFinite(lower) && lower > limit) continue;
+            }
+            workspace.add(axis, i);
+            workspace.eligible[eligible++] = i;
+            workspace.receiverDistances[i] = last;
+            workspace.sourceDistances[i] = first;
+            double sign = (direction & 1) == (edge.solidQuadrant() & 1) ? 1.0 : -1.0;
+            workspace.receiverWeightA[i] = sign * Math.abs(ra);
+            workspace.receiverWeightB[i] = sign * Math.abs(rb);
+        }
+
+        for (int n = 0; n < eligible; n++) {
+            int i = workspace.eligible[n];
+            var first = edges[i];
+            int group = first.axis();
+            int count = workspace.counts[group];
+            if (count < 2) continue;
+            double a = acrossA(source, first), b = acrossB(source, first);
+            int direction = workspace.directions[group] ^ 3;
+            int[] indices = workspace.groups[group];
+            int low = 0, high = count;
+            if (ordered) {
+                if ((direction & 1) == 0) low = bound(edges, indices, count, first.acrossA(), true);
+                else high = bound(edges, indices, count, first.acrossA(), false);
+            }
+            if (low == high) continue;
+            double firstDistance = workspace.sourceDistances[i];
+            double sign = (direction & 1) == (first.solidQuadrant() & 1) ? 1.0 : -1.0;
+            double weightA = sign * Math.abs(a), weightB = sign * Math.abs(b);
+            int firstA = first.acrossA(), firstB = first.acrossB();
+            boolean positiveA = (direction & 1) == 0, positiveB = (direction & 2) == 0;
+            double start = along(source, first.axis()), end = along(receiver, first.axis());
+            double firstMin = first.along(), firstMax = firstMin + first.length();
+            for (int k = low; k < high; k++) {
+                int j = indices[k];
+                var second = edges[j];
+                double da = (double) second.acrossA() - firstA, db = (double) second.acrossB() - firstB;
+                if (!(positiveA ? da > 0.0 : da < 0.0) || !(positiveB ? db > 0.0 : db < 0.0)) continue;
+                double absA = Math.abs(da), absB = Math.abs(db);
+                if (!(weightA * absB > weightB * absA && workspace.receiverWeightA[j] * absB > workspace.receiverWeightB[j] * absA)) continue;
+                double middle = transverseDistance(da, db);
+                double secondMin = second.along();
+                if (WavePathGeometry.parallelDiffractionPositions(start, end, firstDistance, middle, workspace.receiverDistances[j], firstMin, firstMax, secondMin, secondMin + second.length(), workspace.positions)) candidate.accept(first, second, workspace.positions[0], workspace.positions[1]);
+            }
+        }
+    }
+}

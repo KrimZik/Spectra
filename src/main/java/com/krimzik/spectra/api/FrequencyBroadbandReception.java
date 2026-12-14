@@ -5,6 +5,7 @@ import com.krimzik.spectra.math.FrequencyMath;
 import java.util.Arrays;
 
 final class FrequencyBroadbandReception {
+    private static final double[] NO_BREAKPOINTS = new double[0];
     private static final int MAX_EVALUATIONS = 513;
     private static final int MAX_DEPTH = 10;
     private static final double RELATIVE_ERROR = 1.0e-4;
@@ -113,6 +114,10 @@ final class FrequencyBroadbandReception {
         return evaluate(signal, frequency, bandwidth, skirt, materialBreakpoints, sampler, null);
     }
 
+    static Result evaluate(FrequencySignal signal, double frequency, double bandwidth, double skirt, double[] materialBreakpoints, boolean variablePaths, PathSampler sampler) {
+        return evaluate(signal, frequency, bandwidth, skirt, variablePaths && materialBreakpoints == null ? NO_BREAKPOINTS : materialBreakpoints, sampler);
+    }
+
     private static Result evaluate(FrequencySignal signal, double frequency, double bandwidth, double skirt, double[] materialBreakpoints, PathSampler sampler, double[] individualPower) {
         double width = signal.bandwidthHz();
         if (!(width > 0.0)) throw new IllegalArgumentException("Expected a broadband signal");
@@ -184,6 +189,7 @@ final class FrequencyBroadbandReception {
         private void reset() {
             count = 0;
             valid = true;
+            materialBreakpoints = null;
         }
 
         private boolean compatible(MovingPaths reference, double emitted, double carrier) {
@@ -279,6 +285,138 @@ final class FrequencyBroadbandReception {
             power = Math.fma(result.amplitude(), result.amplitude(), power);
         }
         return new MovingResult(matched, Math.sqrt(power), center.delays[0], center);
+    }
+
+    static MovingResult evaluateMovingVariable(FrequencySignal signal, double frequency, double bandwidth, double skirt, double[] materialBreakpoints, MovingPathSampler sampler) {
+        if (!(signal.bandwidthHz() > 0.0)) throw new IllegalArgumentException("Expected a broadband signal");
+        double carrier = signal.frequencyHz(), half = signal.bandwidthHz() * 0.5;
+        var center = new MovingPaths();
+        sampler.sample(carrier, center);
+        if (!center.valid || center.count == 0) return new MovingResult(true, Double.NaN, Double.NaN, center);
+        var integrator = new VariableMovingIntegrator(signal, frequency, bandwidth, skirt, sampler);
+        int knots = materialBreakpoints == null ? 0 : materialBreakpoints.length, movingKnots = center.materialBreakpoints == null ? 0 : center.materialBreakpoints.length;
+        double[] limits = new double[9 + knots + movingKnots + center.count * 4];
+        int size = 0;
+        for (int i = 0; i <= 8; i++) limits[size++] = half * (i * 0.25 - 1.0);
+        if (materialBreakpoints != null) for (double point : materialBreakpoints) if (point - carrier > -half && point - carrier < half) limits[size++] = point - carrier;
+        if (center.materialBreakpoints != null) for (double point : center.materialBreakpoints) if (point - carrier > -half && point - carrier < half) limits[size++] = point - carrier;
+        for (int i = 0; i < center.count; i++) {
+            double scale = center.frequencies[i] / carrier;
+            double offset = frequency / scale - carrier, flat = bandwidth * 0.5 / scale, ramp = skirt / scale;
+            double a = offset - flat - ramp, b = offset - flat, c = offset + flat, d = offset + flat + ramp;
+            if (a > -half && a < half) limits[size++] = a;
+            if (b > -half && b < half) limits[size++] = b;
+            if (c > -half && c < half) limits[size++] = c;
+            if (d > -half && d < half) limits[size++] = d;
+        }
+        Arrays.sort(limits, 0, size);
+        double power = 0.0;
+        for (int i = 1; i < size; i++) {
+            double a = limits[i - 1], b = limits[i];
+            if (!(b > a)) continue;
+            double estimate = integrator.sample(a, b), bound = integrator.bound;
+            long middleTopology = integrator.topology;
+            long leftTopology = integrator.endpoint(a, true), rightTopology = integrator.endpoint(b, false);
+            double value = integrator.refine(a, b, estimate, bound, leftTopology, middleTopology, rightTopology, 0);
+            if (!Double.isFinite(value)) return new MovingResult(true, Double.NaN, center.delays[0], center);
+            power += value;
+        }
+        if (integrator.error > RELATIVE_ERROR * power + ENVELOPE_ERROR * integrator.envelope) return new MovingResult(true, Double.NaN, center.delays[0], center);
+        return new MovingResult(integrator.matched, Math.sqrt(power), center.delays[0], center);
+    }
+
+    private static final class VariableMovingIntegrator {
+        private final double carrier, width, frequency, bandwidth, skirt;
+        private final MovingPathSampler sampler;
+        private final MovingPaths sample = new MovingPaths();
+        private final Paths group = new Paths();
+        private final double[] limits = new double[4];
+        private int evaluations = 1;
+        private double bound, envelope, error;
+        private long topology;
+        private boolean matched, invalid;
+
+        private VariableMovingIntegrator(FrequencySignal signal, double frequency, double bandwidth, double skirt, MovingPathSampler sampler) {
+            carrier = signal.frequencyHz();
+            width = signal.bandwidthHz();
+            this.frequency = frequency;
+            this.bandwidth = bandwidth;
+            this.skirt = skirt;
+            this.sampler = sampler;
+        }
+
+        private boolean sampleAt(double emitted) {
+            if (++evaluations > MAX_EVALUATIONS) return false;
+            sample.reset();
+            sampler.sample(emitted, sample);
+            if (!sample.valid || sample.count == 0) return false;
+            long signature = sample.count;
+            for (int i = 0; i < sample.count; i++) {
+                long delay = Double.doubleToLongBits(sample.delays[i]);
+                long scale = Math.round((sample.frequencies[i] / emitted) * 1.0e10);
+                signature += Long.rotateLeft(delay * 0x9e3779b97f4a7c15L, 23) ^ (scale * 0xbf58476d1ce4e5b9L);
+            }
+            topology = signature;
+            return true;
+        }
+
+        private long endpoint(double offset, boolean lower) {
+            double emitted = carrier + offset;
+            emitted = Math.max(Double.MIN_VALUE, lower ? Math.nextUp(emitted) : Math.nextDown(emitted));
+            if (!sampleAt(emitted)) invalid = true;
+            return topology;
+        }
+
+        private double sample(double a, double b) {
+            double emitted = Math.max(Double.MIN_VALUE, carrier + (a + (b - a) * 0.5));
+            if (!sampleAt(emitted)) return Double.NaN;
+            double power = 0.0;
+            bound = 0.0;
+            int remaining = (1 << sample.count) - 1;
+            while (remaining != 0) {
+                int first = Integer.numberOfTrailingZeros(remaining);
+                double shifted = sample.frequencies[first], scale = shifted / emitted;
+                if (!(scale > 0.0 && Double.isFinite(scale))) return Double.NaN;
+                group.reset();
+                for (int bits = remaining; bits != 0; bits &= bits - 1) {
+                    int i = Integer.numberOfTrailingZeros(bits);
+                    if (sample.frequencies[i] != shifted) continue;
+                    remaining &= ~(1 << i);
+                    group.add(sample.amplitudes[i], sample.delays[i], sample.phases[i]);
+                }
+                double filterCenter = frequency / scale, filterWidth = bandwidth / scale, filterSkirt = skirt / scale;
+                if (!(filterCenter > 0.0 && Double.isFinite(filterCenter) && Double.isFinite(filterWidth) && Double.isFinite(filterSkirt))) return Double.NaN;
+                double offset = filterCenter - carrier, flat = filterWidth * 0.5;
+                double low = Math.max(a, offset - flat - filterSkirt), high = Math.min(b, offset + flat + filterSkirt);
+                if (!(high > low)) continue;
+                matched = true;
+                double amplitude = constantAmplitude(group, limits, carrier, width, filterCenter, filterWidth, filterSkirt, low, high);
+                if (!Double.isFinite(amplitude)) return Double.NaN;
+                power = Math.fma(amplitude, amplitude, power);
+                bound += group.bound() * ((high - low) / width);
+            }
+            return power;
+        }
+
+        private double refine(double a, double b, double estimate, double previousBound, long leftTopology, long middleTopology, long rightTopology, int depth) {
+            if (invalid || !Double.isFinite(estimate)) return Double.NaN;
+            double middle = a + (b - a) * 0.5;
+            if (!(middle > a && middle < b)) return estimate;
+            double left = sample(a, middle), leftBound = bound;
+            long firstTopology = topology;
+            double right = sample(middle, b), rightBound = bound;
+            long secondTopology = topology;
+            double refined = left + right, difference = Math.abs(refined - estimate), currentBound = Math.max(previousBound, leftBound + rightBound);
+            if (!Double.isFinite(refined)) return Double.NaN;
+            boolean stable = leftTopology == firstTopology && firstTopology == middleTopology && middleTopology == secondTopology && secondTopology == rightTopology;
+            if (stable && difference <= 0.25 * (RELATIVE_ERROR * Math.max(refined, estimate) + ENVELOPE_ERROR * currentBound) || depth == MAX_DEPTH + 4) {
+                error += !stable ? Math.max(difference, currentBound) : difference;
+                envelope += currentBound;
+                return refined;
+            }
+            return refine(a, middle, left, leftBound, leftTopology, firstTopology, middleTopology, depth + 1) + refine(middle, b, right, rightBound, middleTopology, secondTopology, rightTopology, depth + 1);
+        }
+
     }
 
     private static int bandLimits(double[] limits, double carrier, double offset, double filterHalf, double low, double high, double[] materialBreakpoints) {

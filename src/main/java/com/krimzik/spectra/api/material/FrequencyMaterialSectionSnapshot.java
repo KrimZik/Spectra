@@ -1,6 +1,7 @@
 package com.krimzik.spectra.api.material;
 
 import net.minecraft.resources.ResourceLocation;
+import com.krimzik.spectra.propagation.geometry.SegmentAabbClip;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
@@ -20,11 +21,79 @@ public final class FrequencyMaterialSectionSnapshot {
         private final short[] regions;
         private volatile LayerRuns layers;
         private volatile LayerRuns[] localLayers;
+        private volatile AirBox airBox;
 
         MaterialGrid(short[] voxels, Cell[] palette, short[] regions) {
             this.voxels = voxels;
             this.palette = palette;
             this.regions = regions;
+        }
+
+        private record AirBox(Cell cell, int x, int y, int z, boolean solid) {
+            private static final AirBox NONE = new AirBox(null, 0, 0, 0, false);
+        }
+
+        boolean supportsAirLegProof() {
+            return airBox().solid;
+        }
+
+        private AirBox airBox() {
+            AirBox box = airBox;
+            if (box == null) {
+                synchronized (this) {
+                    box = airBox;
+                    if (box == null) airBox = box = prepareAirBox();
+                }
+            }
+            return box;
+        }
+
+        double airLeg(int minX, int minY, int minZ, int maxX, int maxY, int maxZ, int originX, int originY, int originZ, double ax, double ay, double az, double bx, double by, double bz, SegmentAabbClip.Interval interval) {
+            AirBox box = airBox();
+            if (box.cell == null) return Double.NaN;
+            int x = (2 << maxX) - (1 << minX), y = (2 << maxY) - (1 << minY), z = (2 << maxZ) - (1 << minZ);
+            if ((box.x & x) == 0 || (box.y & y) == 0 || (box.z & z) == 0) return box.cell.lossDbPerMeter();
+            if (!box.solid) return Double.NaN;
+            double loX = originX + Integer.numberOfTrailingZeros(box.x), loY = originY + Integer.numberOfTrailingZeros(box.y), loZ = originZ + Integer.numberOfTrailingZeros(box.z);
+            double hiX = originX + 32 - Integer.numberOfLeadingZeros(box.x), hiY = originY + 32 - Integer.numberOfLeadingZeros(box.y), hiZ = originZ + 32 - Integer.numberOfLeadingZeros(box.z);
+            if (SegmentAabbClip.clip(ax, ay, az, bx, by, bz, loX, loY, loZ, hiX, hiY, hiZ, interval)) return interval.length() > 1.0e-12 ? Double.POSITIVE_INFINITY : Double.NaN;
+            return interval.enter() - interval.exit() > 1.0e-12 ? box.cell.lossDbPerMeter() : Double.NaN;
+        }
+
+        private AirBox prepareAirBox() {
+            int id = 0;
+            while (id < palette.length && !FrequencyMaterialClassifier.AIR.equals(palette[id].material())) id++;
+            if (id == palette.length) return AirBox.NONE;
+            int xMask = 0, yMask = 0, zMask = 0, count = 0;
+            boolean solid = true;
+            for (int i = 0; i < regions.length; i++) {
+                int region = regions[i];
+                if (region >= 0 && (region & 0x0FFF) == id) continue;
+                int x = (i & 7) << 1, y = (i >> 6) << 1, z = ((i >> 3) & 7) << 1;
+                if (region >= 0) {
+                    xMask |= 3 << x;
+                    yMask |= 3 << y;
+                    zMask |= 3 << z;
+                    count += 8;
+                    solid &= !FrequencyMaterialClassifier.AIR.equals(palette[region & 0x0FFF].material());
+                } else {
+                    for (int dy = 0; dy < 2; dy++) for (int dz = 0; dz < 2; dz++) for (int dx = 0; dx < 2; dx++) {
+                        int voxel = voxels[((y + dy) << 8) | ((z + dz) << 4) | (x + dx)];
+                        if (voxel == id) continue;
+                        xMask |= 1 << (x + dx);
+                        yMask |= 1 << (y + dy);
+                        zMask |= 1 << (z + dz);
+                        count++;
+                        solid &= !FrequencyMaterialClassifier.AIR.equals(palette[voxel].material());
+                    }
+                }
+            }
+            solid &= count > 0 && count == span(xMask) * span(yMask) * span(zMask);
+            return new AirBox(palette[id], xMask, yMask, zMask, solid);
+        }
+
+        private static int span(int mask) {
+            return mask == 0 ? 0 : 32 - Integer.numberOfLeadingZeros(mask) - Integer.numberOfTrailingZeros(mask);
         }
 
         MaterialGrid update(FrequencyMaterialSectionSnapshot snapshot, BitSet changes) {
@@ -355,6 +424,13 @@ public final class FrequencyMaterialSectionSnapshot {
                     result = priorGrid.update(this, changedCells);
                     priorGrid = null;
                     if (result != null) materialGrid = result;
+                }
+
+                if (result == null && uniformCell != null && cells.size() == 1) {
+                    short[] regions = new short[512];
+                    Arrays.fill(regions, (short) 0x2000);
+                    result = new MaterialGrid(new short[4096], new Cell[]{uniformCell}, regions);
+                    materialGrid = result;
                 }
 
                 if (result == null) {

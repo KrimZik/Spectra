@@ -64,6 +64,28 @@ class FrequencyMaterialSectionSnapshotTest {
     }
 
     @Test
+    void uniformGridAndIncrementalRefreshPreserveCapturedCells() throws Exception {
+        var states = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.STONE.defaultBlockState(), PalettedContainer.Strategy.SECTION_STATES);
+        var section = mock(LevelChunkSection.class);
+        when(section.getStates()).thenReturn(states);
+        var original = FrequencyMaterialSectionSnapshot.capture(section);
+        var grid = CompletableFuture.supplyAsync(original::grid).get();
+        for (int i = 0; i < 4096; i++) {
+            int x = i & 15, y = i >> 8, z = (i >> 4) & 15;
+            assertEquals(original.cell(x, y, z), grid.cell(x, y, z));
+            assertEquals(0x2000, grid.region(x, y, z));
+        }
+        states.set(4, 5, 6, Blocks.GLASS.defaultBlockState());
+        var changed = new java.util.BitSet(4096);
+        changed.set((5 << 8) | (6 << 4) | 4);
+        var refreshed = FrequencyMaterialSectionSnapshot.refresh(section, original, changed);
+        var updated = CompletableFuture.supplyAsync(refreshed::grid).get();
+        assertEquals(FrequencyMaterialClassifier.GLASS, updated.cell(4, 5, 6).material());
+        assertEquals(FrequencyMaterialClassifier.STONE, grid.cell(4, 5, 6).material());
+        assertEquals(FrequencyMaterialClassifier.STONE, updated.cell(4, 5, 7).material());
+    }
+
+    @Test
     void sourceChangesDoNotModifyExistingSnapshot() {
         PalettedContainer<BlockState> states = states();
         states.set(1, 2, 3, Blocks.STONE.defaultBlockState());

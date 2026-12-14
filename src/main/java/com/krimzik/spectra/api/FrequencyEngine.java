@@ -2380,7 +2380,7 @@ public final class FrequencyEngine {
                     double gain = Math.sqrt(receivedPowerFraction(signal, frequency, bandwidth, skirt));
                     amplitude *= gain;
                     double phase = receivedPhase(signal, amplitude, delay);
-                    if (surfaces != null && surfaces.surfaceCount() != 0 && signal.bandwidthHz() == 0.0 && signal.amplitude() > 0.0 && Double.isFinite(amplitude)) {
+                    if (surfaces != null && (surfaces.surfaceCount() != 0 || capture.diffractionEnabled()) && signal.bandwidthHz() == 0.0 && signal.amplitude() > 0.0 && Double.isFinite(amplitude)) {
                         var result = capture.evaluateReception(surfaces, candidate.position(), position, signal, signal.amplitude() * gain, amplitude, delay, maxPaths, refraction && !FrequencySpectralReception.moving(motion.receiver()));
                         if (result.paths() > (amplitude > 0.0 ? 1 : 0)) {
                             amplitude = result.amplitude();
@@ -2544,6 +2544,7 @@ public final class FrequencyEngine {
         double distance = Math.sqrt(distanceSquared);
         boolean materials = snapshot == null ? FrequencyMaterialAttenuation.enabled() : snapshot.materialsEnabled();
         double[] breakpoints = materials && FrequencyMaterialRules.hasFrequencyProfiles() ? FrequencyMaterialRules.frequencyBandBreakpoints(signal.lowFrequencyHz(), signal.highFrequencyHz()) : null;
+        boolean diffraction = reflection && capture != null && surfaces != null && maxPaths > 1 && capture.mayHaveStationaryDiffraction(source, receiver, signal.frequencyHz());
         class Sampler implements FrequencyBroadbandReception.PathSampler {
             private StationaryBandPath direct;
             private List<StationaryBandPath> reflected;
@@ -2589,7 +2590,12 @@ public final class FrequencyEngine {
 
                 arrivals.add(amplitude, delay, phase);
                 if (Double.isFinite(amplitude) && reflection && capture != null && surfaces != null && maxPaths > 1) {
-                    if (prepare && refraction) reflected = capture.prepareStationaryBandComponents(surfaces, source, receiver, carrier, maxPaths);
+                    if (diffraction) {
+                        if (carrier == null) carrier = new FrequencySignal(hz, signal.amplitude(), signal.phaseRadians(), signal.propagationSpeed());
+                        if (capture.forEachReceptionDiffractionBandComponent(source, receiver, carrier, maxPaths, refraction, (shifted, received, pathDelay, offset) -> arrivals.add(received, pathDelay, offset))) return;
+                    }
+
+                    if (!diffraction && prepare && refraction) reflected = capture.prepareStationaryBandComponents(surfaces, source, receiver, carrier, maxPaths);
                     if (reflected != null) {
                         for (var bandPath : reflected) arrivals.add(bandPath.amplitudeAt(hz), bandPath.delay(), bandPath.phase());
                     } else {
@@ -2599,7 +2605,7 @@ public final class FrequencyEngine {
                 }
             }
         }
-        return FrequencyBroadbandReception.evaluate(signal, frequency, bandwidth, skirt, breakpoints, new Sampler());
+        return FrequencyBroadbandReception.evaluate(signal, frequency, bandwidth, skirt, breakpoints, diffraction, new Sampler());
     }
 
     private FrequencyBroadbandReception.MovingResult evaluateMovingBroadband(FrequencySignal signal, Vec3 source, Vec3 receiver, double distanceSquared, double range, double frequency, double bandwidth, double skirt, boolean reflection, boolean refraction, WaveReceptionReflection.Capture capture, WavePathSolver.PreparedSurfaces surfaces, int maxPaths, FrequencySableReceptionSnapshot snapshot, int path, MaterialCandidates candidates, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx) {
@@ -2607,7 +2613,8 @@ public final class FrequencyEngine {
         boolean materials = snapshot == null ? FrequencyMaterialAttenuation.enabled() : snapshot.materialsEnabled();
         double[] breakpoints = materials && FrequencyMaterialRules.hasFrequencyProfiles() ? FrequencyMaterialRules.frequencyBandBreakpoints(signal.lowFrequencyHz(), signal.highFrequencyHz()) : null;
         boolean materialProfiles = materials && FrequencyMaterialRules.hasFrequencyProfiles();
-        return FrequencyBroadbandReception.evaluateMoving(signal, frequency, bandwidth, skirt, breakpoints, (hz, arrivals) -> {
+        boolean diffraction = reflection && capture != null && surfaces != null && maxPaths > 1 && capture.mayHaveMovingDiffraction(source, receiver, tx, signal.frequencyHz());
+        FrequencyBroadbandReception.MovingPathSampler sampler = (hz, arrivals) -> {
             try (var band = materialProfiles && hz == signal.frequencyHz() ? FrequencyMaterialRules.beginMovingBand(signal.lowFrequencyHz(), signal.highFrequencyHz()) : null) {
                 var carrier = new FrequencySignal(hz, signal.amplitude(), signal.phaseRadians(), signal.propagationSpeed());
                 double amplitude = FrequencyPropagation.amplitudeAtDistance(signal.amplitude(), distance);
@@ -2624,13 +2631,18 @@ public final class FrequencyEngine {
                 arrivals.add(shifted, amplitude, delay, signal.phaseRadians());
                 if (Double.isFinite(amplitude) && reflection && capture != null && surfaces != null && maxPaths > 1) {
                     java.util.function.DoublePredicate matches = shiftedHz -> FrequencySpectralReception.powerFraction(signal, signal.frequencyHz() * (shiftedHz / hz), frequency, bandwidth, skirt) > 0.0;
+                    if (diffraction && capture.forEachReceptionDiffractionComponent(tx, rx, carrier, maxPaths, refraction, matches, arrivals::add)) {
+                        if (band != null) arrivals.materialBreakpoints(band.breakpoints());
+                        return;
+                    }
                     if (!refraction || !capture.forEachJointSpectralComponent(surfaces, tx, rx, carrier, maxPaths, matches, arrivals::add)) {
                         capture.forEachSpectralComponent(surfaces, tx, rx, carrier, maxPaths, matches, arrivals::add);
                     }
                 }
                 if (band != null) arrivals.materialBreakpoints(band.breakpoints());
             }
-        });
+        };
+        return diffraction ? FrequencyBroadbandReception.evaluateMovingVariable(signal, frequency, bandwidth, skirt, breakpoints, sampler) : FrequencyBroadbandReception.evaluateMoving(signal, frequency, bandwidth, skirt, breakpoints, sampler);
     }
 
     private static FrequencySpectralReception.Wave movingBroadbandWave(FrequencySignal signal, long tick, double frequency, double bandwidth, double skirt, FrequencyBroadbandReception.MovingResult result) {
@@ -2953,9 +2965,10 @@ public final class FrequencyEngine {
             var bounds = WaveReceptionReflection.bounds(level, List.of(input));
             if (bounds != null) {
                 try {
+                    boolean captureMotion = shipRefraction || candidates.reflectedArrivals && FrequencyMaterialConfig.diffractionEnabled() && !candidates.ships.isEmpty();
                     if (refracted != null) {
-                        entry = WaveReceptionReflection.captureForReception(level, reflectionGeometry, bounds, reflectionResolver, shipRefraction, refracted);
-                    } else if (shipRefraction) {
+                        entry = WaveReceptionReflection.captureForReception(level, reflectionGeometry, bounds, reflectionResolver, captureMotion, refracted);
+                    } else if (captureMotion) {
                         entry = WaveReceptionReflection.captureWithMotion(level, reflectionGeometry, bounds, reflectionResolver);
                     } else {
                         entry = WaveReceptionReflection.capture(level, reflectionGeometry, bounds, reflectionResolver);
@@ -3002,7 +3015,7 @@ public final class FrequencyEngine {
             }
 
             double phase = receivedPhase(arrival.signal(), amplitude, delay);
-            if (surfaces != null && surfaces.surfaceCount() != 0 && arrival.sourceAmplitude() > 0.0 && arrival.signal().bandwidthHz() == 0.0 && Double.isFinite(amplitude)) {
+            if (surfaces != null && (surfaces.surfaceCount() != 0 || entry.diffractionEnabled()) && arrival.sourceAmplitude() > 0.0 && arrival.signal().bandwidthHz() == 0.0 && Double.isFinite(amplitude)) {
                 var result = entry.evaluateReception(surfaces, arrival.position(), receiver, arrival.signal(), arrival.sourceAmplitude(), amplitude, delay, maxPaths, candidates.refraction);
                 if (result.paths() > (amplitude > 0.0 ? 1 : 0)) {
                     amplitude = result.amplitude();
@@ -3441,7 +3454,8 @@ public final class FrequencyEngine {
         Map<WaveMaterialGeometryCache.Bounds, WaveReceptionReflection.Capture> captured = new HashMap<>();
         var densePositions = new IdentityHashMap<FrameEmitter[], List<Vec3>>();
         var coverage = WaveReceptionReflection.coverageSession(level);
-        boolean captureMotion = group.stream().anyMatch(p -> p.motion() != null || refraction && !p.ships().isEmpty());
+        boolean diffraction = reflections && FrequencyMaterialConfig.diffractionEnabled();
+        boolean captureMotion = group.stream().anyMatch(p -> p.motion() != null || (refraction || diffraction) && !p.ships().isEmpty());
         for (int i = 0; i < group.size(); i++) {
             PreparedReception prepared = group.get(i);
             boolean physicalRefraction = refraction && (!prepared.ships().isEmpty() || prepared.motion() != null);
@@ -3862,7 +3876,7 @@ public final class FrequencyEngine {
                         geometryStarted = stages == null ? 0L : System.nanoTime();
                         var reflectedSurfaces = reflectionEntry == null || !reflection || batch.maxPropagationPaths <= 1 ? null : reflectionEntry.preparedSurfaces();
                         if (stages != null) stages.geometryPreparationNanos += System.nanoTime() - geometryStarted;
-                        if (reflectedSurfaces != null && reflectedSurfaces.surfaceCount() == 0) reflectedSurfaces = null;
+                        if (reflectedSurfaces != null && reflectedSurfaces.surfaceCount() == 0 && !reflectionEntry.diffractionEnabled()) reflectedSurfaces = null;
 
                         boolean sourceMajor = tile.sourceMajorEligible() && reflectedSurfaces != null && reflectedSurfaces.supportsImageReuse();
                         if (batch.orderDiagnostics != null) {

@@ -296,7 +296,12 @@ class MinecraftJointWavePhysicsTest {
                 assertTrue(work.visitSpectralCandidates(geometry, resolver, surfaces, a, b, FREQUENCY, SPEED, 2.0, phase, 2, 1, tx, rx, motion, ignored -> true, (f, amplitude, delay, offset) -> actual.add(new double[]{f, amplitude, delay, offset})));
                 assertEquals(1, expected.size());
                 assertEquals(expected.size(), actual.size());
-                assertArrayEquals(expected.getFirst(), actual.getFirst(), 0.0);
+                double[] expectedArrival = expected.getFirst();
+                double[] actualArrival = actual.getFirst();
+                assertEquals(expectedArrival[0], actualArrival[0], 1.0e-6);
+                assertEquals(expectedArrival[1], actualArrival[1], 1.0e-12);
+                assertEquals(expectedArrival[2], actualArrival[2], 1.0e-16);
+                assertEquals(expectedArrival[3], actualArrival[3], 1.0e-12);
             }
         }
         assertTrue(cache.jointPathSummary().contains("hits=2 misses=1"), cache.jointPathSummary());

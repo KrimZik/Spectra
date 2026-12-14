@@ -348,15 +348,7 @@ public final class FrequencyMaterialAttenuation {
 
     static boolean collectValidatedSnapshotMaterials(FrequencyMaterialWorldSnapshot snapshot, double startX, double startY, double startZ, double endX, double endY, double endZ, MaterialSegmentConsumer consumer) {
         if (startX == endX && startY == endY && startZ == endZ) return true;
-        if (!profilingSnapshotPath()) {
-            var uniform = snapshot.uniformInteriorLeg(startX, startY, startZ, endX, endY, endZ);
-            if (uniform != null) {
-                consumer.acceptWithLoss(uniform.material(), 0.0, 1.0, 0, uniform.lossDbPerMeter());
-                return true;
-            }
-            var layers = snapshot.layerRuns(snapshot.sameInteriorSection(startX, startY, startZ, endX, endY, endZ));
-            if (layers != null && collectProvenPlanarMaterials(layers, startX, startY, startZ, endX, endY, endZ, consumer)) return true;
-        }
+        if (!profilingSnapshotPath() && snapshot.collectInteriorMaterials(startX, startY, startZ, endX, endY, endZ, consumer)) return true;
 
         return Double.isFinite(scanSnapshot(snapshot, startX, startY, startZ, endX, endY, endZ, false, consumer, Double.NaN, null, true, false, true));
     }

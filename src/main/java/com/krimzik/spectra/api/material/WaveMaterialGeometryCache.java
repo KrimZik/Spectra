@@ -25,7 +25,7 @@ import com.krimzik.spectra.math.StationaryReflectionCache;
 
 @ApiStatus.Internal
 public final class WaveMaterialGeometryCache {
-    private static final MinecraftWaveMediumResolver DIAGNOSTIC_RESOLVER = new MinecraftWaveMediumResolver(new WaveMedium(343.0, 1.0, 0.0), Map.of(FrequencyMaterialClassifier.STONE, new WaveMedium(3000.0, 3.0, 0.0), FrequencyMaterialClassifier.METAL, new WaveMedium(3000.0, 6.0, 0.0)), List.of());
+    static final MinecraftWaveMediumResolver DIAGNOSTIC_RESOLVER = new MinecraftWaveMediumResolver(new WaveMedium(343.0, 1.0, 0.0), Map.of(FrequencyMaterialClassifier.STONE, new WaveMedium(3000.0, 3.0, 0.0), FrequencyMaterialClassifier.METAL, new WaveMedium(3000.0, 6.0, 0.0)), List.of());
     private static final double GEOMETRY_REFERENCE_FREQUENCY = 1.0;
     private static final int MAX_ENTRIES = 8;
     private static final int MAX_JOINT_SCOPES = 64;
@@ -103,7 +103,7 @@ public final class WaveMaterialGeometryCache {
         boolean hit() { return reason.equals("hit"); }
     }
 
-    record Prepared(WavePathSolver.PreparedSurfaces surfaces, int surfaceCount, int interfaces, int missingCells, int cells, WaveMaterialGeometry.CellGrid grid, List<WaveMaterialGeometry.CellGrid> tiles, List<WavePathSolver.Surface> rawSurfaces) {}
+    record Prepared(WavePathSolver.PreparedSurfaces surfaces, int surfaceCount, int interfaces, int missingCells, int cells, WaveMaterialGeometry.CellGrid grid, List<WaveMaterialGeometry.CellGrid> tiles, List<WavePathSolver.Surface> rawSurfaces, WaveMaterialGeometry.DiffractionGeometry diffraction) {}
 
     public static final class Entry {
         private final StationaryReflectionCache stationaryPaths;
@@ -236,6 +236,22 @@ public final class WaveMaterialGeometryCache {
 
         public boolean completeGeometry() { return prepare().missingCells() == 0; }
 
+        List<WaveMaterialGeometry.DiffractionEdge> diffractionEdges() {
+            requireRevision();
+            var geometry = prepare();
+            var edges = geometry.diffraction().edges(geometry.tiles());
+            requireRevision();
+            return edges;
+        }
+
+        WaveDiffractionPairs diffractionPairs() {
+            requireRevision();
+            var geometry = prepare();
+            var pairs = geometry.diffraction().pairs(geometry.tiles());
+            requireRevision();
+            return pairs;
+        }
+
         boolean mayRefract() {
             int presence = refractionPresence;
             if (presence != 0) return presence == 2;
@@ -362,7 +378,7 @@ public final class WaveMaterialGeometryCache {
             var single = grids.size() == 1 ? grids.getFirst() : null;
             Prepared result;
             if (unchanged) {
-                result = new Prepared(priorPrepared.surfaces(), priorPrepared.surfaceCount(), priorPrepared.interfaces(), priorPrepared.missingCells(), priorPrepared.cells(), single, frozen, priorPrepared.rawSurfaces());
+                result = new Prepared(priorPrepared.surfaces(), priorPrepared.surfaceCount(), priorPrepared.interfaces(), priorPrepared.missingCells(), priorPrepared.cells(), single, frozen, priorPrepared.rawSurfaces(), priorPrepared.diffraction());
             } else {
                 WaveMaterialGeometry.Geometry geometry;
                 if (single != null) geometry = single.geometry();
@@ -377,7 +393,7 @@ public final class WaveMaterialGeometryCache {
                     geometry = new WaveMaterialGeometry.Geometry(ordered, geometryBounds.cells(), missing);
                 }
                 var surfaces = geometry.reflectionSurfaces(resolver, frequency);
-                result = new Prepared(WavePathSolver.prepareSurfaces(surfaces), surfaces.size(), geometry.interfaces().size(), geometry.missingCells(), geometry.cells(), single, frozen, surfaces);
+                result = new Prepared(WavePathSolver.prepareSurfaces(surfaces), surfaces.size(), geometry.interfaces().size(), geometry.missingCells(), geometry.cells(), single, frozen, surfaces, new WaveMaterialGeometry.DiffractionGeometry());
             }
 
             requireRevision();
@@ -484,10 +500,16 @@ public final class WaveMaterialGeometryCache {
 
         if (revision != FrequencyMaterialRules.revision()) throw new IllegalStateException("Material snapshot changed during capture");
 
+        long started = profile == null ? 0L : System.nanoTime();
         Object jointPathScope = owned == null ? jointScopes.resolve(key, snapshot.jointPathStamp()) : null;
+        if (profile != null) {
+            profile.jointScopeNanos += System.nanoTime() - started;
+            started = System.nanoTime();
+        }
         entry = new Entry(stationaryPaths, jointPaths, shipPreparation, level, geometryBounds, scopes.computeIfAbsent(level, ignored -> new Scope()), resolver, frequency, revision, snapshot, previousPrepared, previousProof, owned, jointPathScope);
         cached.put(key, entry);
         while (cached.size() > MAX_ENTRIES) cached.remove(cached.keySet().iterator().next());
+        if (profile != null) profile.geometryEntryNanos += System.nanoTime() - started;
         return new Access(entry, reason, reusedSections, refreshedSections);
     }
 

@@ -184,4 +184,48 @@ class MaterialPathOverlayTest {
         overlay.addOrientedShip(STONE, 0.4, 0.6, 3, second, null, 0, Double.NaN);
         assertFalse(overlay.replayMaterialFrames((material, from, to, loss, owner) -> fail("Ambiguous frame")));
     }
+
+    @Test
+    void endpointClippedShipIntervalsKeepExactMaterialsAndFrames() {
+        var overlay = new MaterialPathOverlay();
+        var frame = new WaveMaterialGeometry.ShipFrame(new Object(), new dev.ryanhcode.sable.companion.math.Pose3d());
+        var normal = new com.krimzik.spectra.math.WavePathGeometry.Point(1, 0, 0);
+        for (var bounds : new double[][]{{0.0, 0.75}, {0.25, 1.0}, {0.0, 1.0}, {0.25, 0.75}}) {
+            double start = bounds[0], end = bounds[1];
+            for (var world : List.of(AIR, WATER)) {
+                overlay.resetWithNormals();
+                overlay.acceptWithLoss(world, 0.0, 1.0, 0, 0.5);
+                int index = overlay.addOrientedShip(STONE, start, end, 3.0, frame, normal, 1, 4.0);
+                overlay.closeOrientedShip(index, end, normal, 1, 8.0);
+                var expected = new ArrayList<Segment>();
+                var expectedOwners = new ArrayList<WaveMaterialGeometry.ShipFrame>();
+                var expectedLosses = new ArrayList<Double>();
+                if (start > 0.0) {
+                    expected.add(new Segment(world, 0.0, start));
+                    expectedOwners.add(null);
+                    expectedLosses.add(0.5);
+                }
+                expected.add(new Segment(STONE, start, end));
+                expectedOwners.add(frame);
+                expectedLosses.add(3.0);
+                if (end < 1.0) {
+                    expected.add(new Segment(world, end, 1.0));
+                    expectedOwners.add(null);
+                    expectedLosses.add(0.5);
+                }
+                var actual = new ArrayList<Segment>();
+                var owners = new ArrayList<WaveMaterialGeometry.ShipFrame>();
+                var losses = new ArrayList<Double>();
+                assertTrue(overlay.replayMaterialFrames((material, from, to, loss, owner) -> {
+                    actual.add(new Segment(material, from, to));
+                    owners.add(owner);
+                    losses.add(loss);
+                }));
+                assertEquals(expected, actual);
+                assertEquals(expectedOwners, owners);
+                assertEquals(expectedLosses, losses);
+                assertEquals(expected, merged(overlay));
+            }
+        }
+    }
 }

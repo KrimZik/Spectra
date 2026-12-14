@@ -10,6 +10,8 @@ import org.joml.Vector3d;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
@@ -75,6 +77,106 @@ final class WaveMaterialGeometry {
         boolean matchesFace(int axis, int x, int y, int z, ResourceLocation negative, ResourceLocation positive) {
             return negative.equals(materialAt(x, y, z)) && positive.equals(materialAt(x + (axis == 1 ? 1 : 0), y + (axis == 2 ? 1 : 0), z + (axis == 4 ? 1 : 0)));
         }
+    }
+
+    record DiffractionEdge(int x, int y, int z, int axis, int length, int solidQuadrant, ResourceLocation material) {
+        WavePathGeometry.Point start() {
+            return new WavePathGeometry.Point(x, y, z);
+        }
+
+        WavePathGeometry.Point end() {
+            return new WavePathGeometry.Point(x + (axis == 0 ? length : 0), y + (axis == 1 ? length : 0), z + (axis == 2 ? length : 0));
+        }
+
+        WavePathGeometry.Point point(WavePathGeometry.Point source, WavePathGeometry.Point receiver) {
+            return WavePathGeometry.diffractionPoint(source, receiver, x, y, z, axis, length);
+        }
+
+        WavePathGeometry.Point point(double position) {
+            return new WavePathGeometry.Point(axis == 0 ? position : x, axis == 1 ? position : y, axis == 2 ? position : z);
+        }
+
+        int along() { return axis == 0 ? x : axis == 1 ? y : z; }
+        int acrossA() { return axis == 0 ? y : axis == 1 ? z : x; }
+        int acrossB() { return axis == 0 ? z : axis == 1 ? x : y; }
+    }
+
+    static final class DiffractionGeometry {
+        private volatile List<DiffractionEdge> edges;
+        private volatile WaveDiffractionPairs pairs;
+
+        WaveDiffractionPairs pairs(List<CellGrid> tiles) {
+            var result = pairs;
+            if (result != null) return result;
+            synchronized (this) {
+                if (pairs == null) pairs = new WaveDiffractionPairs(edges(tiles));
+                return pairs;
+            }
+        }
+
+        List<DiffractionEdge> edges(List<CellGrid> tiles) {
+            var result = edges;
+            if (result != null) return result;
+            synchronized (this) {
+                if (edges == null) edges = diffractionEdges(tiles);
+                return edges;
+            }
+        }
+    }
+
+    static List<DiffractionEdge> diffractionEdges(List<CellGrid> tiles) {
+        java.util.Collection<DiffractionEdge> units = tiles.size() == 1 ? new ArrayList<>() : new HashSet<>();
+        for (var tile : tiles) for (var face : tile.geometry().interfaces()) {
+            boolean negativeAir = FrequencyMaterialClassifier.AIR.equals(face.negative());
+            boolean positiveAir = FrequencyMaterialClassifier.AIR.equals(face.positive());
+            if (negativeAir == positiveAir) continue;
+            int normal = face.axis();
+            int sx = face.x() + (negativeAir && normal == 0 ? 1 : 0);
+            int sy = face.y() + (negativeAir && normal == 1 ? 1 : 0);
+            int sz = face.z() + (negativeAir && normal == 2 ? 1 : 0);
+            int sign = negativeAir ? -1 : 1;
+            ResourceLocation solid = negativeAir ? face.positive() : face.negative();
+            for (int other = normal + 1; other < 3; other++) {
+                for (int side = -1; side <= 1; side += 2) {
+                    int ax = sx + (normal == 0 ? sign : 0), ay = sy + (normal == 1 ? sign : 0), az = sz + (normal == 2 ? sign : 0);
+                    int bx = sx + (other == 0 ? side : 0), by = sy + (other == 1 ? side : 0), bz = sz + (other == 2 ? side : 0);
+                    if (!FrequencyMaterialClassifier.AIR.equals(tile.materialAt(bx, by, bz))) continue;
+                    if (!FrequencyMaterialClassifier.AIR.equals(tile.materialAt(ax + (bx - sx), ay + (by - sy), az + (bz - sz)))) continue;
+                    int axis = 3 - normal - other;
+                    int x = sx + (normal == 0 && sign > 0 || other == 0 && side > 0 ? 1 : 0);
+                    int y = sy + (normal == 1 && sign > 0 || other == 1 && side > 0 ? 1 : 0);
+                    int z = sz + (normal == 2 && sign > 0 || other == 2 && side > 0 ? 1 : 0);
+                    int a = (axis + 1) % 3;
+                    int quadrant = (a == normal ? sign < 0 : side < 0) ? 1 : 0;
+                    if (a == normal ? side < 0 : sign < 0) quadrant |= 2;
+                    units.add(new DiffractionEdge(x, y, z, axis, 1, quadrant, solid));
+                }
+            }
+        }
+
+        return mergeDiffractionEdges(units);
+    }
+
+    static List<DiffractionEdge> mergeDiffractionEdges(java.util.Collection<DiffractionEdge> units) {
+        if (units.isEmpty()) return List.of();
+        var ordered = new ArrayList<>(units);
+        ordered.sort(Comparator.comparingInt(DiffractionEdge::axis).thenComparingInt(DiffractionEdge::acrossA).thenComparingInt(DiffractionEdge::acrossB).thenComparingInt(DiffractionEdge::along));
+        var merged = new ArrayList<DiffractionEdge>();
+        DiffractionEdge previous = ordered.getFirst();
+        int length = previous.length();
+        for (int i = 1; i < ordered.size(); i++) {
+            var edge = ordered.get(i);
+            if (previous.axis() == edge.axis() && previous.acrossA() == edge.acrossA() && previous.acrossB() == edge.acrossB() && previous.along() + length == edge.along() && previous.solidQuadrant() == edge.solidQuadrant() && previous.material().equals(edge.material())) {
+                length++;
+            } else {
+                merged.add(length == previous.length() ? previous : new DiffractionEdge(previous.x(), previous.y(), previous.z(), previous.axis(), length, previous.solidQuadrant(), previous.material()));
+                previous = edge;
+                length = edge.length();
+            }
+        }
+
+        merged.add(length == previous.length() ? previous : new DiffractionEdge(previous.x(), previous.y(), previous.z(), previous.axis(), length, previous.solidQuadrant(), previous.material()));
+        return List.copyOf(merged);
     }
 
     static boolean matchesMaterialInterface(List<CellGrid> tiles, int axis, double plane, double x, double y, double z, ResourceLocation negative, ResourceLocation positive) {
