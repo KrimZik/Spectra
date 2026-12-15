@@ -1,7 +1,11 @@
 package com.krimzik.spectra;
 
 import com.krimzik.spectra.api.FrequencyApi;
+import com.krimzik.spectra.api.SpectraProfileCommand;
 import com.krimzik.spectra.api.material.FrequencyMaterialConfig;
+import com.krimzik.spectra.api.material.WavePathMaterialBatchDiagnostic;
+import com.krimzik.spectra.api.material.WavePathWorldDiagnostic;
+import com.krimzik.spectra.api.material.WaveReflectionDepthDiagnostic;
 import com.krimzik.spectra.dev.*;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -24,6 +28,10 @@ public final class spectra {
             FrequencyEmitterLifecycleDiagnostic.install();
             FrequencyBlockStressDiagnostic.install();
             FrequencyMaterialBenchmarkDiagnostic.install();
+            SpectraProfileCommand.install();
+            WavePathMaterialBatchDiagnostic.install();
+            WavePathWorldDiagnostic.install();
+            WaveReflectionDepthDiagnostic.install();
         }
     }
 }

@@ -789,6 +789,10 @@ public final class FrequencySableReceptionSnapshot {
         return true;
     }
 
+    public StationaryBandPath prepareStraightBandFactor(int index, double distance, double frequency, double expectedFactor) {
+        return distance >= 24.0 && ships.isEmpty() && !materialShipDependency && activeStageProfile == null ? StationaryBandPath.prepareStraight(world, emitters.get(index), receiver, distance, frequency, expectedFactor) : null;
+    }
+
     public StationaryBandPath prepareStationaryBandDirect(int index, FrequencySignal carrier, MinecraftRefractedWavePath.Result result) {
         return ships.isEmpty() ? StationaryBandPath.prepare(world, emitters.get(index), receiver, result, carrier) : null;
     }

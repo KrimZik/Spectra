@@ -143,7 +143,7 @@ public final class FrequencyDevReceiver {
 
             int[] matches = {0};
 
-            FrequencyEngineDiagnostics.forEachReceivedInRange(FrequencyApi.get(level), receiver, RANGE, (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {
+            FrequencyEngineDiagnostics.receiveSynchronouslyInRange(FrequencyApi.get(level), receiver, RANGE, (emitter, signal, distanceSquared, amplitude, travelTime, receivedPhase) -> {
                 if (!FrequencyDevTransmitter.isDevEmitter(emitter)) {
                     return;
                 }

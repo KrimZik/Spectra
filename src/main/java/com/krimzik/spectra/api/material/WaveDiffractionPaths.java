@@ -42,46 +42,43 @@ final class WaveDiffractionPaths {
     private static final double MAX_SHADOW_AMPLITUDE = WavePathGeometry.knifeEdgeAmplitudeFactor(0.0) * (1.0 + 1.0e-12);
 
     static final class ThreeLegMotion {
-        double firstFrequency, middleFrequency, lastFrequency, shifted, delay, fieldWavelength;
+        double shifted, delay, fieldWavelength;
+        private final double[] airFrequencies = new double[3];
 
         boolean evaluate(double frequency, double speed, WavePathGeometry.Point source, WavePathGeometry.Point first, WavePathGeometry.Point second, WavePathGeometry.Point receiver, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, WavePathGeometry.Point av, WavePathGeometry.Point bv, DoublePredicate matches, boolean secondField) {
-            var tv = velocity(tx);
-            var rv = velocity(rx);
             double d1 = source.distanceTo(first), d2 = first.distanceTo(second), d3 = second.distanceTo(receiver);
             try {
-                firstFrequency = legFrequency(frequency, speed, source, first, d1, tv, ZERO);
-                double incident1 = legFrequency(frequency, speed, source, first, d1, tv, av);
-                middleFrequency = legFrequency(incident1, speed, first, second, d2, av, ZERO);
-                double incident2 = legFrequency(incident1, speed, first, second, d2, av, bv);
-                lastFrequency = legFrequency(incident2, speed, second, receiver, d3, bv, ZERO);
-                shifted = legFrequency(incident2, speed, second, receiver, d3, bv, rv);
+                double incident1 = FrequencyDoppler.legFrequencies(frequency, speed, source, first, d1, tx.vx(), tx.vy(), tx.vz(), av.x(), av.y(), av.z(), airFrequencies, 0);
+                double incident2 = FrequencyDoppler.legFrequencies(incident1, speed, first, second, d2, av.x(), av.y(), av.z(), bv.x(), bv.y(), bv.z(), airFrequencies, 1);
+                shifted = FrequencyDoppler.legFrequencies(incident2, speed, second, receiver, d3, bv.x(), bv.y(), bv.z(), rx.vx(), rx.vy(), rx.vz(), airFrequencies, 2);
                 if (!matches.test(shifted)) return false;
                 fieldWavelength = speed / (secondField ? incident2 : incident1);
                 if (!(Math.abs(incident2 / incident1 - 1.0) <= MAX_RELATIVE_FIELD_FREQUENCY_CHANGE)) return false;
             } catch (IllegalArgumentException exception) {
                 return false;
             }
-            delay = WaveCapturedPathTiming.threeLegEventAge(speed, source, first, second, receiver, tv, av, bv, rv);
-            double maxVelocity = Math.max(Math.max(tv.distanceTo(ZERO), rv.distanceTo(ZERO)), Math.max(av.distanceTo(ZERO), bv.distanceTo(ZERO)));
+            delay = WaveCapturedPathTiming.threeLegEventAge(speed, source, first, second, receiver, tx, av, bv, rx);
+            double maxVelocity = Math.max(Math.max(velocityMagnitude(tx), velocityMagnitude(rx)), Math.max(av.distanceTo(ZERO), bv.distanceTo(ZERO)));
             double displacement = maxVelocity * delay;
             return Double.isFinite(frequency * delay) && displacement <= Math.min(MAX_FROZEN_DISPLACEMENT_WAVELENGTH * fieldWavelength, MAX_RELATIVE_FROZEN_DISPLACEMENT * Math.min(d1, Math.min(d2, d3)));
         }
+    }
+
+    private static double velocityMagnitude(FrequencyMotionSnapshot motion) {
+        double x = motion.vx(), y = motion.vy(), z = motion.vz();
+        return Math.sqrt(Math.fma(x, x, Math.fma(y, y, z * z)));
     }
 
     private static WavePathGeometry.Point velocity(FrequencyMotionSnapshot motion) {
         return Double.doubleToRawLongBits(motion.vx()) == 0L && Double.doubleToRawLongBits(motion.vy()) == 0L && Double.doubleToRawLongBits(motion.vz()) == 0L ? ZERO : new WavePathGeometry.Point(motion.vx(), motion.vy(), motion.vz());
     }
 
-    private static double legFrequency(double frequency, double speed, WavePathGeometry.Point from, WavePathGeometry.Point to, double distance, WavePathGeometry.Point emitter, WavePathGeometry.Point receiver) {
-        return FrequencyDoppler.receivedFrequencyHz(frequency, speed, to.x() - from.x(), to.y() - from.y(), to.z() - from.z(), distance, emitter.x(), emitter.y(), emitter.z(), receiver.x(), receiver.y(), receiver.z());
-    }
-
     static double validatedSpectralLoss(AirLeg legs, WavePathGeometry.Point source, WavePathGeometry.Point first, WavePathGeometry.Point second, WavePathGeometry.Point receiver, double d1, double d2, double d3, ThreeLegMotion motion) {
-        double l1 = legs.lossDbAtFrequency(source, first, d1, motion.firstFrequency);
+        double l1 = legs.lossDbAtFrequency(source, first, d1, motion.airFrequencies[0]);
         if (!(l1 >= 0.0 && Double.isFinite(l1))) return Double.NaN;
-        double l2 = legs.lossDbAtFrequency(first, second, d2, motion.middleFrequency);
+        double l2 = legs.lossDbAtFrequency(first, second, d2, motion.airFrequencies[1]);
         if (!(l2 >= 0.0 && Double.isFinite(l2))) return Double.NaN;
-        double l3 = legs.lossDbAtFrequency(second, receiver, d3, motion.lastFrequency);
+        double l3 = legs.lossDbAtFrequency(second, receiver, d3, motion.airFrequencies[2]);
         if (!(l3 >= 0.0 && Double.isFinite(l3))) return Double.NaN;
         return l1 + l2 + l3;
     }
@@ -293,7 +290,11 @@ final class WaveDiffractionPaths {
     }
 
     static void visitReflected(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathSolver.PreparedSurfaces surfaces, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double amplitude, double phase, AirLeg legs, WaveArrivalSelection selection, WaveDiffractionPairs.Workspace workspace, WaveDiffractionPairs.FramedEdges frame, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, DoublePredicate matches, ReflectorMotion reflectorMotion) {
-        if (!(frequency > 0.0 && Double.isFinite(frequency) && speed > 0.0 && Double.isFinite(speed) && amplitude > 0.0 && Double.isFinite(amplitude) && Double.isFinite(phase)) || edges.isEmpty() || surfaces.planeCount() == 0 || cannotDisplace(source, receiver, amplitude, selection.minimumAmplitude())) return;
+        visitReflected(edges, surfaces, source, receiver, frequency, speed, amplitude, phase, legs, selection, workspace, frame, tx, rx, matches, reflectorMotion, 0, surfaces.planeCount());
+    }
+
+    static void visitReflected(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathSolver.PreparedSurfaces surfaces, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double amplitude, double phase, AirLeg legs, WaveArrivalSelection selection, WaveDiffractionPairs.Workspace workspace, WaveDiffractionPairs.FramedEdges frame, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, DoublePredicate matches, ReflectorMotion reflectorMotion, int firstPlane, int endPlane) {
+        if (!(frequency > 0.0 && Double.isFinite(frequency) && speed > 0.0 && Double.isFinite(speed) && amplitude > 0.0 && Double.isFinite(amplitude) && Double.isFinite(phase)) || edges.isEmpty() || firstPlane >= endPlane || cannotDisplace(source, receiver, amplitude, selection.minimumAmplitude())) return;
         double scale = 4.0 * (frequency / speed);
         if (!Double.isFinite(scale)) return;
         ReflectedPlan forward = workspace.reflectedPlans().find(surfaces, edges, frame, source);
@@ -305,7 +306,11 @@ final class WaveDiffractionPaths {
         long receiverOpen = !masked ? -1L : backward == null ? openMask(edges, localReceiver) : backward.openPositive | backward.openNegative;
         if ((sourceOpen | receiverOpen) == 0L) return;
         long planes = forward == null || backward == null ? -1L : forward.activePlanes | backward.activePlanes;
-        for (int next = 0; forward == null || backward == null ? next < surfaces.planeCount() : planes != 0L;) {
+        if (forward != null && backward != null) {
+            if (firstPlane > 0) planes &= -1L << firstPlane;
+            if (endPlane < Long.SIZE) planes &= (1L << endPlane) - 1L;
+        }
+        for (int next = firstPlane; forward == null || backward == null ? next < endPlane : planes != 0L;) {
             int plane;
             if (forward == null || backward == null) plane = next++;
             else {

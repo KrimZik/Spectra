@@ -309,6 +309,63 @@ class MinecraftJointWavePhysicsTest {
     }
 
     @Test
+    void movingSpectralScratchDoesNotRequirePersistentCacheScope() {
+        var resolver = MaterialWaveAccumulatorTest.resolver();
+        var cache = new WaveMaterialGeometryCache();
+        var air = cache.captureReflection(MinecraftRefractedWorldPathTest.materialLevel(false, -1, -1, -1, -1, false, false), BOUNDS, resolver);
+        var local = cache.captureShip(MinecraftRefractedWorldPathTest.materialLevel(true, -1, -1, -1, -1, false, false), BOUNDS, resolver);
+        var pose = new Pose3d();
+        pose.position().set(7.5, 66.5, 7.5);
+        pose.rotationPoint().set(7.5, 66.5, 7.5);
+        pose.orientation().rotationY(0.21);
+        pose.scale().set(0.9, 1.0, 0.95);
+        var zero = point(0, 0, 0);
+        var moving = new WaveReceptionReflection.MotionField(zero, point(3, 0, -2), point(0, 0, -0.3), zero, point(0.3, 0, 0));
+        var surface = WaveReceptionReflection.transformSurface(MinecraftJointWavePathTest.face(12, 7, 8), pose);
+        var surfaces = WavePathSolver.prepareSurfaces(List.of(surface));
+        var ship = new MinecraftJointWavePath.Ship(new Object(), pose, BOUNDS, local, moving);
+        var geometry = new MinecraftJointWavePath.Geometry(air.snapshot(), air, BOUNDS, List.of(ship), 0, new int[]{1}, null, null);
+        var a = pose.transformPosition(new Vec3(1.5, 66.5, 2.25));
+        var b = pose.transformPosition(new Vec3(2.5, 66.5, 6.25));
+        var tx = motion(a, 0, 0, 0);
+        var rx = motion(b, 0, 0, 0);
+        var work = new MinecraftJointWavePath();
+        var reference = new MinecraftJointWavePath();
+        reference.useMovingReuse(false);
+        var before = new MinecraftJointWavePath.Profile(true);
+        var after = new MinecraftJointWavePath.Profile(true);
+        assertTrue(reference.visitProfiledSpectralCandidates(geometry, resolver, surfaces, a, b, FREQUENCY, SPEED, 2.0, 0.2, 2, 1, tx, rx, true, before));
+        assertTrue(work.visitProfiledSpectralCandidates(geometry, resolver, surfaces, a, b, FREQUENCY, SPEED, 2.0, 0.2, 2, 1, tx, rx, true, after));
+        assertEquals(2, before.candidateAttempts);
+        assertEquals(1, after.candidateAttempts);
+        var expected = new java.util.ArrayList<double[]>();
+        var actual = new java.util.ArrayList<double[]>();
+        var nested = new java.util.ArrayList<double[]>();
+        assertTrue(reference.visitSpectralCandidates(geometry, resolver, surfaces, a, b, FREQUENCY, SPEED, 2.0, 0.2, 2, 1, tx, rx, true, MinecraftJointWavePath.ALL_FREQUENCIES, (f, amplitude, delay, phase) -> expected.add(new double[]{f, amplitude, delay, phase})));
+        assertTrue(work.visitSpectralCandidates(geometry, resolver, surfaces, a, b, FREQUENCY, SPEED, 2.0, 0.2, 2, 1, tx, rx, true, MinecraftJointWavePath.ALL_FREQUENCIES, (f, amplitude, delay, phase) -> {
+            assertTrue(work.visitSpectralCandidates(geometry, resolver, surfaces, a, b, FREQUENCY, SPEED, 2.0, 0.2, 2, 1, tx, rx, true, MinecraftJointWavePath.ALL_FREQUENCIES, (nf, na, nd, np) -> nested.add(new double[]{nf, na, nd, np})));
+            actual.add(new double[]{f, amplitude, delay, phase});
+        }));
+        assertEquals(1, expected.size());
+        assertEquals(1, actual.size());
+        assertEquals(1, nested.size());
+        for (var arrival : List.of(actual.getFirst(), nested.getFirst())) {
+            assertEquals(expected.getFirst()[0], arrival[0], 1.0e-6);
+            assertEquals(expected.getFirst()[1], arrival[1], 1.0e-12);
+            assertEquals(expected.getFirst()[2], arrival[2], 1.0e-16);
+            assertEquals(expected.getFirst()[3], arrival[3], 1.0e-12);
+        }
+        assertThrows(IllegalStateException.class, () -> work.visitSpectralCandidates(geometry, resolver, surfaces, a, b, FREQUENCY, SPEED, 2.0, 0.2, 2, 1, tx, rx, true, MinecraftJointWavePath.ALL_FREQUENCIES, (f, amplitude, delay, phase) -> { throw new IllegalStateException(); }));
+        actual.clear();
+        assertTrue(work.visitSpectralCandidates(geometry, resolver, surfaces, a, b, FREQUENCY, SPEED, 2.0, 0.2, 2, 1, tx, rx, true, MinecraftJointWavePath.ALL_FREQUENCIES, (f, amplitude, delay, phase) -> actual.add(new double[]{f, amplitude, delay, phase})));
+        assertEquals(1, actual.size());
+        assertEquals(expected.getFirst()[0], actual.getFirst()[0], 1.0e-6);
+        assertEquals(expected.getFirst()[1], actual.getFirst()[1], 1.0e-12);
+        assertEquals(expected.getFirst()[2], actual.getFirst()[2], 1.0e-16);
+        assertEquals(expected.getFirst()[3], actual.getFirst()[3], 1.0e-12);
+    }
+
+    @Test
     void sableReceptionSelectsExistingJointSolversAndRejectsInvalidCapture() {
         var resolver = MaterialWaveAccumulatorTest.resolver();
         var cache = new WaveMaterialGeometryCache();
@@ -564,6 +621,24 @@ class MinecraftJointWavePhysicsTest {
         double entryAge = exitAge + 4.0 / 45.0;
         double expected = entryAge + (2.5 - 5.0 * entryAge) / 100.0;
         assertEquals(expected, result.delaySeconds(), 1.0e-12);
+        var reference = new MinecraftJointWavePath();
+        reference.useMovingReuse(false);
+        var expectedResult = new MinecraftJointWavePath.Result();
+        var tx = motion(source, 0.0, 0.0, 0.0);
+        var rx = motion(receiver, 0.0, 0.0, 0.0);
+        try (var band = FrequencyMaterialRules.beginMovingBand(90.0, 110.0)) {
+            assertTrue(work.evaluatePhysics(geometry, resolver, null, source, receiver, List.of(), 100.0, 100.0, false, tx, rx, result));
+        }
+        for (int i = 0; i < 17; i++) {
+            double hz = 90.0 + i * 1.25;
+            assertTrue(reference.evaluatePhysics(geometry, resolver, null, source, receiver, List.of(), hz, 100.0, false, tx, rx, expectedResult));
+            assertTrue(work.evaluatePhysics(geometry, resolver, null, source, receiver, List.of(), hz, 100.0, false, tx, rx, result));
+            assertEquals(expectedResult.attenuationDb(), result.attenuationDb(), 0.0);
+            assertEquals(expectedResult.receivedFrequencyHz(), result.receivedFrequencyHz(), 0.0);
+            assertEquals(expectedResult.delaySeconds(), result.delaySeconds(), 0.0);
+            assertEquals(expectedResult.amplitude(1.0), result.amplitude(1.0), 0.0);
+        }
+
     }
 
 }

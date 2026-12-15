@@ -488,7 +488,7 @@ public final class FrequencyBlockStressDiagnostic {
             for (int q = 0; q < QUERIES_PER_DIRECTION; q++) {
                 int i = (int) (((long) (warmupTicks + measuredTicks) * 397L + q * 131L) % COUNT);
                 emitterCounter.reset(tx[i]);
-                FrequencyEngineDiagnostics.forEachReceivedInRange(engine, rx[i], RANGE_METERS, emitterCounter);
+                FrequencyEngineDiagnostics.receiveSynchronouslyInRange(engine, rx[i], RANGE_METERS, emitterCounter);
                 if (emitterCounter.matches != 1) errors++;
             }
             long rxElapsed = System.nanoTime() - rxStart;

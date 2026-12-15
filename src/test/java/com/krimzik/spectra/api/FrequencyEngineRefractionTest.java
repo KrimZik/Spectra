@@ -321,10 +321,21 @@ class FrequencyEngineRefractionTest extends FrequencyEngineFixture {
 
     @Test
     void sourceMajorPhysicalBatchesPreserveResultsWithAndWithoutBatching() throws Exception {
+        sourceMajorPhysicalBatchesPreserveResults(false);
+    }
+
+    @Test
+    void sourceMajorDiffractionBatchesPreserveResultsWithAndWithoutBatching() throws Exception {
+        sourceMajorPhysicalBatchesPreserveResults(true);
+    }
+
+    private void sourceMajorPhysicalBatchesPreserveResults(boolean diffraction) throws Exception {
         assumeTrue(FrequencyMaterialConfig.workerThreads() > 0);
         try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS)) {
             config.when(FrequencyMaterialConfig::refractionEnabled).thenReturn(true);
             config.when(FrequencyMaterialConfig::reflectionEnabled).thenReturn(true);
+            config.when(FrequencyMaterialConfig::diffractionEnabled).thenReturn(diffraction);
+            config.when(FrequencyMaterialConfig::maxDiffractionEdges).thenReturn(2);
             config.when(FrequencyMaterialConfig::maxReflectionBounces).thenReturn(3);
             config.when(FrequencyMaterialConfig::maxPropagationPaths).thenReturn(8);
             engine.register(new Emitter(new Vec3(12.5, 8.5, 11.5), SIGNAL));
@@ -343,7 +354,7 @@ class FrequencyEngineRefractionTest extends FrequencyEngineFixture {
             dispatchFullGroup();
             String stages = engine.receptionReflectionStageSummary();
             assertTrue(stages.contains("jointBatchGroups=") && !stages.contains("jointBatchGroups=0 "), stages);
-            engine.useJointReceptionBatchForDiagnostic(false);
+            engine.useJointReceptionBatchForDiagnostic(diffraction, false);
             for (int i = 0; i < size; i++) {
                 int index = i;
                 engine.receiveInRange(receivers[i], 20.0, result -> scalar[index] = result);

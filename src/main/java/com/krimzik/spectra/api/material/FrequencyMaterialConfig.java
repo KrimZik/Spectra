@@ -9,7 +9,12 @@ import net.neoforged.fml.event.config.ModConfigEvent;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
 public final class FrequencyMaterialConfig {
-    public static final ModConfigSpec SPEC;
+    static final ModConfigSpec SPEC;
+    private static final int DEFAULT_REFLECTION_BOUNCES = 1;
+    private static final int DEFAULT_DIFFRACTION_EDGES = 2;
+    private static final int DEFAULT_PROPAGATION_PATHS = 4;
+    private static final boolean DEFAULT_MULTIPATHING = true;
+    private static final FrequencyEnvironmentalNoise DEFAULT_ENVIRONMENTAL_NOISE = FrequencyEnvironmentalNoise.NORMAL;
     private static final ModConfigSpec.BooleanValue ENABLED;
 
     private static final ModConfigSpec.BooleanValue REFLECTION;
@@ -21,17 +26,17 @@ public final class FrequencyMaterialConfig {
     private static final ModConfigSpec.IntValue MAX_PROPAGATION_PATHS;
 
     private static volatile boolean reflectionEnabled;
-    private static volatile int maxReflectionBounces = 1;
-    private static volatile boolean multipathingEnabled = true;
+    private static volatile int maxReflectionBounces = DEFAULT_REFLECTION_BOUNCES;
+    private static volatile boolean multipathingEnabled = DEFAULT_MULTIPATHING;
     private static volatile boolean refractionEnabled;
     private static volatile boolean diffractionEnabled;
-    private static volatile int maxDiffractionEdges = 2;
-    private static volatile int maxPropagationPaths = 4;
+    private static volatile int maxDiffractionEdges = DEFAULT_DIFFRACTION_EDGES;
+    private static volatile int maxPropagationPaths = DEFAULT_PROPAGATION_PATHS;
 
     private static final int LOGICAL_PROCESSORS = Math.max(1, Runtime.getRuntime().availableProcessors());
     private static final int DEFAULT_THREADS = Math.min(6, LOGICAL_PROCESSORS);
     private static final ModConfigSpec.EnumValue<FrequencyEnvironmentalNoise> ENVIRONMENTAL_NOISE;
-    private static volatile FrequencyEnvironmentalNoise environmentalNoise = FrequencyEnvironmentalNoise.NORMAL;
+    private static volatile FrequencyEnvironmentalNoise environmentalNoise = DEFAULT_ENVIRONMENTAL_NOISE;
 
     private static final ModConfigSpec.IntValue THREADS;
     private static volatile int workerThreads = DEFAULT_THREADS;
@@ -51,16 +56,16 @@ public final class FrequencyMaterialConfig {
                 .define("reflectionEnabled", true);
         MAX_REFLECTION_BOUNCES = builder
                 .comment("Maximum reflections per path.")
-                .defineInRange("maxReflectionBounces", 1, 1, WavePathSolver.MAX_REFLECTION_BOUNCES);
+                .defineInRange("maxReflectionBounces", DEFAULT_REFLECTION_BOUNCES, 1, WavePathSolver.MAX_REFLECTION_BOUNCES);
         builder.pop();
 
         builder.comment("Signals traveling along multiple paths.").push("multipathing");
         MULTIPATHING = builder
                 .comment("Combine signals arriving along multiple paths.")
-                .define("multipathingEnabled", true);
+                .define("multipathingEnabled", DEFAULT_MULTIPATHING);
         MAX_PROPAGATION_PATHS = builder
                 .comment("Maximum paths per received signal.")
-                .defineInRange("maxPropagationPaths", 4, 2, 8);
+                .defineInRange("maxPropagationPaths", DEFAULT_PROPAGATION_PATHS, 2, 8);
         builder.pop();
 
         builder.comment("Signals bending at material boundaries.").push("refraction");
@@ -71,13 +76,13 @@ public final class FrequencyMaterialConfig {
 
         builder.push("diffraction");
         DIFFRACTION = builder.define("diffractionEnabled", true);
-        MAX_DIFFRACTION_EDGES = builder.defineInRange("maxDiffractionEdges", 2, 1, 2);
+        MAX_DIFFRACTION_EDGES = builder.defineInRange("maxDiffractionEdges", DEFAULT_DIFFRACTION_EDGES, 1, 2);
         builder.pop();
 
         builder.comment("Noise affecting signal reception.").push("reception");
         ENVIRONMENTAL_NOISE = builder
                 .comment("Environmental noise level. Higher noise makes signals harder to receive.")
-                .defineEnum("environmentalNoise", FrequencyEnvironmentalNoise.NORMAL);
+                .defineEnum("environmentalNoise", DEFAULT_ENVIRONMENTAL_NOISE);
         builder.pop();
 
         builder.comment("Background processing settings.").push("performance");
@@ -147,13 +152,13 @@ public final class FrequencyMaterialConfig {
             FrequencyMaterialAttenuation.setEnabled(false);
 
             reflectionEnabled = false;
-            maxReflectionBounces = 1;
-            multipathingEnabled = true;
+            maxReflectionBounces = DEFAULT_REFLECTION_BOUNCES;
+            multipathingEnabled = DEFAULT_MULTIPATHING;
             refractionEnabled = false;
             diffractionEnabled = false;
-            maxDiffractionEdges = 2;
-            environmentalNoise = FrequencyEnvironmentalNoise.NORMAL;
-            maxPropagationPaths = 4;
+            maxDiffractionEdges = DEFAULT_DIFFRACTION_EDGES;
+            environmentalNoise = DEFAULT_ENVIRONMENTAL_NOISE;
+            maxPropagationPaths = DEFAULT_PROPAGATION_PATHS;
             workerThreads = DEFAULT_THREADS;
         }
     }

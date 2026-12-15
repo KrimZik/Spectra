@@ -12,6 +12,8 @@ final class SnapshotDiffractionLegs extends MaterialLossAccumulator implements W
     private boolean air, moving, busy, airLegProof;
     private double emitted;
     private double localFrequency;
+    private WaveDependencyBounds.Builder dependency;
+    private boolean tracing, traceComplete;
     private final SegmentAabbClip.Interval airInterval = new SegmentAabbClip.Interval();
 
     private SnapshotDiffractionLegs() {}
@@ -58,11 +60,36 @@ final class SnapshotDiffractionLegs extends MaterialLossAccumulator implements W
         snapshot = null;
         geometry = null;
         lookup = null;
-        moving = false;
+        moving = tracing = false;
         busy = false;
     }
 
+    void beginDependency(WavePathGeometry.Point from, WavePathGeometry.Point to) {
+        if (dependency == null) dependency = new WaveDependencyBounds.Builder();
+        dependency.resetTrace();
+        dependency.include(from.x(), from.y(), from.z());
+        dependency.include(to.x(), to.y(), to.z());
+        tracing = traceComplete = true;
+    }
+
+    WaveDependencyBounds finishDependency(int shipIndex) {
+        tracing = false;
+        if (!traceComplete) return null;
+        if (geometry != null) for (int i = 0; i < geometry.ships.size(); i++) {
+            if (i != shipIndex && !dependency.separated(geometry.ships.get(i).worldBounds)) return null;
+        }
+        return dependency.freeze(0.0);
+    }
+
     private boolean scan(WavePathGeometry.Point from, WavePathGeometry.Point to, double distance) {
+        if (!tracing) return scanMaterials(from, to, distance);
+        dependency.includeSegment(from.x(), from.y(), from.z(), to.x(), to.y(), to.z());
+        boolean complete = scanMaterials(from, to, distance);
+        traceComplete &= complete;
+        return complete;
+    }
+
+    private boolean scanMaterials(WavePathGeometry.Point from, WavePathGeometry.Point to, double distance) {
         air = true;
         beginLossOnly(moving ? null : lookup, distance);
         if (geometry == null) {

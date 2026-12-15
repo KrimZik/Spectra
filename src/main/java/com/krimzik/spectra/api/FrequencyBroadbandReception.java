@@ -11,6 +11,9 @@ final class FrequencyBroadbandReception {
     private static final double RELATIVE_ERROR = 1.0e-4;
     private static final double ENVELOPE_ERROR = 1.0e-7;
 
+    private static final ThreadLocal<Integrator> INTEGRATORS = ThreadLocal.withInitial(Integrator::new);
+    private static final ThreadLocal<BandSamples> BAND_SAMPLES = ThreadLocal.withInitial(BandSamples::new);
+
     private FrequencyBroadbandReception() {}
 
     @FunctionalInterface
@@ -121,39 +124,45 @@ final class FrequencyBroadbandReception {
     private static Result evaluate(FrequencySignal signal, double frequency, double bandwidth, double skirt, double[] materialBreakpoints, PathSampler sampler, double[] individualPower) {
         double width = signal.bandwidthHz();
         if (!(width > 0.0)) throw new IllegalArgumentException("Expected a broadband signal");
-        var integrator = new Integrator(signal.frequencyHz(), width, frequency, bandwidth, skirt, sampler);
-        integrator.sample(0.0);
-        var paths = integrator.paths;
-        if (!paths.valid || paths.count == 0) return new Result(Double.NaN, Double.NaN, Double.NaN);
-        double delay = paths.delays[0], phase = paths.phase(signal.frequencyHz());
-        double half = width * 0.5, offset = frequency - signal.frequencyHz(), filterHalf = bandwidth * 0.5;
-        double low = Math.max(-half, offset - filterHalf - skirt), high = Math.min(half, offset + filterHalf + skirt);
-        if (!(high > low)) return new Result(0.0, delay, phase);
-        int knots = materialBreakpoints == null ? 0 : materialBreakpoints.length;
-        double[] limits = new double[knots + 4];
-        int size = bandLimits(limits, signal.frequencyHz(), offset, filterHalf, low, high, materialBreakpoints);
-        double power = 0.0;
-        for (int i = 1; i < size; i++) {
-            double a = limits[i - 1], b = limits[i];
-            if (!(b > a)) continue;
-            double value;
-            if (materialBreakpoints == null) {
-                value = integrator.integral(a, b);
-                if (individualPower != null) integrator.addDiagonal(a, b, individualPower);
-            } else {
-                integrator.sample(a + (b - a) * 0.5);
-                double estimate = integrator.integral(a, b), bound = paths.bound() * ((b - a) / width);
-                if (individualPower == null) value = integrator.refine(a, b, estimate, bound, 0);
-                else {
-                    var diagonal = new double[individualPower.length];
-                    integrator.addDiagonal(a, b, diagonal);
-                    value = integrator.refineIndividual(a, b, estimate, bound, diagonal, individualPower, 0);
+        var shared = INTEGRATORS.get();
+        var integrator = shared.busy ? new Integrator() : shared;
+        integrator.begin(signal.frequencyHz(), width, frequency, bandwidth, skirt, sampler);
+        try {
+            integrator.sample(0.0);
+            var paths = integrator.paths;
+            if (!paths.valid || paths.count == 0) return new Result(Double.NaN, Double.NaN, Double.NaN);
+            double delay = paths.delays[0], phase = paths.phase(signal.frequencyHz());
+            double half = width * 0.5, offset = frequency - signal.frequencyHz(), filterHalf = bandwidth * 0.5;
+            double low = Math.max(-half, offset - filterHalf - skirt), high = Math.min(half, offset + filterHalf + skirt);
+            if (!(high > low)) return new Result(0.0, delay, phase);
+            int knots = materialBreakpoints == null ? 0 : materialBreakpoints.length;
+            double[] limits = integrator.limits(knots + 4);
+            int size = bandLimits(limits, signal.frequencyHz(), offset, filterHalf, low, high, materialBreakpoints);
+            double power = 0.0;
+            for (int i = 1; i < size; i++) {
+                double a = limits[i - 1], b = limits[i];
+                if (!(b > a)) continue;
+                double value;
+                if (materialBreakpoints == null) {
+                    value = integrator.integral(a, b);
+                    if (individualPower != null) integrator.addDiagonal(a, b, individualPower);
+                } else {
+                    integrator.sample(a + (b - a) * 0.5);
+                    double estimate = integrator.integral(a, b), bound = paths.bound() * ((b - a) / width);
+                    if (individualPower == null) value = integrator.refine(a, b, estimate, bound, 0);
+                    else {
+                        var diagonal = new double[individualPower.length];
+                        integrator.addDiagonal(a, b, diagonal);
+                        value = integrator.refineIndividual(a, b, estimate, bound, diagonal, individualPower, 0);
+                    }
                 }
+                if (!Double.isFinite(value)) return new Result(Double.NaN, delay, Double.NaN);
+                power += value;
             }
-            if (!Double.isFinite(value)) return new Result(Double.NaN, delay, Double.NaN);
-            power += value;
+            return new Result(Math.sqrt(power), delay, phase);
+        } finally {
+            integrator.release();
         }
-        return new Result(Math.sqrt(power), delay, phase);
     }
 
     @FunctionalInterface
@@ -205,10 +214,18 @@ final class FrequencyBroadbandReception {
     record MovingResult(boolean matched, double amplitude, double delay, MovingPaths center) {}
 
     static MovingResult evaluateMoving(FrequencySignal signal, double frequency, double bandwidth, double skirt, double[] materialBreakpoints, MovingPathSampler sampler) {
-        return evaluateMoving(signal, frequency, bandwidth, skirt, materialBreakpoints, sampler, false, null);
+        return evaluateMoving(signal, frequency, bandwidth, skirt, materialBreakpoints, sampler, false, null, false);
+    }
+
+    static MovingResult evaluateMovingCaptured(FrequencySignal signal, double frequency, double bandwidth, double skirt, double[] materialBreakpoints, MovingPathSampler sampler) {
+        return evaluateMoving(signal, frequency, bandwidth, skirt, materialBreakpoints, sampler, false, null, true);
     }
 
     static MovingResult evaluateMoving(FrequencySignal signal, double frequency, double bandwidth, double skirt, double[] materialBreakpoints, MovingPathSampler sampler, boolean unfiltered, double[] individualPower) {
+        return evaluateMoving(signal, frequency, bandwidth, skirt, materialBreakpoints, sampler, unfiltered, individualPower, false);
+    }
+
+    private static MovingResult evaluateMoving(FrequencySignal signal, double frequency, double bandwidth, double skirt, double[] materialBreakpoints, MovingPathSampler sampler, boolean unfiltered, double[] individualPower, boolean reuseSamples) {
         if (!(signal.bandwidthHz() > 0.0)) throw new IllegalArgumentException("Expected a broadband signal");
         double carrier = signal.frequencyHz();
         var center = new MovingPaths();
@@ -230,61 +247,132 @@ final class FrequencyBroadbandReception {
         int remaining = (1 << center.count) - 1;
         double power = 0.0;
         boolean matched = false;
-        while (remaining != 0) {
-            int first = Integer.numberOfTrailingZeros(remaining);
-            double shifted = center.frequencies[first], scale = shifted / carrier;
-            int group = 0;
-            for (int i = first; i < center.count; i++) if (center.frequencies[i] == shifted) group |= 1 << i;
-            remaining &= ~group;
-            double width = signal.bandwidthHz() * scale;
-            double filterCenter = unfiltered ? carrier : frequency / scale, filterWidth = unfiltered ? signal.bandwidthHz() : bandwidth / scale, filterSkirt = unfiltered ? 0.0 : skirt / scale;
-            if (!(scale > 0.0) || !Double.isFinite(width) || !(width > 0.0) || !Double.isFinite(filterCenter) || !(filterCenter > 0.0) || !Double.isFinite(filterWidth) || !Double.isFinite(filterSkirt)) return new MovingResult(true, Double.NaN, center.delays[0], center);
-            double offset = filterCenter - carrier, half = signal.bandwidthHz() * 0.5, filterHalf = filterWidth * 0.5;
-            double low = Math.max(-half, offset - filterHalf - filterSkirt), high = Math.min(half, offset + filterHalf + filterSkirt);
-            if (!(high > low)) continue;
-            matched = true;
-            if (constantPaths != null) {
-                constantPaths.reset();
-                for (int bits = group; bits != 0; bits &= bits - 1) {
-                    int i = Integer.numberOfTrailingZeros(bits);
-                    constantPaths.add(center.amplitudes[i], center.delays[i], center.phases[i]);
+        var cache = reuseSamples && breakpoints != null && multipleGroups(center, carrier, signal.bandwidthHz(), frequency, bandwidth, skirt) ? BandSamples.acquire() : null;
+        try {
+            while (remaining != 0) {
+                int first = Integer.numberOfTrailingZeros(remaining);
+                double shifted = center.frequencies[first], scale = shifted / carrier;
+                int group = 0;
+                for (int i = first; i < center.count; i++) if (center.frequencies[i] == shifted) group |= 1 << i;
+                remaining &= ~group;
+                double width = signal.bandwidthHz() * scale;
+                double filterCenter = unfiltered ? carrier : frequency / scale, filterWidth = unfiltered ? signal.bandwidthHz() : bandwidth / scale, filterSkirt = unfiltered ? 0.0 : skirt / scale;
+                if (!(scale > 0.0) || !Double.isFinite(width) || !(width > 0.0) || !Double.isFinite(filterCenter) || !(filterCenter > 0.0) || !Double.isFinite(filterWidth) || !Double.isFinite(filterSkirt)) return new MovingResult(true, Double.NaN, center.delays[0], center);
+                double offset = filterCenter - carrier, half = signal.bandwidthHz() * 0.5, filterHalf = filterWidth * 0.5;
+                double low = Math.max(-half, offset - filterHalf - filterSkirt), high = Math.min(half, offset + filterHalf + filterSkirt);
+                if (!(high > low)) continue;
+                matched = true;
+                if (constantPaths != null) {
+                    constantPaths.reset();
+                    for (int bits = group; bits != 0; bits &= bits - 1) {
+                        int i = Integer.numberOfTrailingZeros(bits);
+                        constantPaths.add(center.amplitudes[i], center.delays[i], center.phases[i]);
+                    }
+                    double amplitude = constantAmplitude(constantPaths, constantLimits, carrier, signal.bandwidthHz(), filterCenter, filterWidth, filterSkirt, low, high);
+                    if (!Double.isFinite(amplitude)) return new MovingResult(true, Double.NaN, center.delays[0], center);
+                    power = Math.fma(amplitude, amplitude, power);
+                    continue;
                 }
-                double amplitude = constantAmplitude(constantPaths, constantLimits, carrier, signal.bandwidthHz(), filterCenter, filterWidth, filterSkirt, low, high);
-                if (!Double.isFinite(amplitude)) return new MovingResult(true, Double.NaN, center.delays[0], center);
-                power = Math.fma(amplitude, amplitude, power);
-                continue;
-            }
 
-            int lanes = group;
-            double[] groupPower = individualPower == null ? null : new double[Integer.bitCount(group)];
-            var result = evaluate(signal, filterCenter, filterWidth, filterSkirt, breakpoints, (hz, paths) -> {
-                MovingPaths arrivals = center;
-                if (breakpoints != null && hz != carrier) {
-                    if (++evaluations[0] > MAX_EVALUATIONS) {
-                        paths.add(Double.NaN, 0.0, 0.0);
-                        return;
+                int lanes = group;
+                double[] groupPower = individualPower == null ? null : new double[Integer.bitCount(group)];
+                var result = evaluate(signal, filterCenter, filterWidth, filterSkirt, breakpoints, (hz, paths) -> {
+                    MovingPaths arrivals = center;
+                    if (breakpoints != null && hz != carrier) {
+                        if (++evaluations[0] > MAX_EVALUATIONS) {
+                            paths.add(Double.NaN, 0.0, 0.0);
+                            return;
+                        }
+                        if (cache != null && cache.replay(hz, lanes, paths, center)) return;
+                        sample.reset();
+                        sampler.sample(hz, sample);
+                        if (!sample.compatible(center, hz, carrier)) {
+                            paths.add(Double.NaN, 0.0, 0.0);
+                            return;
+                        }
+                        if (cache != null) cache.store(hz, sample, center);
+                        arrivals = sample;
                     }
-                    sample.reset();
-                    sampler.sample(hz, sample);
-                    if (!sample.compatible(center, hz, carrier)) {
-                        paths.add(Double.NaN, 0.0, 0.0);
-                        return;
+                    for (int bits = lanes; bits != 0; bits &= bits - 1) {
+                        int i = Integer.numberOfTrailingZeros(bits);
+                        paths.add(arrivals.amplitudes[i], arrivals.delays[i], arrivals.phases[i]);
                     }
-                    arrivals = sample;
+                }, groupPower);
+                if (!Double.isFinite(result.amplitude())) return new MovingResult(true, Double.NaN, center.delays[0], center);
+                if (groupPower != null) {
+                    int index = 0;
+                    for (int bits = group; bits != 0; bits &= bits - 1) individualPower[Integer.numberOfTrailingZeros(bits)] = groupPower[index++];
                 }
-                for (int bits = lanes; bits != 0; bits &= bits - 1) {
-                    int i = Integer.numberOfTrailingZeros(bits);
-                    paths.add(arrivals.amplitudes[i], arrivals.delays[i], arrivals.phases[i]);
-                }
-            }, groupPower);
-            if (!Double.isFinite(result.amplitude())) return new MovingResult(true, Double.NaN, center.delays[0], center);
-            if (groupPower != null) {
-                int index = 0;
-                for (int bits = group; bits != 0; bits &= bits - 1) individualPower[Integer.numberOfTrailingZeros(bits)] = groupPower[index++];
+                power = Math.fma(result.amplitude(), result.amplitude(), power);
             }
-            power = Math.fma(result.amplitude(), result.amplitude(), power);
+            return new MovingResult(matched, Math.sqrt(power), center.delays[0], center);
+        } finally {
+            if (cache != null) cache.release();
         }
-        return new MovingResult(matched, Math.sqrt(power), center.delays[0], center);
+    }
+
+    private static boolean multipleGroups(MovingPaths paths, double carrier, double width, double frequency, double bandwidth, double skirt) {
+        int groups = 0, full = 0;
+        for (int i = 0; i < paths.count; i++) {
+            boolean duplicate = false;
+            for (int j = 0; j < i; j++) if (paths.frequencies[i] == paths.frequencies[j]) { duplicate = true; break; }
+            if (duplicate) continue;
+            double scale = paths.frequencies[i] / carrier;
+            double offset = frequency / scale - carrier, half = bandwidth / scale * 0.5, ramp = skirt / scale;
+            if (Math.min(width * 0.5, offset + half + ramp) <= Math.max(-width * 0.5, offset - half - ramp)) continue;
+            groups++;
+            if (offset - half <= -width * 0.5 && offset + half >= width * 0.5) full++;
+            if (groups >= 3 || full >= 2) return true;
+        }
+        return false;
+    }
+
+    private static final class BandSamples {
+        private static final int CAPACITY = 1024;
+        private final long[] frequencies = new long[CAPACITY];
+        private final int[] stamps = new int[CAPACITY];
+        private final double[] amplitudes = new double[CAPACITY * 8];
+        private int generation;
+        private boolean active;
+
+        private static BandSamples acquire() {
+            var cache = BAND_SAMPLES.get();
+            if (cache.active) return null;
+            cache.active = true;
+            if (++cache.generation == 0) {
+                Arrays.fill(cache.stamps, 0);
+                cache.generation = 1;
+            }
+            return cache;
+        }
+
+        private void release() { active = false; }
+
+        private int slot(long frequency) {
+            long hash = (frequency ^ (frequency >>> 33)) * 0xff51afd7ed558ccdL;
+            int index = (int) (hash ^ (hash >>> 33)) & (CAPACITY - 1);
+            while (stamps[index] == generation && frequencies[index] != frequency) index = (index + 1) & (CAPACITY - 1);
+            return index;
+        }
+
+        private boolean replay(double hz, int lanes, Paths paths, MovingPaths center) {
+            int index = slot(Double.doubleToLongBits(hz));
+            if (stamps[index] != generation) return false;
+            for (int bits = lanes; bits != 0; bits &= bits - 1) {
+                int i = Integer.numberOfTrailingZeros(bits);
+                paths.add(amplitudes[index * 8 + i], center.delays[i], center.phases[i]);
+            }
+            return true;
+        }
+
+        private void store(double hz, MovingPaths paths, MovingPaths center) {
+            for (int i = 0; i < paths.count; i++) if (Double.doubleToLongBits(paths.delays[i]) != Double.doubleToLongBits(center.delays[i]) || Double.doubleToLongBits(paths.phases[i]) != Double.doubleToLongBits(center.phases[i])) return;
+            long frequency = Double.doubleToLongBits(hz);
+            int index = slot(frequency);
+            frequencies[index] = frequency;
+            stamps[index] = generation;
+            System.arraycopy(paths.amplitudes, 0, amplitudes, index * 8, paths.count);
+        }
     }
 
     static MovingResult evaluateMovingVariable(FrequencySignal signal, double frequency, double bandwidth, double skirt, double[] materialBreakpoints, MovingPathSampler sampler) {
@@ -452,18 +540,33 @@ final class FrequencyBroadbandReception {
     }
 
     private static final class Integrator {
-        private final double carrier, width, receiverOffset, bandwidth, skirt;
-        private final PathSampler sampler;
+        private double carrier, width, receiverOffset, bandwidth, skirt;
+        private PathSampler sampler;
         private final Paths paths = new Paths();
+        private double[] limits = new double[4];
         private int evaluations;
+        private boolean busy;
 
-        private Integrator(double carrier, double width, double frequency, double bandwidth, double skirt, PathSampler sampler) {
+        private void begin(double carrier, double width, double frequency, double bandwidth, double skirt, PathSampler sampler) {
+            busy = true;
+            evaluations = 0;
             this.carrier = carrier;
             this.width = width;
             this.receiverOffset = carrier - frequency;
             this.bandwidth = bandwidth;
             this.skirt = skirt;
             this.sampler = sampler;
+        }
+
+        private double[] limits(int size) {
+            if (size > 256) return new double[size];
+            if (limits.length < size) limits = new double[size];
+            return limits;
+        }
+
+        private void release() {
+            sampler = null;
+            busy = false;
         }
 
         private void sample(double offset) {

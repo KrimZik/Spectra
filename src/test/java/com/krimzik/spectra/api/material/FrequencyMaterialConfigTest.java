@@ -25,12 +25,14 @@ class FrequencyMaterialConfigTest {
     @Test
     void enabledPropagationLimitsExcludeDisabledValues() {
         ModConfigSpec.ValueSpec paths = FrequencyMaterialConfig.SPEC.getSpec().get(List.of("multipathing", "maxPropagationPaths"));
+        assertEquals(4, paths.getDefault());
         assertFalse(paths.test(1));
         assertTrue(paths.test(2));
         assertTrue(paths.test(8));
         assertFalse(paths.test(9));
 
         ModConfigSpec.ValueSpec bounces = FrequencyMaterialConfig.SPEC.getSpec().get(List.of("reflection", "maxReflectionBounces"));
+        assertEquals(1, bounces.getDefault());
         assertFalse(bounces.test(0));
         assertTrue(bounces.test(1));
         assertTrue(bounces.test(2));
@@ -61,6 +63,7 @@ class FrequencyMaterialConfigTest {
 
         ModConfigSpec.ValueSpec noise = FrequencyMaterialConfig.SPEC.getSpec().get(List.of("reception", "environmentalNoise"));
         assertNotNull(noise);
+        assertEquals(FrequencyEnvironmentalNoise.NORMAL, noise.getDefault());
         for (var preset : FrequencyEnvironmentalNoise.values()) assertTrue(noise.test(preset));
         assertFalse(noise.test("INVALID_PRESET"));
         assertEquals(Math.min(6, Math.max(1, Runtime.getRuntime().availableProcessors())), FrequencyMaterialConfig.workerThreads());

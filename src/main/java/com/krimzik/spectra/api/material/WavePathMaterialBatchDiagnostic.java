@@ -12,8 +12,7 @@ import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
@@ -23,7 +22,6 @@ import java.util.Locale;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-@EventBusSubscriber(modid = "spectra")
 public final class WavePathMaterialBatchDiagnostic {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final AtomicBoolean RUNNING = new AtomicBoolean();
@@ -34,8 +32,13 @@ public final class WavePathMaterialBatchDiagnostic {
 
     private WavePathMaterialBatchDiagnostic() {}
 
-    @SubscribeEvent
-    public static void register(RegisterCommandsEvent event) {
+    public static void install() {
+        NeoForge.EVENT_BUS.addListener(WavePathMaterialBatchDiagnostic::register);
+        NeoForge.EVENT_BUS.addListener(WavePathMaterialBatchDiagnostic::unload);
+        NeoForge.EVENT_BUS.addListener(WavePathMaterialBatchDiagnostic::stopped);
+    }
+
+    private static void register(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("spectra_profile_wave_batch")
                 .requires(source -> source.hasPermission(2))
                 .then(Commands.argument("size", IntegerArgumentType.integer(1, 1200))
@@ -44,13 +47,11 @@ public final class WavePathMaterialBatchDiagnostic {
                                 .executes(context -> run(context.getSource(), IntegerArgumentType.getInteger(context, "size"), DoubleArgumentType.getDouble(context, "spread"))))));
     }
 
-    @SubscribeEvent
-    public static void unload(LevelEvent.Unload event) {
+    private static void unload(LevelEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel level) GEOMETRY.invalidate(level);
     }
 
-    @SubscribeEvent
-    public static void stopped(ServerStoppedEvent event) {
+    private static void stopped(ServerStoppedEvent event) {
         GEOMETRY.clear();
     }
 

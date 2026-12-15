@@ -352,6 +352,17 @@ final class WaveDiffractionPairs {
         return l1 + l2 + l3;
     }
 
+    boolean possibleCoupledEndpoints(WavePathGeometry.Point source, WavePathGeometry.Point receiver) {
+        if (edges.length < 2) return false;
+        boolean first = false, last = false;
+        for (var edge : edges) {
+            if (!first) first = openEndpoint(edge, source);
+            if (!last) last = openEndpoint(edge, receiver);
+            if (first && last) return true;
+        }
+        return false;
+    }
+
     void visitCoupledPaths(WavePathGeometry.Point source, WavePathGeometry.Point receiver, Workspace workspace, double frequency, double speed, double amplitude, double phase, WaveArrivalSelection selection, WaveDiffractionPaths.AirLeg legs) {
         workspace.resetProfile();
         visitCoupledPathsInFrame(source, receiver, source, receiver, null, workspace, frequency, speed, amplitude, phase, selection, legs, null, null, null);

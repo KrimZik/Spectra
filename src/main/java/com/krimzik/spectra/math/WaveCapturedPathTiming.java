@@ -1,5 +1,7 @@
 package com.krimzik.spectra.math;
 
+import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
+
 public final class WaveCapturedPathTiming {
     private WaveCapturedPathTiming() {}
 
@@ -16,10 +18,10 @@ public final class WaveCapturedPathTiming {
         return previousEventAge(age, speed, ex, ey, ez, ax, ay, az, bx, by, bz);
     }
 
-    public static double threeLegEventAge(double speed, WavePathGeometry.Point source, WavePathGeometry.Point first, WavePathGeometry.Point second, WavePathGeometry.Point receiver, WavePathGeometry.Point sourceVelocity, WavePathGeometry.Point firstVelocity, WavePathGeometry.Point secondVelocity, WavePathGeometry.Point receiverVelocity) {
-        double age = previousEventAge(0.0, speed, receiver.x() - second.x(), receiver.y() - second.y(), receiver.z() - second.z(), secondVelocity.x(), secondVelocity.y(), secondVelocity.z(), receiverVelocity.x(), receiverVelocity.y(), receiverVelocity.z());
+    public static double threeLegEventAge(double speed, WavePathGeometry.Point source, WavePathGeometry.Point first, WavePathGeometry.Point second, WavePathGeometry.Point receiver, FrequencyMotionSnapshot sourceVelocity, WavePathGeometry.Point firstVelocity, WavePathGeometry.Point secondVelocity, FrequencyMotionSnapshot receiverVelocity) {
+        double age = previousEventAge(0.0, speed, receiver.x() - second.x(), receiver.y() - second.y(), receiver.z() - second.z(), secondVelocity.x(), secondVelocity.y(), secondVelocity.z(), receiverVelocity.vx(), receiverVelocity.vy(), receiverVelocity.vz());
         age = previousEventAge(age, speed, second.x() - first.x(), second.y() - first.y(), second.z() - first.z(), firstVelocity.x(), firstVelocity.y(), firstVelocity.z(), secondVelocity.x(), secondVelocity.y(), secondVelocity.z());
-        return previousEventAge(age, speed, first.x() - source.x(), first.y() - source.y(), first.z() - source.z(), sourceVelocity.x(), sourceVelocity.y(), sourceVelocity.z(), firstVelocity.x(), firstVelocity.y(), firstVelocity.z());
+        return previousEventAge(age, speed, first.x() - source.x(), first.y() - source.y(), first.z() - source.z(), sourceVelocity.vx(), sourceVelocity.vy(), sourceVelocity.vz(), firstVelocity.x(), firstVelocity.y(), firstVelocity.z());
     }
 
     private static double distanceSpaceDuration(double c2, double x, double y, double z, double ax, double ay, double az) {

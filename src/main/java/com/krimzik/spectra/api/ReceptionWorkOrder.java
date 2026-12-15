@@ -107,20 +107,48 @@ final class ReceptionWorkOrder {
 
     int workCount() { return tiles.isEmpty() ? 0 : tiles.getLast().endSlot(); }
 
+    static ReceptionWorkOrder createShared(int[] offsets, BiPredicate<Integer, Integer> compatible, BiPredicate<Integer, Integer> equivalent, IntFunction<ReceptionPairReuse.Plan> plans) {
+        var shared = receiverMajorShared(offsets, equivalent, plans);
+        int total = offsets[offsets.length - 1];
+        if (shared.workCount() >= total || total - shared.workCount() < (total + 7L) / 8L) return create(offsets, compatible);
+        return create(offsets, compatible, shared.tiles);
+    }
+
     static ReceptionWorkOrder create(int[] offsets, BiPredicate<Integer, Integer> compatible) {
+        return create(offsets, compatible, null);
+    }
+
+    private static ReceptionWorkOrder create(int[] offsets, BiPredicate<Integer, Integer> compatible, List<Tile> shared) {
         var tiles = new ArrayList<Tile>();
         int rows = offsets.length - 1;
         boolean[] assigned = new boolean[rows];
+        Tile[] representatives = shared == null ? null : new Tile[rows];
+        if (shared != null) {
+            for (var tile : shared) {
+                if (tile.receiverCopies() == null) continue;
+                representatives[tile.firstReceiver()] = tile;
+                for (int copy : tile.receiverCopies()) assigned[copy] = true;
+            }
+        }
+
         int[] matching = new int[rows];
         int slot = 0;
         for (int first = 0; first < rows; first++) {
             if (assigned[first]) continue;
+            var representative = representatives == null ? null : representatives[first];
+            if (representative != null) {
+                int end = slot + representative.paths();
+                tiles.add(new Tile(first, 1, slot, end, null, representative.receiverCopies(), representative.pairPlan()));
+                slot = end;
+                continue;
+            }
+
             int paths = offsets[first + 1] - offsets[first];
             matching[0] = first;
             int count = 1;
             if (paths > 1) {
                 for (int next = first + 1; next < rows; next++) {
-                    if (!assigned[next] && offsets[next + 1] - offsets[next] == paths && compatible.test(first, next)) matching[count++] = next;
+                    if (!assigned[next] && (representatives == null || representatives[next] == null) && offsets[next + 1] - offsets[next] == paths && compatible.test(first, next)) matching[count++] = next;
                 }
             }
             if (!eligibleReceiverCount(count)) {

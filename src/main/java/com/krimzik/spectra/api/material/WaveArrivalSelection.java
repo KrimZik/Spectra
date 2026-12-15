@@ -11,6 +11,22 @@ final class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePa
     private WaveDiffractionPairs.Workspace coupledWorkspace;
     private StationaryJointPathCache.SingleLookup diffractionLookup;
     private double[] stationaryValues;
+    private WaveArrivalSelection partialSelection;
+    private StationaryJointPathCache.SingleLookup partialLookup;
+
+    StationaryJointPathCache.SingleLookup partialLookup() {
+        if (partialLookup == null) partialLookup = new StationaryJointPathCache.SingleLookup();
+        return partialLookup;
+    }
+
+    WaveArrivalSelection partialSelection() {
+        if (partialSelection == null) partialSelection = new WaveArrivalSelection();
+        partialSelection.reset(maxPaths(), frequency);
+        return partialSelection;
+    }
+
+    int maxPaths() { return limit / 4 + 1; }
+
 
     StationaryJointPathCache.SingleLookup diffractionLookup() {
         if (diffractionLookup == null) diffractionLookup = new StationaryJointPathCache.SingleLookup();
@@ -18,6 +34,10 @@ final class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePa
     }
 
     StationaryJointPathCache.Paths stationaryPaths(double frequency) {
+        return stationaryPaths(frequency, null);
+    }
+
+    StationaryJointPathCache.Paths stationaryPaths(double frequency, WaveDependencyBounds dependency) {
         if (stationaryValues == null) stationaryValues = new double[7 * 3];
         int output = 0;
         for (int i = 0; i < count; i += 4) {
@@ -26,12 +46,14 @@ final class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePa
             stationaryValues[output++] = values[i + 1];
             stationaryValues[output++] = values[i + 2];
         }
-        return StationaryJointPathCache.Paths.of(stationaryValues, output / 3);
+        return dependency == null ? StationaryJointPathCache.Paths.ofDiffraction(stationaryValues, output / 3, profileJointFallback) : new StationaryJointPathCache.Paths(stationaryValues, output / 3, dependency);
     }
     private final WaveMultipathMath.Accumulator accumulator = new WaveMultipathMath.Accumulator();
     private int count, limit;
     private double frequency;
     boolean busy, profileJointFallback, profileDiffractionCacheHit;
+    boolean profilingPartialDiffraction;
+    int profilePartialDiffractionReplays, profilePartialConsidered, profilePartialEligible, profilePartialUnavailable, profilePartialLookups, profilePartialScopeRejected, profilePartialEndpointRejected, profilePartialCheapSkipped, profilePartialAdmissionDeferred, profilePartialDependencyRejected;
 
     double[] interactionFrequencies() {
         if (interactionFrequencies == null) interactionFrequencies = new double[4];
@@ -54,6 +76,7 @@ final class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePa
         this.frequency = frequency;
         count = 0;
         profileJointFallback = profileDiffractionCacheHit = false;
+        profilePartialDiffractionReplays = profilePartialConsidered = profilePartialEligible = profilePartialUnavailable = profilePartialLookups = profilePartialScopeRejected = profilePartialEndpointRejected = profilePartialCheapSkipped = profilePartialAdmissionDeferred = profilePartialDependencyRejected = 0;
     }
 
     @Override
@@ -98,14 +121,40 @@ final class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePa
         for (int i = 0; i < count; i += 4) consumer.accept(values[i], values[i + 1], values[i + 2]);
     }
 
+    void restoreStationary(double[] arrivals, double frequency) {
+        if (count != 0) throw new IllegalStateException("Arrival selection is not empty");
+        int size = Math.min(limit / 4, arrivals.length / 3);
+        for (int i = 0, j = 0; i < size; i++, j += 3) {
+            int slot = i * 4;
+            values[slot] = arrivals[j];
+            values[slot + 1] = arrivals[j + 1];
+            values[slot + 2] = arrivals[j + 2];
+            values[slot + 3] = frequency;
+        }
+        count = size * 4;
+    }
+
+    void replayInto(WaveArrivalSelection selection) {
+        for (int i = 0; i < count; i += 4) selection.acceptSpectral(values[i + 3], values[i], values[i + 1], values[i + 2]);
+    }
+
     void forEachSpectral(WaveReceptionReflection.Capture.SpectralComponent consumer) {
         for (int i = 0; i < count; i += 4) consumer.accept(values[i + 3], values[i], values[i + 1], values[i + 2]);
     }
 
     WavePathSolver.Result combine(double frequency, double directAmplitude, double directDelay, double directPhase) {
+        accumulate(frequency, directAmplitude, directDelay, directPhase);
+        return WavePathSolver.finishReception(accumulator);
+    }
+
+    void combine(double frequency, double directAmplitude, double directDelay, double directPhase, WavePathSolver.BatchOutput output, int lane) {
+        accumulate(frequency, directAmplitude, directDelay, directPhase);
+        WavePathSolver.finishReception(accumulator, output, lane);
+    }
+
+    private void accumulate(double frequency, double directAmplitude, double directDelay, double directPhase) {
         accumulator.reset();
         if (Double.isFinite(directAmplitude) && directAmplitude > 0.0) accumulator.add(directAmplitude, frequency, directDelay, directPhase);
         for (int i = 0; i < count; i += 4) accumulator.add(values[i], frequency, values[i + 1], values[i + 2]);
-        return WavePathSolver.finishReception(accumulator);
     }
 }

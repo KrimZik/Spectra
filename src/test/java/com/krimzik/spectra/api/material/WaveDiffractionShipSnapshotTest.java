@@ -208,6 +208,90 @@ class WaveDiffractionShipSnapshotTest {
     }
 
     @Test
+    void partialWorldArrivalsSurviveUnrelatedMotionButNotOverlappingShip() {
+        var cache = new WaveMaterialGeometryCache();
+        var resolver = MaterialWaveAccumulatorTest.resolver();
+        var world = cache.captureReflection(MinecraftRefractedWorldPathTest.materialLevel(true, -1, -1, -1, -1, true, false), BOUNDS, resolver);
+        var local = cache.captureShip(MinecraftRefractedWorldPathTest.materialLevel(true, -1, -1, -1, -1, true, false), BOUNDS, resolver);
+        assertNotNull(world);
+        assertNotNull(local);
+        assertTrue(world.diffractionEdges().size() >= 4);
+        var owner = mock(SubLevel.class);
+        var field = new WaveReceptionReflection.MotionField(ZERO, new WavePathGeometry.Point(1, 0, 0), ZERO, ZERO, ZERO);
+        var signal = new FrequencySignal(FREQUENCY, 1.0, 0.2, SPEED);
+        var tx = motion(SOURCE, ZERO);
+        var rx = motion(RECEIVER, ZERO);
+        record Spectral(double frequency, double amplitude, double delay, double phase) {}
+        try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS)) {
+            config.when(FrequencyMaterialConfig::diffractionEnabled).thenReturn(true);
+            config.when(FrequencyMaterialConfig::maxDiffractionEdges).thenReturn(2);
+            config.when(FrequencyMaterialConfig::maxReflectionBounces).thenReturn(1);
+            for (int i = 0; i < 6; i++) {
+                var transform = pose(0.0);
+                transform.position().set(i == 5 ? 6.0 : 86.0 + i, 70.5, 6.0);
+                cache.useStationaryPaths(false);
+                var expected = new ArrayList<Spectral>();
+                var reference = capture(world, local, owner, transform, field, resolver);
+                assertTrue(reference.forEachReceptionDiffractionComponent(tx, rx, signal, 8, false, f -> true, (f, a, d, p) -> expected.add(new Spectral(f, a, d, p))));
+                if (i < 5) assertFalse(expected.isEmpty());
+                String before = cache.jointPathSummary();
+                cache.useStationaryPaths(true);
+                var actual = new ArrayList<Spectral>();
+                var current = capture(world, local, owner, transform, field, resolver);
+                assertTrue(current.forEachReceptionDiffractionComponent(tx, rx, signal, 8, false, f -> true, (f, a, d, p) -> actual.add(new Spectral(f, a, d, p))));
+                assertEquals(expected, actual);
+                String after = cache.jointPathSummary();
+                long beforeReplays = Long.parseLong(before.split("partialDiffractionReplays=")[1].split(" ")[0]);
+                long afterReplays = Long.parseLong(after.split("partialDiffractionReplays=")[1].split(" ")[0]);
+                if (i == 4) assertTrue(afterReplays > 0);
+                if (i == 5) assertEquals(beforeReplays, afterReplays);
+            }
+        }
+    }
+
+    @Test
+    void capturedDependencyTracksTestedLegsRatherThanDirectSegment() {
+        var cache = new WaveMaterialGeometryCache();
+        var resolver = MaterialWaveAccumulatorTest.resolver();
+        var world = cache.captureReflection(MinecraftRefractedWorldPathTest.materialLevel(false, -1, -1, -1, -1, false, false), BOUNDS, resolver);
+        var localBounds = new WaveMaterialGeometryCache.Bounds(11, 70, 8, 11, 70, 8);
+        var local = cache.captureShip(MinecraftRefractedWorldPathTest.materialLevel(false, -1, -1, 11, 8, false, false), localBounds, resolver);
+        assertNotNull(world);
+        assertNotNull(local);
+        var owner = mock(SubLevel.class);
+        var transform = new Pose3d();
+        transform.rotationPoint().set(11.5, 70.5, 8.5);
+        transform.position().set(5.0, 70.5, 5.0);
+        var moving = new WaveReceptionReflection.MotionField(ZERO, new WavePathGeometry.Point(1, 0, 0), ZERO, ZERO, ZERO);
+        var capture = new WaveReceptionReflection.Capture(world, BOUNDS, List.of(new WaveReceptionReflection.Ship(owner, transform, localBounds, local, moving)), 0L, resolver);
+        var geometry = capture.jointGeometry();
+        var a = new WavePathGeometry.Point(2, 70.5, 2);
+        var b = new WavePathGeometry.Point(8, 70.5, 8);
+        var bend = new WavePathGeometry.Point(2, 70.5, 8);
+        var box = geometry.ships.getFirst().worldBounds;
+        assertNotNull(box);
+        assertTrue(box.excludesPoint(a.x(), a.y(), a.z()));
+        assertTrue(box.excludesPoint(b.x(), b.y(), b.z()));
+        assertFalse(box.excludesSegment(a.x(), a.y(), a.z(), b.x(), b.y(), b.z()));
+        var legs = SnapshotDiffractionLegs.acquire(geometry, FREQUENCY);
+        try {
+            assertEquals(1, legs.obstruction(a, b));
+            legs.beginDependency(a, b);
+            assertTrue(Double.isFinite(legs.lossDb(a, bend, a.distanceTo(bend))));
+            assertTrue(Double.isFinite(legs.lossDb(bend, b, bend.distanceTo(b))));
+            var dependency = legs.finishDependency(-1);
+            assertNotNull(dependency);
+            assertTrue(dependency.separated(box));
+            assertFalse(dependency.separated(new WaveDependencyBounds(1.5, 70, 4, 2.5, 71, 5)));
+            legs.beginDependency(a, b);
+            assertTrue(Double.isNaN(legs.lossDb(a, b, a.distanceTo(b))));
+            assertNull(legs.finishDependency(-1));
+        } finally {
+            legs.release();
+        }
+    }
+
+    @Test
     void pooledShipLegsPreserveNestedCollectorsAndClearCaptureState() {
         var cache = new WaveMaterialGeometryCache();
         var resolver = MaterialWaveAccumulatorTest.resolver();
@@ -283,4 +367,44 @@ class WaveDiffractionShipSnapshotTest {
             assertTrue(output.delaySeconds() > 0.0);
         }
     }
+    @Test
+    void capturedFloatQuaternionRetainsConservativeDependencyBounds() {
+        var bounds = new WaveMaterialGeometryCache.Bounds(20481031, 113, 20485127, 20481033, 130, 20485129);
+        var pose = new Pose3d();
+        pose.position().set(310.2277526855469, 109.55476379394531, -430.1438903808594);
+        pose.orientation().set(-0.0380869135260582, 0.7001320123672485, -0.05998370051383972, 0.7104692459106445);
+        pose.rotationPoint().set(20481032.5, 119.1642156862745, 20485128.5);
+        var box = MinecraftJointWavePath.dependencyBounds(pose, bounds);
+        assertNotNull(box);
+        assertTrue(box.excludesPoint(299.5, 103.5, -442.75));
+        for (int i = 0; i < 8; i++) {
+            var point = pose.transformPosition(new Vec3((i & 1) == 0 ? bounds.minX() : bounds.maxX() + 1.0, (i & 2) == 0 ? bounds.minY() : bounds.maxY() + 1.0, (i & 4) == 0 ? bounds.minZ() : bounds.maxZ() + 1.0));
+            assertFalse(box.excludesPoint(point.x, point.y, point.z));
+        }
+        var random = new java.util.Random(19742L);
+        for (int i = 0; i < 4096; i++) {
+            var local = new Vec3(bounds.minX() + random.nextDouble() * 3.0, bounds.minY() + random.nextDouble() * 18.0, bounds.minZ() + random.nextDouble() * 3.0);
+            var point = pose.transformPosition(local);
+            assertFalse(box.excludesPoint(point.x, point.y, point.z));
+            var inverse = pose.transformPositionInverse(point);
+            assertEquals(local.x, inverse.x, 1.0e-4);
+            assertEquals(local.y, inverse.y, 1.0e-4);
+            assertEquals(local.z, inverse.z, 1.0e-4);
+        }
+        var interval = new com.krimzik.spectra.propagation.geometry.SegmentAabbClip.Interval();
+        for (int i = 0; i < 4096; i++) {
+            var a = new Vec3(300.0 + random.nextDouble() * 20.0, 98.0 + random.nextDouble() * 24.0, -440.0 + random.nextDouble() * 20.0);
+            var b = new Vec3(300.0 + random.nextDouble() * 20.0, 98.0 + random.nextDouble() * 24.0, -440.0 + random.nextDouble() * 20.0);
+            if (!box.excludesSegment(a.x, a.y, a.z, b.x, b.y, b.z)) continue;
+            var localA = pose.transformPositionInverse(a);
+            var localB = pose.transformPositionInverse(b);
+            assertFalse(com.krimzik.spectra.propagation.geometry.SegmentAabbClip.clip(localA.x, localA.y, localA.z, localB.x, localB.y, localB.z, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX() + 1.0, bounds.maxY() + 1.0, bounds.maxZ() + 1.0, interval));
+        }
+        pose.orientation().set(0.0, 0.0, 0.0, 1.01);
+        assertNull(MinecraftJointWavePath.dependencyBounds(pose, bounds));
+        pose.orientation().identity();
+        pose.scale().set(1.0, 0.9, 1.0);
+        assertNull(MinecraftJointWavePath.dependencyBounds(pose, bounds));
+    }
+
 }

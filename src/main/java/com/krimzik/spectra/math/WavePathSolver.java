@@ -114,6 +114,10 @@ public final class WavePathSolver {
         void accept(List<Bounce> bounces, double amplitude, double delaySeconds, double phaseOffsetRadians);
     }
 
+    public interface AbortablePathArrivalConsumer extends PathArrivalConsumer {
+        boolean abortSearch();
+    }
+
     public interface SelectedPathArrivalConsumer extends PathArrivalConsumer, ArrivalConsumer {
         void acceptSelected(int depth, int[] indices, double[] coordinates, int offset, double amplitude, double delay, double phase);
 
@@ -1149,12 +1153,12 @@ public final class WavePathSolver {
             long start = profile == null ? 0L : System.nanoTime();
             if (profile != null) profile.prepareNanos += start - preparedStarted;
             if (!workspace.emptyRegionalSearch()) {
-                for (int p = 0; p < surfaces.planes.length; p++) workspace.single(surfaces.planes[p], p);
+                for (int p = 0; p < surfaces.planes.length && !workspace.aborted; p++) workspace.single(surfaces.planes[p], p);
                 if (profile != null) profile.singleNanos += System.nanoTime() - start;
-                workspace.multiple(surfaces.planes);
+                if (!workspace.aborted) workspace.multiple(surfaces.planes);
             }
             if (profile != null) { profile.searchNanos += System.nanoTime() - start; start = System.nanoTime(); }
-            for (int i = 0; i < workspace.bestCount; i++) {
+            for (int i = 0; i < workspace.bestCount && !workspace.aborted; i++) {
                 double delay = workspace.bestDistance[i] / propagationSpeed;
                 double offset = initialPhaseRadians + (workspace.bestCoefficient[i] < 0.0 ? Math.PI : 0.0);
                 double amplitude = workspace.bestAmplitude[i];
@@ -1629,7 +1633,7 @@ public final class WavePathSolver {
         private PathArrivalConsumer arrivals;
         private DepthArrivalConsumer depthArrivals;
         private SelectedPathArrivalConsumer selectedArrivals;
-        private boolean inUse;
+        private boolean inUse, aborted;
         private SearchProfile profile;
         private CacheProfile cacheProfile;
 
@@ -1649,6 +1653,7 @@ public final class WavePathSolver {
                 bestCoordinates = new double[7 * MAX_REFLECTION_BOUNCES * 3];
             }
             bestCount = 0;
+            aborted = false;
             previousSearchEvaluations = searchEvaluations;
             previousVisibilityAvoided = visibilityAvoided;
             visibilityAvoided = 0;
@@ -2648,7 +2653,7 @@ public final class WavePathSolver {
         }
 
         private void extend(int count, int depth, double coefficient, int previousSlot) {
-            for (int remaining = children(count, depth, previousSlot); remaining != 0; remaining &= remaining - 1) {
+            for (int remaining = children(count, depth, previousSlot); remaining != 0 && !aborted; remaining &= remaining - 1) {
                 int p = Integer.numberOfTrailingZeros(remaining);
                 Plane plane = selected[p];
                 double bound = coefficient * plane.maximumCoefficient;
@@ -2660,12 +2665,12 @@ public final class WavePathSolver {
                 sequence[depth] = plane;
                 image(plane, planeIndices[p], depth);
                 if (depth > 0 && (depth != 1 || !finePrefixActive || (regionalPlan.doubleMasks[imageKeys[0]] & 1 << planeIndices[p]) != 0)) evaluate(depth + 1, bound, receiverSides[p]);
-                if (depth + 1 < maxBounces) extend(count, depth + 1, bound, p);
+                if (!aborted && depth + 1 < maxBounces) extend(count, depth + 1, bound, p);
             }
         }
 
         private void extendBounded(int count, int depth, double coefficient, double prefixDistance, int previousSlot) {
-            for (int remaining = children(count, depth, previousSlot); remaining != 0; remaining &= remaining - 1) {
+            for (int remaining = children(count, depth, previousSlot); remaining != 0 && !aborted; remaining &= remaining - 1) {
                 int p = Integer.numberOfTrailingZeros(remaining);
                 Plane plane = selected[p];
                 double bound = coefficient * plane.maximumCoefficient;
@@ -2681,7 +2686,7 @@ public final class WavePathSolver {
                 sequence[depth] = plane;
                 image(plane, planeIndices[p], depth);
                 if (depth > 0 && (depth != 1 || !finePrefixActive || (regionalPlan.doubleMasks[imageKeys[0]] & 1 << planeIndices[p]) != 0)) evaluate(depth + 1, bound, receiverSides[p]);
-                if (depth + 1 < maxBounces) extendBounded(count, depth + 1, bound, lower, p);
+                if (!aborted && depth + 1 < maxBounces) extendBounded(count, depth + 1, bound, lower, p);
             }
         }
 
@@ -2879,7 +2884,14 @@ public final class WavePathSolver {
                         default -> throw new IllegalStateException("Invalid reflection depth");
                     };
                     tag = arrivals.includeTag(retained);
-                    if (Double.isNaN(tag)) { if (profile != null) profile.filterRejected++; return; }
+                    if (Double.isNaN(tag)) {
+                        if (profile != null) profile.filterRejected++;
+                        if (arrivals instanceof AbortablePathArrivalConsumer abortable && abortable.abortSearch()) {
+                            aborted = true;
+                            markGeometryUnresolved();
+                        }
+                        return;
+                    }
                 }
 
                 int slot = bestCount;

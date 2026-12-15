@@ -6,11 +6,13 @@ import com.krimzik.spectra.math.WavePathGeometry;
 import com.krimzik.spectra.math.WaveMultipathMath;
 import com.krimzik.spectra.math.WavePathSolver;
 import com.krimzik.spectra.propagation.geometry.SegmentAabbClip;
+import com.sun.management.ThreadMXBean;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -238,6 +240,258 @@ class WaveDiffractionSnapshotTest {
         }
     }
 
+    @Test
+    void stationaryBandReflectionReusesCapturedPaths() {
+        var level = MinecraftRefractedWorldPathTest.materialLevel(true, -1, -1, 0, 5, true, false);
+        var cache = new WaveMaterialGeometryCache();
+        var resolver = MaterialWaveAccumulatorTest.resolver();
+        var entry = cache.acquire(level, BOUNDS, BOUNDS, resolver, FREQUENCY).entry();
+        var capture = new WaveReceptionReflection.Capture(entry, BOUNDS, List.of(), -1L, resolver);
+        var surfaces = capture.preparedSurfaces();
+        assertNotNull(surfaces);
+        var source = new Vec3(6.5, 70.5, 2.5);
+        for (double hz : new double[]{FREQUENCY - 1000000, FREQUENCY, FREQUENCY + 1000000}) {
+            var signal = new FrequencySignal(hz, 0.7, 0.3, SPEED);
+            var expected = new ArrayList<Component>();
+            cache.useStationaryPaths(false);
+            capture.forEachStationaryBandComponent(surfaces, source, RECEIVER, signal, 8, false, (f, a, d, p) -> expected.add(new Component(f, a, d, p)));
+            assertFalse(expected.isEmpty());
+            cache.useStationaryPaths(true);
+            var actual = new ArrayList<Component>();
+            capture.forEachStationaryBandComponent(surfaces, source, RECEIVER, signal, 8, false, (f, a, d, p) -> actual.add(new Component(f, a, d, p)));
+            assertEquals(expected, actual);
+            long hits = cache.stationaryPathStats().hits();
+            actual.clear();
+            capture.forEachStationaryBandComponent(surfaces, source, RECEIVER, signal, 8, false, (f, a, d, p) -> actual.add(new Component(f, a, d, p)));
+            assertEquals(expected, actual);
+            assertEquals(hits + 1, cache.stationaryPathStats().hits());
+        }
+    }
+
+    @Test
+    void stationaryBandJointReflectionReusesSpectralPaths() {
+        try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS)) {
+            config.when(FrequencyMaterialConfig::maxReflectionBounces).thenReturn(1);
+            var level = MinecraftRefractedWorldPathTest.materialLevel(true, -1, -1, 0, 5, true, false);
+            var cache = new WaveMaterialGeometryCache();
+            var resolver = MaterialWaveAccumulatorTest.resolver();
+            var entry = cache.acquire(level, BOUNDS, BOUNDS, resolver, FREQUENCY).entry();
+            var capture = new WaveReceptionReflection.Capture(entry, BOUNDS, List.of(), 0L, resolver);
+            var surfaces = capture.preparedSurfaces();
+            assertNotNull(surfaces);
+            var source = new Vec3(6.5, 70.5, 2.5);
+            var signal = new FrequencySignal(FREQUENCY, 0.7, 0.3, SPEED);
+            var expected = new ArrayList<Component>();
+            cache.useStationaryPaths(false);
+            capture.forEachStationaryBandComponent(surfaces, source, RECEIVER, signal, 8, true, (f, a, d, p) -> expected.add(new Component(f, a, d, p)));
+            assertFalse(expected.isEmpty());
+            cache.useStationaryPaths(true);
+            var actual = new ArrayList<Component>();
+            capture.forEachStationaryBandComponent(surfaces, source, RECEIVER, signal, 8, true, (f, a, d, p) -> actual.add(new Component(f, a, d, p)));
+            assertEquals(expected, actual);
+            assertTrue(cache.jointPathSummary().startsWith("hits=0 misses=1 "));
+            actual.clear();
+            capture.forEachStationaryBandComponent(surfaces, source, RECEIVER, signal, 8, true, (f, a, d, p) -> actual.add(new Component(f, a, d, p)));
+            assertEquals(expected, actual);
+            assertTrue(cache.jointPathSummary().startsWith("hits=1 misses=1 "));
+        }
+    }
+
+    @Test
+    void jointDiffractionBatchPreservesSharedPathLimitsAndCacheReplay() {
+        var signal = new FrequencySignal(FREQUENCY, 0.7, 0.3, SPEED);
+        int size = MinecraftJointWavePath.RECEPTION_BATCH_SIZE;
+        var receivers = new Vec3[size];
+        var amplitudes = new double[size];
+        var delays = new double[size];
+        for (int i = 0; i < size; i++) {
+            receivers[i] = RECEIVER.add(0.0, 0.01 * i, 0.0);
+            amplitudes[i] = i % 2 == 0 ? 0.0 : 0.01;
+            delays[i] = SOURCE.distanceTo(receivers[i]) / SPEED;
+        }
+        try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS)) {
+            config.when(FrequencyMaterialConfig::diffractionEnabled).thenReturn(true);
+            for (int edges : new int[]{1, 2}) for (int bounces : new int[]{1, 3}) {
+                config.when(FrequencyMaterialConfig::maxDiffractionEdges).thenReturn(edges);
+                config.when(FrequencyMaterialConfig::maxReflectionBounces).thenReturn(bounces);
+                var scalar = capture(false);
+                var batched = capture(false);
+                var surfaces = batched.preparedSurfaces();
+                assertTrue(batched.supportsJointReceptionBatch(surfaces, true));
+                assertFalse(batched.supportsJointReceptionBatch(surfaces, false));
+                assertTrue(batched.mayHaveStationaryDiffraction(SOURCE, RECEIVER, FREQUENCY));
+                var output = new WavePathSolver.BatchOutput(size);
+                for (int limit : new int[]{2, 4, 8}) {
+                    var expected = new WavePathSolver.Result[size];
+                    for (int i = 0; i < size; i++) expected[i] = scalar.evaluateReception(scalar.preparedSurfaces(), SOURCE, receivers[i], signal, signal.amplitude(), amplitudes[i], delays[i], limit, true);
+                    for (int repeat = 0; repeat < 3; repeat++) {
+                        batched.evaluateJointReceptionBatch(surfaces, SOURCE, receivers, signal, amplitudes, delays, limit, null, 0, output);
+                        for (int i = 0; i < size; i++) {
+                            assertEquals(expected[i].paths(), output.pathsAt(i));
+                            assertEquals(expected[i].amplitude(), output.amplitudeAt(i), 1.0e-10);
+                            assertEquals(expected[i].power(), output.powerAt(i), 1.0e-10);
+                            assertEquals(0.0, Math.IEEEremainder(expected[i].phaseRadians() - output.phaseAt(i), 2.0 * Math.PI), 1.0e-8);
+                        }
+                    }
+                }
+                double original = amplitudes[0];
+                amplitudes[0] = Double.NaN;
+                batched.evaluateJointReceptionBatch(surfaces, SOURCE, receivers, signal, amplitudes, delays, 8, null, 0, output);
+                assertEquals(-1, output.pathsAt(0));
+                assertTrue(output.pathsAt(1) >= 0);
+                amplitudes[0] = original;
+                batched.evaluateJointReceptionBatch(surfaces, SOURCE, receivers, signal, amplitudes, delays, 8, null, 0, output);
+                assertTrue(output.pathsAt(0) >= 0);
+            }
+        }
+    }
+
+    @Test
+    void cachedCornerBatchRetainsVerifiedScalarFallbacks() {
+        try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS)) {
+            config.when(FrequencyMaterialConfig::diffractionEnabled).thenReturn(true);
+            config.when(FrequencyMaterialConfig::maxDiffractionEdges).thenReturn(2);
+            config.when(FrequencyMaterialConfig::maxReflectionBounces).thenReturn(3);
+            var scalar = capture(false, 0L);
+            var batched = capture(false, 0L);
+            var surfaces = batched.preparedSurfaces();
+            var geometry = batched.jointGeometry();
+            var cache = geometry.world.jointPaths(surfaces, geometry.bounds);
+            assertNotNull(cache);
+            var scalarGeometry = scalar.jointGeometry();
+            var scalarCache = scalarGeometry.world.jointPaths(scalar.preparedSurfaces(), scalarGeometry.bounds);
+            assertNotNull(scalarCache);
+            scalarCache.setEnabled(false);
+            var signal = new FrequencySignal(FREQUENCY, 0.7, 0.3, SPEED);
+            int size = MinecraftJointWavePath.RECEPTION_BATCH_SIZE;
+            var receivers = new Vec3[size];
+            var amplitudes = new double[size];
+            var delays = new double[size];
+            var expected = new WavePathSolver.Result[size];
+            for (int lane = 0; lane < size; lane++) {
+                receivers[lane] = RECEIVER.add(0.0, 0.01 * lane, 0.0);
+                delays[lane] = SOURCE.distanceTo(receivers[lane]) / SPEED;
+                expected[lane] = scalar.evaluateReception(scalar.preparedSurfaces(), SOURCE, receivers[lane], signal, signal.amplitude(), amplitudes[lane], delays[lane], 8, true);
+            }
+            assertFalse(batched.supportsJointReceptionGroup(SOURCE, receivers));
+            var output = new WavePathSolver.BatchOutput(size);
+            for (int repeat = 0; repeat < 8; repeat++) {
+                assertEquals(0, batched.evaluateJointReceptionBatch(surfaces, SOURCE, receivers, signal, amplitudes, delays, 8, null, 0, output));
+                for (int lane = 0; lane < size; lane++) {
+                    assertEquals(expected[lane].paths(), output.pathsAt(lane));
+                    assertEquals(expected[lane].amplitude(), output.amplitudeAt(lane), 1.0e-10);
+                    assertEquals(expected[lane].power(), output.powerAt(lane), 1.0e-10);
+                    assertEquals(0.0, Math.IEEEremainder(expected[lane].phaseRadians() - output.phaseAt(lane), 2.0 * Math.PI), 1.0e-8);
+                }
+            }
+            assertTrue(cacheCount(cache.summary(), "diffractionFallbackStores") > 0L);
+            assertTrue(cacheCount(cache.summary(), "diffractionFallbackHits") > 0L);
+            String before = cache.summary();
+            batched.evaluateJointReceptionBatch(surfaces, SOURCE, receivers, signal, amplitudes, delays, 8, null, 0, output);
+            String after = cache.summary();
+            long warmHits = cacheCount(after, "diffractionHits") - cacheCount(before, "diffractionHits");
+            assertEquals(cacheCount(before, "diffractionStores"), warmHits);
+            assertTrue(warmHits > size / 2);
+            assertEquals(size - warmHits, cacheCount(after, "diffractionMisses") - cacheCount(before, "diffractionMisses"));
+            assertEquals(cacheCount(before, "diffractionFallbackStores"), cacheCount(after, "diffractionFallbackHits") - cacheCount(before, "diffractionFallbackHits"));
+            for (int lane = 0; lane < size; lane++) {
+                var result = batched.evaluateReception(surfaces, SOURCE, receivers[lane], signal, signal.amplitude(), amplitudes[lane], delays[lane], 8, true);
+                assertEquals(expected[lane].paths(), result.paths());
+                assertEquals(expected[lane].amplitude(), result.amplitude(), 1.0e-10);
+                assertEquals(expected[lane].power(), result.power(), 1.0e-10);
+                assertEquals(0.0, Math.IEEEremainder(expected[lane].phaseRadians() - result.phaseRadians(), 2.0 * Math.PI), 1.0e-8);
+            }
+            assertTrue(cacheCount(cache.summary(), "diffractionHits") - cacheCount(after, "diffractionHits") >= warmHits);
+        }
+    }
+
+    private static long cacheCount(String summary, String name) {
+        int start = summary.indexOf(name + "=") + name.length() + 1;
+        int end = summary.indexOf(' ', start);
+        return Long.parseLong(summary.substring(start, end < 0 ? summary.length() : end));
+    }
+
+    @Test
+    void measureJointDiffractionBatchAgainstScalarReception() {
+        try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS)) {
+            config.when(FrequencyMaterialConfig::diffractionEnabled).thenReturn(true);
+            config.when(FrequencyMaterialConfig::maxDiffractionEdges).thenReturn(2);
+            config.when(FrequencyMaterialConfig::maxReflectionBounces).thenReturn(3);
+            var signal = new FrequencySignal(FREQUENCY, 0.7, 0.3, SPEED);
+            int size = MinecraftJointWavePath.RECEPTION_BATCH_SIZE;
+            boolean thorough = "1".equals(System.getenv("SPECTRA_DIFFRACTION_BENCH"));
+            int rounds = thorough ? 256 : 16, warmup = thorough ? 16 : 8, sampleCount = thorough ? 11 : 7;
+            ThreadMXBean allocation = allocationCounter();
+            for (boolean corner : new boolean[]{false, true}) for (boolean cached : new boolean[]{false, true}) {
+                var captures = new WaveReceptionReflection.Capture[2];
+                for (int i = 0; i < captures.length; i++) {
+                    var level = MinecraftRefractedWorldPathTest.materialLevel(true, -1, -1, -1, -1, corner, false);
+                    var cache = new WaveMaterialGeometryCache();
+                    cache.useStationaryPaths(cached);
+                    var resolver = MaterialWaveAccumulatorTest.resolver();
+                    var entry = cache.acquire(level, BOUNDS, BOUNDS, resolver, FREQUENCY).entry();
+                    captures[i] = new WaveReceptionReflection.Capture(entry, BOUNDS, List.of(), 0L, resolver);
+                }
+                var source = corner ? SOURCE : new Vec3(2.25, 66.5, 2.25);
+                var receivers = new Vec3[size];
+                var amplitudes = new double[size];
+                var delays = new double[size];
+                for (int i = 0; i < size; i++) {
+                    receivers[i] = corner ? RECEIVER.add(0.0, 0.01 * i, 0.0) : new Vec3(2.75, 66.5, 4.12673 + i * 0.021);
+                    amplitudes[i] = corner ? 0.0 : 0.01;
+                    delays[i] = source.distanceTo(receivers[i]) / SPEED;
+                }
+                var output = new WavePathSolver.BatchOutput(size);
+                double[][] samples = new double[2][sampleCount], bytes = new double[2][sampleCount];
+                double[] checksums = new double[2], pairedRatios = new double[sampleCount];
+                long reused = 0;
+                for (int sample = -warmup; sample < sampleCount; sample++) {
+                    for (int step = 0; step < 2; step++) {
+                        int strategy = (sample + step + warmup) & 1;
+                        var capture = captures[strategy];
+                        var surfaces = capture.preparedSurfaces();
+                        double sum = 0.0;
+                        long before = allocation == null ? -1 : allocation.getCurrentThreadAllocatedBytes();
+                        long start = System.nanoTime();
+                        for (int round = 0; round < rounds; round++) {
+                            if (strategy == 0) for (int i = 0; i < size; i++) {
+                                var result = capture.evaluateReception(surfaces, source, receivers[i], signal, signal.amplitude(), amplitudes[i], delays[i], 8, true);
+                                sum += result.amplitude() + result.power() + Math.cos(result.phaseRadians()) + result.paths();
+                            } else {
+                                reused += capture.evaluateJointReceptionBatch(surfaces, source, receivers, signal, amplitudes, delays, 8, null, 0, output);
+                                for (int i = 0; i < size; i++) {
+                                    if (output.pathsAt(i) < 0) throw new AssertionError("Incomplete diffraction lane " + i);
+                                    sum += output.amplitudeAt(i) + output.powerAt(i) + Math.cos(output.phaseAt(i)) + output.pathsAt(i);
+                                }
+                            }
+                        }
+                        double elapsed = (System.nanoTime() - start) / (double) (size * rounds);
+                        long after = allocation == null ? -1 : allocation.getCurrentThreadAllocatedBytes();
+                        checksum = sum;
+                        checksums[strategy] = sum / rounds;
+                        if (sample >= 0) {
+                            samples[strategy][sample] = elapsed;
+                            bytes[strategy][sample] = before < 0 || after < before ? Double.NaN : (after - before) / (double) (size * rounds);
+                        }
+                    }
+                    assertEquals(checksums[0], checksums[1], 1.0e-8 * Math.max(1.0, Math.abs(checksums[0])));
+                    if (sample >= 0) pairedRatios[sample] = samples[1][sample] / samples[0][sample];
+                }
+                Arrays.sort(samples[0]);
+                Arrays.sort(samples[1]);
+                Arrays.sort(bytes[0]);
+                Arrays.sort(bytes[1]);
+                Arrays.sort(pairedRatios);
+                int middle = sampleCount / 2, last = sampleCount - 1;
+                System.out.printf(Locale.ROOT, "[SPECTRA-JOINT-DIFFRACTION-BATCH] corner=%s cached=%s layers=%s scalarMedianNs=%.3f batchMedianNs=%.3f scalarMinNs=%.3f batchMinNs=%.3f scalarMaxNs=%.3f batchMaxNs=%.3f reused=%d checksum=%.12g samples=%d warmupSamples=%d pairsPerSample=%d pairedMedianRatio=%.6f scalarBytesPerPair=%.3f batchBytesPerPair=%.3f%n", corner, cached, captures[1].supportsJointReceptionGroup(source, receivers), samples[0][middle], samples[1][middle], samples[0][0], samples[1][0], samples[0][last], samples[1][last], reused, checksums[1] * 16, sampleCount, warmup, size * rounds, pairedRatios[middle], bytes[0][middle], bytes[1][middle]);
+            }
+        }
+    }
+
+    private static ThreadMXBean allocationCounter() {
+        return ManagementFactory.getThreadMXBean() instanceof ThreadMXBean bean && bean.isThreadAllocatedMemorySupported() && bean.isThreadAllocatedMemoryEnabled() ? bean : null;
+    }
+
     private record Component(double frequency, double amplitude, double delay, double phase) {}
 
     @Test
@@ -354,22 +608,31 @@ class WaveDiffractionSnapshotTest {
         }
 
         var output = new Output();
-        var samples = new double[9];
-        for (int sample = -8; sample < samples.length; sample++) {
+        int rounds = 32, warmup = 16;
+        var samples = new double[11];
+        var bytes = new double[samples.length];
+        ThreadMXBean allocation = allocationCounter();
+        for (int sample = -warmup; sample < samples.length; sample++) {
             output.sum = 0.0;
             output.count = 0;
             boolean complete = true;
+            long before = allocation == null ? -1 : allocation.getCurrentThreadAllocatedBytes();
             long start = System.nanoTime();
-            for (int repeat = 0; repeat < 8; repeat++) for (int i = 0; i < sources.length; i++) complete &= capture.visitStationaryDiffractionCandidates(sources[i], receivers[i], signal, output);
-            double elapsed = (System.nanoTime() - start) / (1000.0 * 8 * sources.length);
+            for (int repeat = 0; repeat < rounds; repeat++) for (int i = 0; i < sources.length; i++) complete &= capture.visitStationaryDiffractionCandidates(sources[i], receivers[i], signal, output);
+            double elapsed = (System.nanoTime() - start) / (1000.0 * rounds * sources.length);
+            long after = allocation == null ? -1 : allocation.getCurrentThreadAllocatedBytes();
             assertTrue(complete);
-            assertTrue(output.count >= 8 * sources.length);
+            assertTrue(output.count >= rounds * sources.length);
             checksum = output.sum;
-            if (sample >= 0) samples[sample] = elapsed;
+            if (sample >= 0) {
+                samples[sample] = elapsed;
+                bytes[sample] = before < 0 || after < before ? Double.NaN : (after - before) / (double) (rounds * sources.length);
+            }
         }
 
         Arrays.sort(samples);
-        System.out.printf(Locale.ROOT, "[SPECTRA-DIFFRACTION-SNAPSHOT] pairs=%d medianUs=%.3f maxSampleUs=%.3f%n", sources.length, samples[samples.length / 2], samples[samples.length - 1]);
+        Arrays.sort(bytes);
+        System.out.printf(Locale.ROOT, "[SPECTRA-DIFFRACTION-SNAPSHOT] pairs=%d medianUs=%.3f maxSampleUs=%.3f minSampleUs=%.3f samples=%d warmupSamples=%d pairsPerSample=%d bytesPerPair=%.3f%n", sources.length, samples[samples.length / 2], samples[samples.length - 1], samples[0], samples.length, warmup, rounds * sources.length, bytes[bytes.length / 2]);
     }
 
 
@@ -828,6 +1091,46 @@ class WaveDiffractionSnapshotTest {
             } finally {
                 FrequencyMaterialAttenuation.endTraversalStats();
             }
+        }
+    }
+
+    @Test
+    void stationaryProductionFallbackReplaysCompleteExactArrivals() {
+        try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS)) {
+            config.when(FrequencyMaterialConfig::diffractionEnabled).thenReturn(true);
+            config.when(FrequencyMaterialConfig::maxDiffractionEdges).thenReturn(2);
+            config.when(FrequencyMaterialConfig::maxReflectionBounces).thenReturn(3);
+            var capture = capture(11, 8, 0);
+            var from = new Vec3(4.094644563689299, 70.523695779665629, 3.083471950867219);
+            var to = new Vec3(13.105680978420306, 70.435826160909269, 11.822829625150467);
+            var tx = new FrequencyMotionSnapshot(from.x, from.y, from.z, 0, 0, 0);
+            var rx = new FrequencyMotionSnapshot(to.x, to.y, to.z, 0, 0, 0);
+            var signal = new FrequencySignal(FREQUENCY, 1.0, 0.0, SPEED);
+            var geometry = capture.jointGeometry();
+            var cache = geometry.world.jointPaths(capture.preparedSurfaces(), geometry.bounds);
+            assertNotNull(cache);
+            var selection = new WaveArrivalSelection();
+            var workspace = new WaveDiffractionPairs.Workspace();
+            var expected = new ArrayList<Component>();
+            cache.setEnabled(false);
+            assertTrue(capture.profileDiffraction(from, to, tx, rx, signal, 8, true, true, true, true, selection, workspace, null, WaveDiffractionPairs.Model.PRODUCTION));
+            assertTrue(selection.profileJointFallback);
+            selection.forEachSpectral((f, a, d, p) -> expected.add(new Component(f, a, d, p)));
+            assertFalse(expected.isEmpty());
+            cache.setEnabled(true);
+            for (int repeat = 0; repeat < 4; repeat++) {
+                assertTrue(capture.profileDiffraction(from, to, tx, rx, signal, 8, true, true, true, true, selection, workspace, null, WaveDiffractionPairs.Model.PRODUCTION));
+                assertTrue(selection.profileJointFallback);
+                assertEquals(repeat > 1, selection.profileDiffractionCacheHit);
+                var actual = new ArrayList<Component>();
+                selection.forEachSpectral((f, a, d, p) -> actual.add(new Component(f, a, d, p)));
+                assertEquals(expected, actual);
+            }
+            assertTrue(cache.summary().contains("diffractionFallbackStores=1 "));
+            assertTrue(cache.summary().contains("diffractionFallbackHits=2 "));
+            cache.clear();
+            assertTrue(capture.profileDiffraction(from, to, tx, rx, signal, 8, true, true, true, true, selection, workspace, null, WaveDiffractionPairs.Model.PRODUCTION));
+            assertFalse(selection.profileDiffractionCacheHit);
         }
     }
 

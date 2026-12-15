@@ -17,8 +17,7 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
@@ -37,7 +36,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-@EventBusSubscriber(modid = "spectra")
 public final class WaveReflectionDepthDiagnostic {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final AtomicBoolean RUNNING = new AtomicBoolean();
@@ -50,8 +48,14 @@ public final class WaveReflectionDepthDiagnostic {
 
     private WaveReflectionDepthDiagnostic() {}
 
-    @SubscribeEvent
-    public static void register(RegisterCommandsEvent event) {
+    public static void install() {
+        NeoForge.EVENT_BUS.addListener(WaveReflectionDepthDiagnostic::register);
+        NeoForge.EVENT_BUS.addListener(WaveReflectionDepthDiagnostic::unload);
+        NeoForge.EVENT_BUS.addListener(WaveReflectionDepthDiagnostic::stopped);
+        NeoForge.EVENT_BUS.addListener(WaveReflectionDepthDiagnostic::sustainedTick);
+    }
+
+    private static void register(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("spectra_profile_capture")
                 .requires(source -> source.hasPermission(2))
                 .then(Commands.argument("from", Vec3Argument.vec3())
@@ -99,16 +103,14 @@ public final class WaveReflectionDepthDiagnostic {
                                 .executes(context -> run(context.getSource(), IntegerArgumentType.getInteger(context, "size"), DoubleArgumentType.getDouble(context, "spread"), 8, true)))));
     }
 
-    @SubscribeEvent
-    public static void unload(LevelEvent.Unload event) {
+    private static void unload(LevelEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel level) {
             if (sustained != null && sustained.level == level) sustained.requestStop(true);
             GEOMETRY.invalidate(level);
         }
     }
 
-    @SubscribeEvent
-    public static void stopped(ServerStoppedEvent event) {
+    private static void stopped(ServerStoppedEvent event) {
         if (sustained != null && sustained.level.getServer() == event.getServer()) {
             sustained.abort();
             sustained = null;
@@ -331,6 +333,7 @@ public final class WaveReflectionDepthDiagnostic {
             int workers = Math.max(1, Math.min(size, FrequencyMaterialConfig.workerThreads()));
             sustained = new SustainedDiffraction(level, bounds, tx, rx, workers, maxPaths, refraction, ticks);
             started = true;
+            diffractionLog("SUSTAINED_JOINT_CACHE_BEFORE %s", GEOMETRY.jointPathSummary());
             diffractionLog("SUSTAINED_START ticks=%d pairs=%d workers=%d maxPaths=%d refraction=%s bounds=%s", ticks, (long) size * size, workers, maxPaths, refraction, bounds);
             source.sendSuccess(() -> Component.literal("Sustained diffraction started. Move the ship now. Results in latest.log."), false);
             return 1;
@@ -350,8 +353,7 @@ public final class WaveReflectionDepthDiagnostic {
         return 1;
     }
 
-    @SubscribeEvent
-    public static void sustainedTick(ServerTickEvent.Post event) {
+    private static void sustainedTick(ServerTickEvent.Post event) {
         var session = sustained;
         if (session == null || session.level.getServer() != event.getServer()) return;
         try {
@@ -470,7 +472,8 @@ public final class WaveReflectionDepthDiagnostic {
                     }
 
                     if (refraction && g.moving() && m.jointFallback > 0 && sample.result.wallNanos > 50_000_000L && (worstJointSample == null || sample.result.wallNanos > worstJointSample.result.wallNanos)) worstJointSample = sample;
-                    diffractionLog("SUSTAINED_SAMPLE tick=%d mode=%s ships=%d moving=%s worldEdges=%d shipEdges=%d pairs=%d incomplete=%d selected=%d jointFallback=%d diffractionCacheHits=%d modelCandidates=%d modelEvaluated=%d modelOffered=%d motionRejected=%d shiftedArrivals=%d maximumShiftHz=%.9g captureMainMs=%.3f prepareWorkerMs=%.3f wallMs=%.3f maxWorkerMs=%.3f outsideWorkerMs=%.3f workerNsPerPair=%.3f allocatedBPerPair=%.3f amplitudeSum=%.12g delaySum=%.12g knownPhaseSum=%.12g", sample.tick, sample.mode, g.ships(), g.moving(), g.worldEdges(), g.shipEdges(), m.pairs, m.incomplete, m.selected, m.jointFallback, m.diffractionCacheHits, m.modelCandidates, m.modelEvaluated, m.modelOffered, m.motionRejected, m.shiftedArrivals, m.maximumShiftHz, ms(sample.captureNanos), ms(sample.prepareNanos), ms(sample.result.wallNanos), ms(m.maxWorkerNanos), ms(Math.max(0L, sample.result.wallNanos - m.maxWorkerNanos)), (double) m.workerNanos / m.pairs, m.allocated < 0 ? -1.0 : (double) m.allocated / m.pairs, m.amplitudeSum, m.delaySum, m.phaseSum);
+                    diffractionLog("SUSTAINED_SAMPLE tick=%d mode=%s ships=%d moving=%s worldEdges=%d shipEdges=%d pairs=%d incomplete=%d selected=%d jointFallback=%d diffractionCacheHits=%d partialDiffractionReplays=%d modelCandidates=%d modelEvaluated=%d modelOffered=%d motionRejected=%d shiftedArrivals=%d maximumShiftHz=%.9g captureMainMs=%.3f prepareWorkerMs=%.3f wallMs=%.3f maxWorkerMs=%.3f outsideWorkerMs=%.3f workerNsPerPair=%.3f allocatedBPerPair=%.3f amplitudeSum=%.12g delaySum=%.12g knownPhaseSum=%.12g", sample.tick, sample.mode, g.ships(), g.moving(), g.worldEdges(), g.shipEdges(), m.pairs, m.incomplete, m.selected, m.jointFallback, m.diffractionCacheHits, m.partialDiffractionReplays, m.modelCandidates, m.modelEvaluated, m.modelOffered, m.motionRejected, m.shiftedArrivals, m.maximumShiftHz, ms(sample.captureNanos), ms(sample.prepareNanos), ms(sample.result.wallNanos), ms(m.maxWorkerNanos), ms(Math.max(0L, sample.result.wallNanos - m.maxWorkerNanos)), (double) m.workerNanos / m.pairs, m.allocated < 0 ? -1.0 : (double) m.allocated / m.pairs, m.amplitudeSum, m.delaySum, m.phaseSum);
+                    if (sample.mode == DiffractionMode.PRODUCTION && g.moving()) diffractionLog("SUSTAINED_PARTIAL tick=%d consideredPairs=%d eligiblePairs=%d unavailablePairs=%d lookups=%d scopeRejected=%d endpointRejected=%d cheapSkipped=%d admissionDeferred=%d dependencyRejected=%d replays=%d", sample.tick, m.partialConsidered, m.partialEligible, m.partialUnavailable, m.partialLookups, m.partialScopeRejected, m.partialEndpointRejected, m.partialCheapSkipped, m.partialAdmissionDeferred, m.partialDependencyRejected, m.partialDiffractionReplays);
                 }
             }
 
@@ -561,6 +564,7 @@ public final class WaveReflectionDepthDiagnostic {
                 lateMovingByFallback[i][0].log(MODES[i], "moving_ship_no_fallback", "late_half");
                 lateMovingByFallback[i][1].log(MODES[i], "moving_ship_fallback", "late_half");
             }
+            diffractionLog("SUSTAINED_JOINT_CACHE_AFTER %s", GEOMETRY.jointPathSummary());
             diffractionLog("SUSTAINED_END ticks=%d submitted=%d completed=%d busyTicks=%d invalidCaptures=%d invalidGeometry=%d staleMaterials=%d movingCaptures=%d stationaryCaptures=%d noShipCaptures=%d stopped=%s", elapsed, submitted, completed, busyTicks, invalidCaptures, invalidGeometry, staleMaterials, movingCaptures, stationaryCaptures, noShipCaptures, stopping);
         }
 
@@ -590,15 +594,21 @@ public final class WaveReflectionDepthDiagnostic {
         final WaveDiffractionPairs.Workspace workspace = new WaveDiffractionPairs.Workspace();
         long pairs, incomplete, jointFallback, selected, competitiveDoubleArrivals, doubleSelected, workerNanos, allocated, workspaceBytes;
         long maxWorkerNanos;
-        long modelCandidates, modelEvaluated, modelValidated, modelOffered, nonparallelOffered, motionRejected, diffractionCacheHits;
+        long modelCandidates, modelEvaluated, modelValidated, modelOffered, nonparallelOffered, motionRejected, diffractionCacheHits, partialDiffractionReplays;
+        long partialConsidered, partialEligible, partialUnavailable, partialLookups, partialScopeRejected, partialEndpointRejected, partialCheapSkipped, partialAdmissionDeferred, partialDependencyRejected;
         double amplitudeSum, delaySum, phaseSum, maximumShiftHz;
         long shiftedArrivals;
         double speed;
 
+        DiffractionMetrics() {
+            selection.profilingPartialDiffraction = true;
+        }
+
         void reset(double speed) {
             this.speed = speed;
             pairs = incomplete = jointFallback = selected = competitiveDoubleArrivals = doubleSelected = workerNanos = maxWorkerNanos = allocated = workspaceBytes = 0L;
-            modelCandidates = modelEvaluated = modelValidated = modelOffered = nonparallelOffered = motionRejected = diffractionCacheHits = 0L;
+            modelCandidates = modelEvaluated = modelValidated = modelOffered = nonparallelOffered = motionRejected = diffractionCacheHits = partialDiffractionReplays = 0L;
+            partialConsidered = partialEligible = partialUnavailable = partialLookups = partialScopeRejected = partialEndpointRejected = partialCheapSkipped = partialAdmissionDeferred = partialDependencyRejected = 0L;
             amplitudeSum = delaySum = phaseSum = maximumShiftHz = 0.0;
             shiftedArrivals = 0L;
         }
@@ -637,6 +647,16 @@ public final class WaveReflectionDepthDiagnostic {
             maxWorkerNanos = Math.max(maxWorkerNanos, other.maxWorkerNanos);
             workspaceBytes += other.workspaceBytes;
             diffractionCacheHits += other.diffractionCacheHits;
+            partialDiffractionReplays += other.partialDiffractionReplays;
+            partialConsidered += other.partialConsidered;
+            partialEligible += other.partialEligible;
+            partialUnavailable += other.partialUnavailable;
+            partialLookups += other.partialLookups;
+            partialScopeRejected += other.partialScopeRejected;
+            partialEndpointRejected += other.partialEndpointRejected;
+            partialCheapSkipped += other.partialCheapSkipped;
+            partialAdmissionDeferred += other.partialAdmissionDeferred;
+            partialDependencyRejected += other.partialDependencyRejected;
             modelCandidates += other.modelCandidates;
             modelEvaluated += other.modelEvaluated;
             modelValidated += other.modelValidated;
@@ -687,7 +707,7 @@ public final class WaveReflectionDepthDiagnostic {
                     boolean consistent = previous[index] == null || previous[index].sameResults(m);
                     if (previous[index] == null) previous[index] = m;
                     complete[index] &= m.incomplete == 0 && consistent;
-                    diffractionLog("ROUND round=%d mode=%s pairs=%d incomplete=%d jointFallback=%d selected=%d competitiveDoubleArrivals=%d doubleSelected=%d wallMs=%.3f workerMs=%.3f workerNsPerPair=%.3f allocatedB=%d allocatedBPerPair=%.3f pairWorkspaceArrayB=%d amplitudeSum=%.12g delaySum=%.12g knownPhaseSum=%.12g diffractionCacheHits=%d modelCandidates=%d modelEvaluated=%d modelValidated=%d modelOffered=%d nonparallelOffered=%d motionRejected=%d shiftedArrivals=%d maximumShiftHz=%.9g consistent=%s", round + 1, mode, m.pairs, m.incomplete, m.jointFallback, m.selected, m.competitiveDoubleArrivals, m.doubleSelected, ms(result.wallNanos), ms(m.workerNanos), (double) m.workerNanos / m.pairs, m.allocated, m.allocated < 0 ? -1.0 : (double) m.allocated / m.pairs, m.workspaceBytes, m.amplitudeSum, m.delaySum, m.phaseSum, m.diffractionCacheHits, m.modelCandidates, m.modelEvaluated, m.modelValidated, m.modelOffered, m.nonparallelOffered, m.motionRejected, m.shiftedArrivals, m.maximumShiftHz, consistent);
+                    diffractionLog("ROUND round=%d mode=%s pairs=%d incomplete=%d jointFallback=%d selected=%d competitiveDoubleArrivals=%d doubleSelected=%d wallMs=%.3f workerMs=%.3f workerNsPerPair=%.3f allocatedB=%d allocatedBPerPair=%.3f pairWorkspaceArrayB=%d amplitudeSum=%.12g delaySum=%.12g knownPhaseSum=%.12g diffractionCacheHits=%d partialDiffractionReplays=%d modelCandidates=%d modelEvaluated=%d modelValidated=%d modelOffered=%d nonparallelOffered=%d motionRejected=%d shiftedArrivals=%d maximumShiftHz=%.9g consistent=%s", round + 1, mode, m.pairs, m.incomplete, m.jointFallback, m.selected, m.competitiveDoubleArrivals, m.doubleSelected, ms(result.wallNanos), ms(m.workerNanos), (double) m.workerNanos / m.pairs, m.allocated, m.allocated < 0 ? -1.0 : (double) m.allocated / m.pairs, m.workspaceBytes, m.amplitudeSum, m.delaySum, m.phaseSum, m.diffractionCacheHits, m.partialDiffractionReplays, m.modelCandidates, m.modelEvaluated, m.modelValidated, m.modelOffered, m.nonparallelOffered, m.motionRejected, m.shiftedArrivals, m.maximumShiftHz, consistent);
                 }
             }
         }
@@ -733,6 +753,16 @@ public final class WaveReflectionDepthDiagnostic {
                     }
                     if (result.selection.profileJointFallback) result.jointFallback++;
                     if (result.selection.profileDiffractionCacheHit) result.diffractionCacheHits++;
+                    result.partialDiffractionReplays += result.selection.profilePartialDiffractionReplays;
+                    result.partialConsidered += result.selection.profilePartialConsidered;
+                    result.partialEligible += result.selection.profilePartialEligible;
+                    result.partialUnavailable += result.selection.profilePartialUnavailable;
+                    result.partialLookups += result.selection.profilePartialLookups;
+                    result.partialScopeRejected += result.selection.profilePartialScopeRejected;
+                    result.partialEndpointRejected += result.selection.profilePartialEndpointRejected;
+                    result.partialCheapSkipped += result.selection.profilePartialCheapSkipped;
+                    result.partialAdmissionDeferred += result.selection.profilePartialAdmissionDeferred;
+                    result.partialDependencyRejected += result.selection.profilePartialDependencyRejected;
                     result.modelCandidates += result.workspace.candidates;
                     result.modelEvaluated += result.workspace.supported;
                     result.modelValidated += result.workspace.validated;

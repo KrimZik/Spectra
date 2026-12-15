@@ -10,6 +10,34 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class FrequencyBroadbandReceptionTest {
     @Test
+    void integrationWorkspacePreservesNestedSamplingAndRecoversAfterFailure() {
+        var signal = new FrequencySignal(1000.0, 1.0, 0.0, 300.0, 200.0);
+        var knots = new double[]{940.0, 1000.0, 1060.0};
+        FrequencyBroadbandReception.PathSampler direct = (hz, paths) -> paths.add(hz / 1000.0, 0.03, 0.2);
+        var expected = FrequencyBroadbandReception.evaluate(signal, 1000.0, 160.0, 10.0, knots, direct);
+        var nested = FrequencyBroadbandReception.evaluate(signal, 1000.0, 160.0, 10.0, knots, (hz, paths) -> {
+            var inner = FrequencyBroadbandReception.evaluate(signal, 1000.0, 200.0, 0.0, null, (sample, arrivals) -> arrivals.add(0.5, 0.01, 0.0));
+            assertEquals(0.5, inner.amplitude(), 1.0e-12);
+            direct.sample(hz, paths);
+        });
+        assertEquals(expected.amplitude(), nested.amplitude(), 0.0);
+        assertEquals(expected.delay(), nested.delay(), 0.0);
+        assertEquals(expected.phase(), nested.phase(), 0.0);
+        boolean failed = false;
+        try {
+            FrequencyBroadbandReception.evaluate(signal, 1000.0, 160.0, 10.0, knots, (hz, paths) -> { throw new IllegalStateException(); });
+        } catch (IllegalStateException exception) {
+            failed = true;
+        }
+
+        assertTrue(failed);
+        var repeated = FrequencyBroadbandReception.evaluate(signal, 1000.0, 160.0, 10.0, knots, direct);
+        assertEquals(expected.amplitude(), repeated.amplitude(), 0.0);
+        assertEquals(expected.delay(), repeated.delay(), 0.0);
+        assertEquals(expected.phase(), repeated.phase(), 0.0);
+    }
+
+    @Test
     void movingVariablePathsAgreeWithConstantAnalyticIntegration() {
         var random = new Random(517);
         for (int i = 0; i < 256; i++) {
@@ -375,6 +403,40 @@ class FrequencyBroadbandReceptionTest {
                 assertEquals(expected.center().phase(i), actual.center().phase(i), 0.0);
             }
         }
+    }
+
+    @Test
+    void capturedMovingGroupsReuseExactFrequencySamples() {
+        var signal = new FrequencySignal(915_000_000.0, 1.0, 0.0, 299_792_458.0, 20_000_000.0);
+        double[] knots = {909_000_000.0, 915_000_000.0, 921_000_000.0};
+        int[] samples = {0};
+        for (int run = 0; run < 2; run++) {
+            double variation = 0.5 + run;
+            FrequencyBroadbandReception.MovingPathSampler sampler = (hz, paths) -> {
+                samples[0]++;
+                for (int i = 0; i < 8; i++) paths.add(hz * (1.0 + i * 1.0e-8), (1.0 + i * 0.1) * Math.exp(-Math.abs(hz - signal.frequencyHz()) * variation * 1.0e-9), 1.0e-7 + i * 1.0e-9, 0.1 * i);
+            };
+            samples[0] = 0;
+            var expected = FrequencyBroadbandReception.evaluateMoving(signal, signal.frequencyHz(), 30_000_000.0, 0.0, knots, sampler);
+            int previousSamples = samples[0];
+            samples[0] = 0;
+            var actual = FrequencyBroadbandReception.evaluateMovingCaptured(signal, signal.frequencyHz(), 30_000_000.0, 0.0, knots, sampler);
+            assertTrue(Double.isFinite(actual.amplitude()));
+            assertEquals(Double.doubleToLongBits(expected.amplitude()), Double.doubleToLongBits(actual.amplitude()));
+            assertEquals(97, previousSamples);
+            assertEquals(13, samples[0]);
+        }
+    }
+
+    @Test
+    void capturedMovingGroupsPreserveIncompatibleSamples() {
+        var signal = new FrequencySignal(1000.0, 1.0, 0.0, 300.0, 200.0);
+        FrequencyBroadbandReception.MovingPathSampler sampler = (hz, paths) -> {
+            paths.add(hz, 0.5, 0.01, 0.0);
+            paths.add(hz * 1.01, 0.3, hz == 1000.0 ? 0.02 : 0.03, 0.1);
+        };
+        var actual = FrequencyBroadbandReception.evaluateMovingCaptured(signal, 1000.0, 300.0, 0.0, new double[]{1000.0}, sampler);
+        assertTrue(Double.isNaN(actual.amplitude()));
     }
 
 }

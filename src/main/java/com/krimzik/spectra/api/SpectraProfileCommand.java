@@ -26,8 +26,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
@@ -38,7 +37,6 @@ import java.lang.management.ManagementFactory;
 import java.util.Arrays;
 import java.util.Locale;
 
-@EventBusSubscriber(modid = "spectra")
 public final class SpectraProfileCommand {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final double FREQUENCY = 915_000_000.0;
@@ -105,6 +103,13 @@ public final class SpectraProfileCommand {
 
     private SpectraProfileCommand() {}
 
+    public static void install() {
+        NeoForge.EVENT_BUS.addListener(SpectraProfileCommand::register);
+        NeoForge.EVENT_BUS.addListener(SpectraProfileCommand::onThreadedProfileTick);
+        NeoForge.EVENT_BUS.addListener(SpectraProfileCommand::onThreadedProfileLevelUnload);
+        NeoForge.EVENT_BUS.addListener(SpectraProfileCommand::onThreadedProfileServerStopped);
+    }
+
     private record Emitter(Vec3 position, FrequencySignal signal, Vec3 additionalWorldVelocityMetersPerSecond) implements FrequencyEmitter {
         Emitter(Vec3 position, FrequencySignal signal) { this(position, signal, Vec3.ZERO); }
 
@@ -118,8 +123,7 @@ public final class SpectraProfileCommand {
         Receiver(Vec3 position, double tunedFrequencyHz, double toleranceHz) { this(position, tunedFrequencyHz, toleranceHz, Vec3.ZERO); }
     }
 
-    @SubscribeEvent
-    public static void register(RegisterCommandsEvent event) {
+    private static void register(RegisterCommandsEvent event) {
         event.getDispatcher().register(
                 Commands.literal("spectra_profile")
                         .requires(source -> source.hasPermission(2))
@@ -167,6 +171,7 @@ public final class SpectraProfileCommand {
                 .then(productionReflectionOrder("receiver_major", true))
                 .then(productionReflectionOrder("auto_repeat", false))
                 .then(productionReflectionOrder("auto_repeat_no_joint_batch", false))
+                .then(productionReflectionOrder("auto_repeat_no_joint_diffraction", false))
                 .then(productionReflectionOrder("auto_repeat_uncached", false))
                 .then(productionReflectionOrder("auto_repeat_mixed", false))
                 .then(productionReflectionOrder("auto_repeat_moving", false))
@@ -565,7 +570,7 @@ public final class SpectraProfileCommand {
                 engine.useMotionExpiryForDiagnostic(!productionOrder.endsWith("_no_cancel"));
             }
             engine.useReceiverGroupsForDiagnostic(!productionOrder.equals("auto_no_groups"), !productionOrder.equals("auto_flat_groups"));
-            engine.useJointReceptionBatchForDiagnostic(!productionOrder.endsWith("_no_joint_batch"));
+            engine.useJointReceptionBatchForDiagnostic(!productionOrder.endsWith("_no_joint_batch"), !productionOrder.endsWith("_no_joint_diffraction"));
             if (receiverMajor) engine.useReceiverMajorForDiagnostic();
         }
 
@@ -785,8 +790,7 @@ public final class SpectraProfileCommand {
         return end >= start && end != 0L ? (end - start) * 1.0e-6 : Double.NaN;
     }
 
-    @SubscribeEvent
-    public static void onThreadedProfileTick(LevelTickEvent.Post event) {
+    private static void onThreadedProfileTick(LevelTickEvent.Post event) {
         ThreadedProfile profile = activeThreadedProfile;
 
         if (profile == null || event.getLevel() != profile.level) {
@@ -969,8 +973,7 @@ public final class SpectraProfileCommand {
         }
     }
 
-    @SubscribeEvent
-    public static void onThreadedProfileLevelUnload(LevelEvent.Unload event) {
+    private static void onThreadedProfileLevelUnload(LevelEvent.Unload event) {
         ThreadedProfile profile = activeThreadedProfile;
 
         if (profile != null && event.getLevel() == profile.level) {
@@ -982,8 +985,7 @@ public final class SpectraProfileCommand {
         }
     }
 
-    @SubscribeEvent
-    public static void onThreadedProfileServerStopped(ServerStoppedEvent event) {
+    private static void onThreadedProfileServerStopped(ServerStoppedEvent event) {
         ThreadedProfile profile = activeThreadedProfile;
 
         if (profile != null && profile.level.getServer() == event.getServer()) {

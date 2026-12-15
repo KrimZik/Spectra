@@ -466,17 +466,26 @@ public final class FrequencyMaterialWorldSnapshot {
     FrequencyMaterialSectionSnapshot.LayerRuns jointLayerRuns(Vec3 source, Vec3[] receivers) {
         var section = sameSection(source.x, source.y, source.z, source.x, source.y, source.z);
         if (section == null || uniformCell(section) != null || section.snapshot() == null) return null;
-        for (var receiver : receivers) if (sameSection(source.x, source.y, source.z, receiver.x, receiver.y, receiver.z) != section) return null;
+        int x = (int) Math.floor(source.x) & ~15, y = (int) Math.floor(source.y) & ~15, z = (int) Math.floor(source.z) & ~15;
+        double lowY = Math.max(y, minY), highX = Math.min(x + 16.0, Integer.MAX_VALUE), highY = Math.min(y + 16.0, maxY), highZ = Math.min(z + 16.0, Integer.MAX_VALUE);
         var grid = section.snapshot().grid();
         var whole = grid.layers();
-        if (whole != null) return whole;
-        int x = (int) Math.floor(source.x) & ~15, y = (int) Math.floor(source.y) & ~15, z = (int) Math.floor(source.z) & ~15;
-        int sx = ((int) Math.floor(source.x) & 15) >>> 3, sy = ((int) Math.floor(source.y) & 15) >>> 3, sz = ((int) Math.floor(source.z) & 15) >>> 3;
+        if (whole != null) {
+            for (var receiver : receivers) {
+                if (!(receiver.x >= x && receiver.x < highX && receiver.y >= lowY && receiver.y < highY && receiver.z >= z && receiver.z < highZ)) return null;
+            }
+            return whole;
+        }
+
+        double halfX = x + 8.0, halfY = y + 8.0, halfZ = z + 8.0;
+        int sx = source.x < halfX ? 0 : 1, sy = source.y < halfY ? 0 : 1, sz = source.z < halfZ ? 0 : 1;
         int shared = 7;
         for (var receiver : receivers) {
-            if (((int) Math.floor(receiver.x) - x) >>> 3 != sx) shared &= ~1;
-            if (((int) Math.floor(receiver.y) - y) >>> 3 != sy) shared &= ~2;
-            if (((int) Math.floor(receiver.z) - z) >>> 3 != sz) shared &= ~4;
+            if (!(receiver.x >= x && receiver.x < highX && receiver.y >= lowY && receiver.y < highY && receiver.z >= z && receiver.z < highZ)) return null;
+            if ((receiver.x < halfX ? 0 : 1) != sx) shared &= ~1;
+            if ((receiver.y < halfY ? 0 : 1) != sy) shared &= ~2;
+            if ((receiver.z < halfZ ? 0 : 1) != sz) shared &= ~4;
+            if ((shared & (shared - 1)) == 0) return null;
         }
         for (int axis = 1; axis <= 4; axis <<= 1) {
             int transverse = 7 ^ axis;

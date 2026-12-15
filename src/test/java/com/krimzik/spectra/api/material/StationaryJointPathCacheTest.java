@@ -276,6 +276,7 @@ class StationaryJointPathCacheTest {
         var scope = new Object();
         var lookup = new StationaryJointPathCache.SingleLookup();
         for (var route : StationaryJointPathCache.Route.values()) {
+            if (route == StationaryJointPathCache.Route.PARTIAL_DIFFRACTION) continue;
             var key = cache.key(scope, TX, List.of(RX), FREQUENCY, SPEED, 1.0, true, 8, 3, route);
             assertNull(cache.lookupSingle(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, true, 8, 3, route));
             var missed = lookup.takeMissedKey();
@@ -290,7 +291,7 @@ class StationaryJointPathCacheTest {
             assertTrue(first == cache.lookupSingle(lookup, scope, TX, RX, FREQUENCY, SPEED, 1.0, true, 8, 3, route));
             assertNull(lookup.takeMissedKey());
         }
-        assertTrue(cache.summary().contains("protectedPairs=" + StationaryJointPathCache.Route.values().length), cache.summary());
+        assertTrue(cache.summary().contains("protectedPairs=" + (StationaryJointPathCache.Route.values().length - 1)), cache.summary());
     }
     @Test
     void stationaryDiffractionReusesCompleteArrivalsWithExactParameters() {

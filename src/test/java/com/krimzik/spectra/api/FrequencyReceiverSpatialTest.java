@@ -23,6 +23,16 @@ import static org.mockito.Mockito.*;
 
 class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
     @Test
+    void publicDiscoveryUsesAutomaticStrategy() throws NoSuchMethodException {
+        var type = FrequencyEngine.class;
+        var consumer = java.util.function.Consumer.class;
+        assertNotNull(type.getMethod("forEachSubscribedReceiverInRange", double.class, Vec3.class, double.class, consumer));
+        assertThrows(NoSuchMethodException.class, () -> type.getMethod("forEachReceiverSubscribedSnapshotInRange", double.class, Vec3.class, double.class, consumer));
+        assertThrows(NoSuchMethodException.class, () -> type.getMethod("forEachReceiverSubscribedLiveInRange", double.class, Vec3.class, double.class, consumer));
+        assertThrows(NoSuchMethodException.class, () -> type.getMethod("forEachReceiverSubscribedHybridInRange", double.class, Vec3.class, double.class, consumer));
+    }
+
+    @Test
     void subscribedReceiverSpatialSnapshotsTrackExplicitMovement() {
         final class MovingReceiver implements FrequencyReceiver {
             Vec3 location = new Vec3(4.0, 0.0, 0.0);
@@ -1024,7 +1034,7 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
         List<FrequencyReceiver> found = new ArrayList<>();
 
         try (MockedStatic<FrequencySpace> space = mockWorldSpace(level)) {
-            engine.forEachReceiverSubscribedHybridInRange(440.0, Vec3.ZERO, 2.0, found::add);
+            engine.forEachSubscribedReceiverInRange(440.0, Vec3.ZERO, 2.0, found::add);
 
             assertEquals(1, found.size());
             assertSame(fixed, found.getFirst());
@@ -1034,7 +1044,7 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
             found.clear();
             space.clearInvocations();
 
-            engine.forEachReceiverSubscribedHybridInRange(440.0, Vec3.ZERO, 2.0, found::add);
+            engine.forEachSubscribedReceiverInRange(440.0, Vec3.ZERO, 2.0, found::add);
 
             assertEquals(1, found.size());
             assertSame(fixed, found.getFirst());
@@ -1044,7 +1054,7 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
             dynamic.location = new Vec3(1.5, 0, 0);
             found.clear();
 
-            engine.forEachReceiverSubscribedHybridInRange(440.0, Vec3.ZERO, 2.0, found::add);
+            engine.forEachSubscribedReceiverInRange(440.0, Vec3.ZERO, 2.0, found::add);
 
             assertEquals(2, found.size());
             assertTrue(found.stream().anyMatch(r -> r == fixed));
@@ -1054,7 +1064,7 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
             engine.markReceiverWorldPositionDirty(fixed);
 
             found.clear();
-            engine.forEachReceiverSubscribedHybridInRange(440.0, fixed.location, 0.0, found::add);
+            engine.forEachSubscribedReceiverInRange(440.0, fixed.location, 0.0, found::add);
 
             assertEquals(1, found.size());
             assertSame(fixed, found.getFirst());
@@ -1064,7 +1074,7 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
             found.clear();
             space.clearInvocations();
 
-            engine.forEachReceiverSubscribedHybridInRange(440.0, fixed.location, 0.0, found::add);
+            engine.forEachSubscribedReceiverInRange(440.0, fixed.location, 0.0, found::add);
 
             assertEquals(1, found.size());
             assertSame(fixed, found.getFirst());
@@ -1130,14 +1140,14 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
             ship.location = new Vec3(1, 0, 0);
 
             List<FrequencyReceiver> found = new ArrayList<>();
-            engine.forEachReceiverSubscribedHybridInRange(440.0, new Vec3(1, 0, 0), 0.0, found::add);
+            engine.forEachSubscribedReceiverInRange(440.0, new Vec3(1, 0, 0), 0.0, found::add);
 
             assertEquals(1, found.size());
             assertSame(ship, found.getFirst());
 
             found.clear();
 
-            engine.forEachReceiverSubscribedHybridInRange(880.0, new Vec3(1, 0, 0), 0.0, found::add);
+            engine.forEachSubscribedReceiverInRange(880.0, new Vec3(1, 0, 0), 0.0, found::add);
 
             assertEquals(1, found.size());
             assertSame(fixed, found.getFirst());
@@ -1145,7 +1155,7 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
             engine.onSublevelRemoved(shipId);
 
             found.clear();
-            engine.forEachReceiverSubscribedHybridInRange(440.0, new Vec3(1, 0, 0), 0.0, found::add);
+            engine.forEachSubscribedReceiverInRange(440.0, new Vec3(1, 0, 0), 0.0, found::add);
 
             assertTrue(found.isEmpty());
         }
@@ -1172,7 +1182,7 @@ class FrequencyReceiverSpatialTest extends FrequencyEngineFixture {
         List<FrequencyReceiver> found = new ArrayList<>();
 
         try (MockedStatic<FrequencySpace> space = mockWorldSpace(level)) {
-            engine.forEachReceiverSubscribedHybridInRange(440.0, Vec3.ZERO, 0.0, found::add);
+            engine.forEachSubscribedReceiverInRange(440.0, Vec3.ZERO, 0.0, found::add);
             assertEquals(1, found.size());
             assertSame(receiver, found.getFirst());
 

@@ -6,11 +6,13 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.ApiStatus;
 
-import java.util.LinkedHashMap;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.function.IntToDoubleFunction;
 
 @ApiStatus.Internal
 public final class StationaryBandPath {
+    private static final ThreadLocal<LossProfile> PROFILES = ThreadLocal.withInitial(LossProfile::new);
     private final ResourceLocation[] materials;
     private final double[] losses;
     private final double amplitude, delay, phase;
@@ -49,42 +51,74 @@ public final class StationaryBandPath {
         return prepare(snapshot, null, source, receiver, result.crossingCount(), result::x, result::y, result::z, result.attenuationDb(), amplitude, result.delaySeconds(), signal.phaseRadians(), signal.frequencyHz());
     }
 
-    private static StationaryBandPath prepare(FrequencyMaterialWorldSnapshot snapshot, MinecraftJointWavePath.Geometry geometry, Vec3 source, Vec3 receiver, int crossings, IntToDoubleFunction x, IntToDoubleFunction y, IntToDoubleFunction z, double expectedLoss, double amplitude, double delay, double phase, double frequency) {
-        var builder = new LossProfile();
-        if (snapshot.enabled()) {
-            double ax = source.x, ay = source.y, az = source.z;
-            for (int i = 0; i <= crossings; i++) {
-                double bx = i == crossings ? receiver.x : x.applyAsDouble(i), by = i == crossings ? receiver.y : y.applyAsDouble(i), bz = i == crossings ? receiver.z : z.applyAsDouble(i);
-                builder.begin(MaterialAttenuationMath.distanceMeters(bx - ax, by - ay, bz - az));
-                if (builder.distance != 0.0) {
-                    boolean collected;
-                    if (geometry == null || geometry.ships.isEmpty()) {
-                        collected = FrequencyMaterialAttenuation.collectValidatedSnapshotMaterials(snapshot, ax, ay, az, bx, by, bz, builder);
-                    } else {
-                        var traversal = CapturedMaterialTraversal.acquire(false);
-                        try {
-                            traversal.requireCompleteCoverage();
-                            collected = geometry.collect(traversal, ax, ay, az, bx, by, bz, false) && traversal.overlay.replayWithLoss(builder);
-                        } finally {
-                            traversal.release();
-                        }
-                    }
-                    if (!collected || !builder.valid || builder.end != 1.0) return null;
-                }
-                ax = bx; ay = by; az = bz;
-            }
+    static StationaryBandPath prepareStraight(FrequencyMaterialWorldSnapshot snapshot, Vec3 source, Vec3 receiver, double distance, double frequency, double expectedFactor) {
+        if (!snapshot.enabled() || !snapshot.materialRulesCurrent() || FrequencyMaterialAttenuation.profilingSnapshotPath() || !(distance > 0.0 && Double.isFinite(distance)) || !(expectedFactor > 0.0 && Double.isFinite(expectedFactor))) return null;
+        if (Math.min(source.y, receiver.y) < snapshot.minY() || Math.max(source.y, receiver.y) >= snapshot.maxY()) return null;
+        if (snapshot.uniformPathCell(source.x, source.y, source.z, receiver.x, receiver.y, receiver.z) != null) return null;
+        var builder = acquireProfile();
+        try {
+            builder.begin(distance);
+            if (!FrequencyMaterialAttenuation.collectValidatedSnapshotMaterials(snapshot, source.x, source.y, source.z, receiver.x, receiver.y, receiver.z, builder) || !builder.valid || builder.end != 1.0 || !snapshot.materialRulesCurrent()) return null;
+            var result = builder.finish(1.0, 0.0, 0.0);
+            double actual = result.amplitudeAt(frequency);
+            return Double.isFinite(actual) && Math.abs(actual - expectedFactor) <= 1.0e-12 * expectedFactor ? result : null;
+        } catch (IllegalStateException exception) {
+            return null;
+        } finally {
+            builder.release();
         }
-        if (!snapshot.materialRulesCurrent() || geometry != null && !geometry.current()) return null;
-        var result = builder.finish(amplitude, delay, phase);
-        double actual = result.lossAt(frequency);
-        if (!Double.isFinite(actual) || Math.abs(actual - expectedLoss) > 1.0e-10 * Math.max(1.0, expectedLoss)) return null;
-        return result;
+    }
+
+    private static StationaryBandPath prepare(FrequencyMaterialWorldSnapshot snapshot, MinecraftJointWavePath.Geometry geometry, Vec3 source, Vec3 receiver, int crossings, IntToDoubleFunction x, IntToDoubleFunction y, IntToDoubleFunction z, double expectedLoss, double amplitude, double delay, double phase, double frequency) {
+        var builder = acquireProfile();
+        try {
+            if (snapshot.enabled()) {
+                double ax = source.x, ay = source.y, az = source.z;
+                for (int i = 0; i <= crossings; i++) {
+                    double bx = i == crossings ? receiver.x : x.applyAsDouble(i), by = i == crossings ? receiver.y : y.applyAsDouble(i), bz = i == crossings ? receiver.z : z.applyAsDouble(i);
+                    builder.begin(MaterialAttenuationMath.distanceMeters(bx - ax, by - ay, bz - az));
+                    if (builder.distance != 0.0) {
+                        boolean collected;
+                        if (geometry == null || geometry.ships.isEmpty()) {
+                            collected = FrequencyMaterialAttenuation.collectValidatedSnapshotMaterials(snapshot, ax, ay, az, bx, by, bz, builder);
+                        } else {
+                            var traversal = CapturedMaterialTraversal.acquire(false);
+                            try {
+                                traversal.requireCompleteCoverage();
+                                collected = geometry.collect(traversal, ax, ay, az, bx, by, bz, false) && traversal.overlay.replayWithLoss(builder);
+                            } finally {
+                                traversal.release();
+                            }
+                        }
+                        if (!collected || !builder.valid || builder.end != 1.0) return null;
+                    }
+                    ax = bx; ay = by; az = bz;
+                }
+            }
+            if (!snapshot.materialRulesCurrent() || geometry != null && !geometry.current()) return null;
+            var result = builder.finish(amplitude, delay, phase);
+            double actual = result.lossAt(frequency);
+            if (!Double.isFinite(actual) || Math.abs(actual - expectedLoss) > 1.0e-10 * Math.max(1.0, expectedLoss)) return null;
+            return result;
+        } finally {
+            builder.release();
+        }
+    }
+
+    private static LossProfile acquireProfile() {
+        var shared = PROFILES.get();
+        var builder = shared.busy ? new LossProfile() : shared;
+        builder.busy = true;
+        return builder;
     }
 
     private static final class LossProfile implements FrequencyMaterialAttenuation.MaterialSegmentConsumer {
-        private final LinkedHashMap<ResourceLocation, Double> totals = new LinkedHashMap<>();
+        private ResourceLocation[] materials = new ResourceLocation[8];
+        private double[] losses = new double[8];
+        private HashMap<ResourceLocation, Integer> indices;
+        private int size;
         private double distance, end;
-        private boolean valid;
+        private boolean valid, busy;
 
         private void begin(double distance) {
             this.distance = distance;
@@ -103,19 +137,51 @@ public final class StationaryBandPath {
                 return;
             }
             double amount = loss * (distance * (to - from));
-            if (amount != 0.0) totals.merge(material, amount, Double::sum);
+            if (amount != 0.0) add(material, amount);
             end = to;
         }
 
-        private StationaryBandPath finish(double amplitude, double delay, double phase) {
-            var materials = new ResourceLocation[totals.size()];
-            double[] losses = new double[materials.length];
-            int i = 0;
-            for (var entry : totals.entrySet()) {
-                materials[i] = entry.getKey();
-                losses[i++] = entry.getValue();
+        private void add(ResourceLocation material, double amount) {
+            if (indices == null) {
+                for (int i = 0; i < size; i++) {
+                    if (material.equals(materials[i])) {
+                        losses[i] += amount;
+                        return;
+                    }
+                }
+                if (size == 16) {
+                    indices = new HashMap<>();
+                    for (int i = 0; i < size; i++) indices.put(materials[i], i);
+                }
             }
-            return new StationaryBandPath(materials, losses, amplitude, delay, phase);
+            if (indices != null) {
+                Integer index = indices.putIfAbsent(material, size);
+                if (index != null) {
+                    losses[index] += amount;
+                    return;
+                }
+            }
+
+            if (size == materials.length) {
+                materials = Arrays.copyOf(materials, size << 1);
+                losses = Arrays.copyOf(losses, size << 1);
+            }
+            materials[size] = material;
+            losses[size++] = amount;
+        }
+
+        private StationaryBandPath finish(double amplitude, double delay, double phase) {
+            return new StationaryBandPath(Arrays.copyOf(materials, size), Arrays.copyOf(losses, size), amplitude, delay, phase);
+        }
+
+        private void release() {
+            if (materials.length > 64) {
+                materials = new ResourceLocation[8];
+                losses = new double[8];
+            } else Arrays.fill(materials, 0, size, null);
+            indices = null;
+            size = 0;
+            busy = false;
         }
     }
 }

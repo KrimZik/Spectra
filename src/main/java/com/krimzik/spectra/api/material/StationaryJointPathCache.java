@@ -13,13 +13,15 @@ final class StationaryJointPathCache {
     private static final int SHARDS = 32;
     private static final int CAPACITY = 65536;
     private static final int MAX_ARRIVAL_VALUES = 8 * 3;
+    private static final long MAX_DEPENDENCY_BYTES_PER_SHARD = 512 * 1024;
     private static final Paths[] SLAB_REJECTED = {Paths.of(new double[0], 0)};
     private final Shard[] shards = new Shard[SHARDS];
     private final int capacityPerShard, protectedCapacityPerShard;
     private final LongAdder promotions = new LongAdder();
     private final LongAdder slabRejectionHits = new LongAdder(), slabRejectionsRecorded = new LongAdder();
     private final LongAdder hits = new LongAdder(), misses = new LongAdder(), evictions = new LongAdder();
-    private final LongAdder diffractionHits = new LongAdder(), diffractionMisses = new LongAdder();
+    private final LongAdder partialHits = new LongAdder(), partialMisses = new LongAdder(), partialReplays = new LongAdder(), partialStores = new LongAdder();
+    private final LongAdder diffractionHits = new LongAdder(), diffractionMisses = new LongAdder(), diffractionStores = new LongAdder(), diffractionFallbackBypasses = new LongAdder(), diffractionFallbackDeferred = new LongAdder(), diffractionFallbackStores = new LongAdder(), diffractionFallbackHits = new LongAdder(), diffractionIncomplete = new LongAdder(), diffractionUnrepresentable = new LongAdder();
     private final LongAdder topologyHits = new LongAdder(), topologyMisses = new LongAdder(), topologyEvictions = new LongAdder(), spectralReuses = new LongAdder(), shipSpectralReuses = new LongAdder();
     private volatile boolean enabled = true;
     private volatile Object generation = new Object();
@@ -36,12 +38,12 @@ final class StationaryJointPathCache {
     private static final class Shard {
         final LinkedHashMap<Key, Paths[]> probation = new LinkedHashMap<>(16, 0.75f, true);
         final LinkedHashMap<Key, Paths[]> retained = new LinkedHashMap<>(16, 0.75f, true);
-        int[] slabAdmission;
-        int pairs, protectedPairs;
-        long arrivalBytes;
+        int[] slabAdmission, partialAdmission, fallbackAdmission, emptyAdmission;
+        int pairs, protectedPairs, partialPairs, emptyScanStores;
+        long arrivalBytes, dependencyBytes, diffractionScanBypasses;
     }
 
-    enum Route { SCALAR, BATCH, GROUPED_BATCH, SPECTRAL, DIFFRACTION }
+    enum Route { SCALAR, BATCH, GROUPED_BATCH, SPECTRAL, DIFFRACTION, PARTIAL_DIFFRACTION }
 
     static final class Key {
         private Object generation, scope;
@@ -177,6 +179,67 @@ final class StationaryJointPathCache {
         }
     }
 
+    Paths[] lookupPartialDiffraction(SingleLookup lookup, Object scope, Vec3 source, Vec3 receiver, double frequency, double speed, double amplitude, double phase, int maxPaths, int mode) {
+        lookup.missed = null;
+        if (!enabled || scope == null) return null;
+        var probe = lookup.probe;
+        try {
+            probe.set(generation, scope, source, receiver, null, frequency, speed, amplitude, false, maxPaths, 0, Route.PARTIAL_DIFFRACTION);
+            probe.diffractionParameters(phase, mode);
+            var shard = shard(probe);
+            synchronized (shard) {
+                if (!enabled || probe.generation() != generation) return null;
+                var paths = shard.probation.get(probe);
+                if (paths != null) {
+                    hits.increment();
+                    partialHits.increment();
+                    return paths;
+                }
+
+                misses.increment();
+                partialMisses.increment();
+                if (admitPartial(shard, probe.hashCode())) lookup.missed = probe.copy();
+                return null;
+            }
+        } finally {
+            probe.clear();
+        }
+    }
+
+    private static boolean admitPartial(Shard shard, int hash) {
+        if (shard.partialAdmission == null) shard.partialAdmission = new int[2048];
+        int slot = ((hash ^ hash >>> 11) & (shard.partialAdmission.length / 2 - 1)) << 1;
+        int tag = hash == 0 ? 1 : hash;
+        if (shard.partialAdmission[slot] == tag || shard.partialAdmission[slot + 1] == tag) return true;
+        shard.partialAdmission[slot + 1] = shard.partialAdmission[slot];
+        shard.partialAdmission[slot] = tag;
+        return false;
+    }
+
+    void recordPartialReplay() { partialReplays.increment(); }
+
+    boolean admitDiffractionFallback(Key key) {
+        if (key == null || key.route != Route.DIFFRACTION || !enabled || key.generation() != generation) return false;
+        var shard = shard(key);
+        synchronized (shard) {
+            if (!enabled || key.generation() != generation) return false;
+            if (shard.fallbackAdmission == null) shard.fallbackAdmission = new int[2048];
+            int hash = key.hashCode(), slot = ((hash ^ hash >>> 11) & (shard.fallbackAdmission.length / 2 - 1)) << 1;
+            int tag = hash == 0 ? 1 : hash;
+            if (shard.fallbackAdmission[slot] == tag || shard.fallbackAdmission[slot + 1] == tag) return true;
+            shard.fallbackAdmission[slot + 1] = shard.fallbackAdmission[slot];
+            shard.fallbackAdmission[slot] = tag;
+            diffractionFallbackDeferred.increment();
+            return false;
+        }
+    }
+
+    void recordDiffractionFallback() { diffractionFallbackBypasses.increment(); }
+
+    void recordDiffractionIncomplete() { diffractionIncomplete.increment(); }
+
+    void recordDiffractionUnrepresentable() { diffractionUnrepresentable.increment(); }
+
     private Shard shard(Key key) {
         int hash = key.hashCode();
         return shards[(hash ^ hash >>> 16) & (SHARDS - 1)];
@@ -194,7 +257,7 @@ final class StationaryJointPathCache {
             var value = shard.retained.get(key);
             if (value == null) {
                 value = shard.probation.get(key);
-                if (value != null && value != SLAB_REJECTED && value.length <= protectedCapacityPerShard) {
+                if (value != null && value != SLAB_REJECTED && key.route != Route.PARTIAL_DIFFRACTION && value.length <= protectedCapacityPerShard) {
                     shard.probation.remove(key);
                     while (shard.protectedPairs + value.length > protectedCapacityPerShard) {
                         var oldest = shard.retained.pollFirstEntry();
@@ -211,9 +274,14 @@ final class StationaryJointPathCache {
             if (value == null) {
                 misses.add(key.pairCount());
                 if (key.route == Route.DIFFRACTION) diffractionMisses.increment();
+                if (key.route == Route.PARTIAL_DIFFRACTION) partialMisses.increment();
             } else {
                 hits.add(key.pairCount());
-                if (key.route == Route.DIFFRACTION) diffractionHits.increment();
+                if (key.route == Route.DIFFRACTION) {
+                    diffractionHits.increment();
+                    if (value[0].jointFallback) diffractionFallbackHits.increment();
+                }
+                if (key.route == Route.PARTIAL_DIFFRACTION) partialHits.increment();
                 if (value == SLAB_REJECTED) slabRejectionHits.increment();
             }
             return value;
@@ -251,18 +319,33 @@ final class StationaryJointPathCache {
         }
     }
 
+    void putDiffraction(Key key, Paths path) {
+        put(key, new Paths[]{path}, false);
+    }
+
     void put(Key key, Paths[] paths) {
+        put(key, paths, true);
+    }
+
+    private void put(Key key, Paths[] paths, boolean copy) {
         if (key == null || !enabled || key.generation() != generation || paths.length != key.pairCount() || paths.length == 0 || paths.length > capacityPerShard) return;
-        long bytes = 0;
+        long bytes = 0, dependencyBytes = 0;
         for (var path : paths) {
-            if (path == null || path.values.length > MAX_ARRIVAL_VALUES) return;
+            if (path == null || path.values.length > MAX_ARRIVAL_VALUES || (key.route == Route.PARTIAL_DIFFRACTION) != (path.dependency != null)) return;
             bytes += (long) path.values.length * Double.BYTES;
+            if (path.dependency != null) dependencyBytes += path.dependency.dependencyBytes();
         }
 
         var shard = shard(key);
         synchronized (shard) {
             if (!enabled || key.generation() != generation || shard.probation.containsKey(key) || shard.retained.containsKey(key)) return;
-            while (shard.pairs + paths.length > capacityPerShard) {
+            if (dependencyBytes > MAX_DEPENDENCY_BYTES_PER_SHARD) return;
+            while (shard.pairs + paths.length > capacityPerShard || shard.dependencyBytes + dependencyBytes > MAX_DEPENDENCY_BYTES_PER_SHARD) {
+                if (key.route == Route.PARTIAL_DIFFRACTION) {
+                    var oldest = shard.probation.firstEntry();
+                    if (oldest == null || oldest.getKey().route != Route.PARTIAL_DIFFRACTION) return;
+                }
+                if (key.route == Route.DIFFRACTION && paths[0] == Paths.EMPTY && shard.pairs == capacityPerShard && (shard.emptyScanStores >= capacityPerShard * 4 || shard.protectedPairs == 0 && ++shard.emptyScanStores >= capacityPerShard * 4) && !admitEmptyDiffraction(shard, key)) return;
                 var first = shard.probation.pollFirstEntry();
                 if (first == null) {
                     first = shard.retained.pollFirstEntry();
@@ -271,13 +354,43 @@ final class StationaryJointPathCache {
 
                 var removed = first.getValue();
                 shard.pairs -= removed.length;
-                for (var path : removed) shard.arrivalBytes -= (long) path.values.length * Double.BYTES;
+                if (first.getKey().route == Route.PARTIAL_DIFFRACTION) shard.partialPairs -= removed.length;
+                for (var path : removed) {
+                    shard.arrivalBytes -= (long) path.values.length * Double.BYTES;
+                    if (path.dependency != null) shard.dependencyBytes -= path.dependency.dependencyBytes();
+                }
                 evictions.add(removed.length);
             }
-            shard.probation.put(key, paths.clone());
+            shard.probation.put(key, copy ? paths.clone() : paths);
             shard.pairs += paths.length;
             shard.arrivalBytes += bytes;
+            shard.dependencyBytes += dependencyBytes;
+            if (key.route == Route.DIFFRACTION) {
+                diffractionStores.increment();
+                if (paths[0].jointFallback) diffractionFallbackStores.increment();
+            }
+            if (key.route == Route.PARTIAL_DIFFRACTION) {
+                partialStores.increment();
+                shard.partialPairs += paths.length;
+            }
         }
+    }
+
+    private boolean admitEmptyDiffraction(Shard shard, Key key) {
+        var oldest = shard.probation.firstEntry();
+        if (oldest == null || oldest.getKey().route != Route.DIFFRACTION || oldest.getValue()[0] != Paths.EMPTY || !Objects.equals(oldest.getKey().scope, key.scope)) {
+            shard.emptyScanStores = 0;
+            shard.emptyAdmission = null;
+            return true;
+        }
+        if (shard.emptyAdmission == null) shard.emptyAdmission = new int[4096];
+        int hash = key.hashCode(), slot = ((hash ^ hash >>> 11) & (shard.emptyAdmission.length / 2 - 1)) << 1;
+        int tag = hash == 0 ? 1 : hash;
+        if (shard.emptyAdmission[slot] == tag || shard.emptyAdmission[slot + 1] == tag) return true;
+        shard.emptyAdmission[slot + 1] = shard.emptyAdmission[slot];
+        shard.emptyAdmission[slot] = tag;
+        shard.diffractionScanBypasses++;
+        return false;
     }
 
     boolean enabled() { return enabled; }
@@ -301,35 +414,61 @@ final class StationaryJointPathCache {
             shard.probation.clear();
             shard.retained.clear();
             shard.pairs = 0;
-            shard.protectedPairs = 0;
-            shard.arrivalBytes = 0;
-            shard.slabAdmission = null;
+            shard.protectedPairs = shard.partialPairs = shard.emptyScanStores = 0;
+            shard.arrivalBytes = shard.dependencyBytes = 0;
+            shard.slabAdmission = shard.partialAdmission = shard.fallbackAdmission = shard.emptyAdmission = null;
         }
     }
 
     String summary() {
-        int pairs = 0, protectedPairs = 0;
-        long arrivalBytes = 0;
+        int pairs = 0, protectedPairs = 0, partialPairs = 0;
+        long arrivalBytes = 0, dependencyBytes = 0, diffractionScanBypasses = 0;
         for (var shard : shards) synchronized (shard) {
             pairs += shard.pairs;
             protectedPairs += shard.protectedPairs;
+            partialPairs += shard.partialPairs;
             arrivalBytes += shard.arrivalBytes;
+            dependencyBytes += shard.dependencyBytes;
+            diffractionScanBypasses += shard.diffractionScanBypasses;
         }
-        return "hits=" + hits.sum() + " misses=" + misses.sum() + " evictions=" + evictions.sum() + " retainedPairs=" + pairs + " capacity=" + capacityPerShard * SHARDS + " protectedPairs=" + protectedPairs + " promotions=" + promotions.sum() + " retainedArrivalBytes=" + arrivalBytes + " maxArrivalBytes=" + (long) capacityPerShard * SHARDS * MAX_ARRIVAL_VALUES * Double.BYTES + " slabRejectionHits=" + slabRejectionHits.sum() + " slabRejectionsRecorded=" + slabRejectionsRecorded.sum() + " diffractionHits=" + diffractionHits.sum() + " diffractionMisses=" + diffractionMisses.sum() + " movingTopologyHits=" + topologyHits.sum() + " movingTopologyMisses=" + topologyMisses.sum() + " movingTopologyEvictions=" + topologyEvictions.sum() + " movingSpectralReuses=" + spectralReuses.sum() + " movingShipSpectralReuses=" + shipSpectralReuses.sum();
+        return "hits=" + hits.sum() + " misses=" + misses.sum() + " evictions=" + evictions.sum() + " retainedPairs=" + pairs + " capacity=" + capacityPerShard * SHARDS + " protectedPairs=" + protectedPairs + " promotions=" + promotions.sum() + " retainedArrivalBytes=" + arrivalBytes + " maxArrivalBytes=" + (long) capacityPerShard * SHARDS * MAX_ARRIVAL_VALUES * Double.BYTES + " slabRejectionHits=" + slabRejectionHits.sum() + " slabRejectionsRecorded=" + slabRejectionsRecorded.sum() + " diffractionHits=" + diffractionHits.sum() + " diffractionMisses=" + diffractionMisses.sum() + " diffractionStores=" + diffractionStores.sum() + " diffractionFallbackBypasses=" + diffractionFallbackBypasses.sum() + " diffractionFallbackDeferred=" + diffractionFallbackDeferred.sum() + " diffractionFallbackStores=" + diffractionFallbackStores.sum() + " diffractionFallbackHits=" + diffractionFallbackHits.sum() + " diffractionIncomplete=" + diffractionIncomplete.sum() + " diffractionUnrepresentable=" + diffractionUnrepresentable.sum() + " partialDiffractionRetained=" + partialPairs + " partialDependencyBytes=" + dependencyBytes + " maxPartialDependencyBytes=" + MAX_DEPENDENCY_BYTES_PER_SHARD * SHARDS + " partialDiffractionHits=" + partialHits.sum() + " partialDiffractionMisses=" + partialMisses.sum() + " partialDiffractionReplays=" + partialReplays.sum() + " partialDiffractionStores=" + partialStores.sum() + " movingTopologyHits=" + topologyHits.sum() + " movingTopologyMisses=" + topologyMisses.sum() + " movingTopologyEvictions=" + topologyEvictions.sum() + " movingSpectralReuses=" + spectralReuses.sum() + " movingShipSpectralReuses=" + shipSpectralReuses.sum() + " diffractionScanBypasses=" + diffractionScanBypasses;
     }
 
     static final class Paths {
         private static final Paths EMPTY = new Paths(new double[0], 0);
+        private static final Paths EMPTY_FALLBACK = new Paths(new double[0], 0, null, true);
         private final double[] values;
+        final WaveDependencyBounds dependency;
+        private final boolean jointFallback;
 
         static Paths of(double[] values, int size) { return size == 0 ? EMPTY : new Paths(values, size); }
 
+        static Paths ofDiffraction(double[] values, int size, boolean fallback) {
+            return fallback ? size == 0 ? EMPTY_FALLBACK : new Paths(values, size, null, true) : of(values, size);
+        }
+
         Paths(double[] values, int size) {
+            this(values, size, null);
+        }
+
+        Paths(double[] values, int size, WaveDependencyBounds dependency) {
+            this(values, size, dependency, false);
+        }
+
+        private Paths(double[] values, int size, WaveDependencyBounds dependency, boolean jointFallback) {
             this.values = Arrays.copyOf(values, size * 3);
+            this.dependency = dependency;
+            this.jointFallback = jointFallback;
         }
 
         void visit(double frequency, double phase, WaveReceptionReflection.Capture.SpectralComponent consumer) {
             for (int i = 0; i < values.length; i += 3) consumer.accept(frequency, values[i], values[i + 1], phase + values[i + 2]);
+        }
+
+        void restoreDiffraction(double frequency, WaveArrivalSelection selection) {
+            selection.profileJointFallback = jointFallback;
+            if (values.length < 9) replay(frequency, selection);
+            else selection.restoreStationary(values, frequency);
         }
 
         void replay(double frequency, WaveArrivalSelection selection) {

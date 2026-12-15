@@ -221,7 +221,7 @@ public final class FrequencyEngineDiagnostics {
         return new ReceptionState(freshness.deliveredQueries(), freshness.supersededRequests(), freshness.staleRetries(), freshness.obsoleteRetriesAvoided(), engine.pendingReceptionBatchCount());
     }
 
-    public static void forEachReceivedInRange(FrequencyEngine engine, FrequencyReceiver receiver, double rangeMeters, FrequencyReceptionConsumer consumer) {
+    public static void receiveSynchronouslyInRange(FrequencyEngine engine, FrequencyReceiver receiver, double rangeMeters, FrequencyReceptionConsumer consumer) {
         engine.forEachReceivedInRange(receiver, rangeMeters, consumer);
     }
 }

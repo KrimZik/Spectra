@@ -189,11 +189,6 @@ public final class FrequencyApi {
     private static void onServerStopped(ServerStoppedEvent event) {
         MinecraftServer server = event.getServer();
 
-        FrequencyWorkerPool workerPool = WORKER_POOLS.remove(server);
-        if (workerPool != null) {
-            workerPool.shutdown();
-        }
-
         FrequencyBridgeRegistry registry = BRIDGES.remove(server);
         if (registry != null) {
             registry.shutdown();
@@ -208,6 +203,11 @@ public final class FrequencyApi {
                 entry.getValue().shutdown();
                 iterator.remove();
             }
+        }
+
+        FrequencyWorkerPool workerPool = WORKER_POOLS.remove(server);
+        if (workerPool != null) {
+            workerPool.shutdown();
         }
     }
 

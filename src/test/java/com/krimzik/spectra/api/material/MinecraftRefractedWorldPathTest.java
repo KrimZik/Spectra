@@ -101,6 +101,33 @@ class MinecraftRefractedWorldPathTest {
     }
 
     @Test
+    void straightBandFactorMatchesCapturedTraversalAcrossFrequencies() {
+        configure(0.5, new FrequencyMaterialFrequencyCurve(new double[]{FREQUENCY * 0.8, FREQUENCY, FREQUENCY * 1.2}, new double[]{0.7, 1.0, 1.3}));
+        var snapshot = slab();
+        var a = new Vec3(2.25, 66.5, 2.5);
+        var b = new Vec3(12.75, 66.5, 9.5);
+        for (int direction = 0; direction < 2; direction++) {
+            var source = direction == 0 ? a : b;
+            var receiver = direction == 0 ? b : a;
+            double distance = source.distanceTo(receiver);
+            double expected = FrequencyMaterialAttenuation.factorSnapshotFrequency(snapshot, source, receiver, FREQUENCY, distance);
+            var band = StationaryBandPath.prepareStraight(snapshot, source, receiver, distance, FREQUENCY, expected);
+            assertNotNull(band);
+            for (int i = 0; i <= 32; i++) {
+                double hz = FREQUENCY * (0.8 + 0.0125 * i);
+                double factor = FrequencyMaterialAttenuation.factorSnapshotFrequency(snapshot, source, receiver, hz, distance);
+                assertEquals(factor, band.amplitudeAt(hz), factor * 1.0e-12);
+            }
+        }
+
+        double distance = a.distanceTo(b);
+        double expected = FrequencyMaterialAttenuation.factorSnapshotFrequency(snapshot, a, b, FREQUENCY, distance);
+        assertNull(StationaryBandPath.prepareStraight(snapshot, a, b, distance, FREQUENCY, expected * 0.5));
+        configure(0.5, null);
+        assertNull(StationaryBandPath.prepareStraight(snapshot, a, b, distance, FREQUENCY, expected));
+    }
+
+    @Test
     void bentSlabUsesActualLegLengthsForLossDelayAndPhase() {
         var snapshot = slab();
         var wave = wave();

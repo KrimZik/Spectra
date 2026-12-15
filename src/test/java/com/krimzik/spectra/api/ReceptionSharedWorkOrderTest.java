@@ -118,4 +118,92 @@ class ReceptionSharedWorkOrderTest {
             }
         }
     }
+
+    @Test
+    void sourceMajorTilesAndEquivalentReceiversShareOneWorkOrder() {
+        int[] offsets = new int[65], positions = new int[64];
+        for (int i = 0; i < positions.length; i++) {
+            offsets[i + 1] = offsets[i] + 128;
+            positions[i] = i < 32 ? i % 4 : i;
+        }
+
+        var order = ReceptionWorkOrder.createShared(offsets, (a, b) -> true, (a, b) -> positions[a] == positions[b], a -> plan(128, 16));
+        assertEquals(4 * 16 + 32 * 128, order.workCount());
+        assertEquals(5, order.tiles().size());
+        for (int i = 0; i < 4; i++) {
+            var tile = order.tiles().get(i);
+            assertEquals(i, tile.firstReceiver());
+            assertEquals(7, tile.receiverCopies().length);
+            assertEquals(16, tile.paths());
+            assertFalse(tile.sourceMajorEligible());
+        }
+        var tile = order.tiles().getLast();
+        assertTrue(tile.sourceMajorEligible());
+        assertEquals(32, tile.firstReceiver());
+        assertEquals(32, tile.receiverCount());
+        assertEquals(4 * 16, tile.firstSlot());
+    }
+
+    @Test
+    void noEquivalentReceiversPreserveSourceMajorOrder() {
+        int[] offsets = new int[65];
+        for (int i = 0; i < 64; i++) offsets[i + 1] = offsets[i] + 128;
+        var order = ReceptionWorkOrder.createShared(offsets, (a, b) -> true, (a, b) -> false, a -> { throw new AssertionError(); });
+        assertEquals(ReceptionWorkOrder.create(offsets, (a, b) -> true).tiles(), order.tiles());
+    }
+
+    @Test
+    void smallSavingsPreserveSourceMajorOrder() {
+        int[] offsets = new int[65];
+        for (int i = 0; i < 64; i++) offsets[i + 1] = offsets[i] + 128;
+        var order = ReceptionWorkOrder.createShared(offsets, (a, b) -> true, (a, b) -> a == 0 && b == 1, a -> null);
+        assertEquals(ReceptionWorkOrder.create(offsets, (a, b) -> true).tiles(), order.tiles());
+    }
+
+    @Test
+    void hybridWorkerPartitionsCoverEveryOriginalSlotOnce() {
+        var random = new Random(2189L);
+        for (int test = 0; test < 150; test++) {
+            int rows = 16 + random.nextInt(49);
+            int[] offsets = new int[rows + 1], positions = new int[rows], captures = new int[rows];
+            int[] paths = {64, 129, 256};
+            for (int row = 0; row < rows; row++) {
+                captures[row] = random.nextInt(3);
+                positions[row] = random.nextInt(test % 3 == 0 ? 4 : rows);
+                offsets[row + 1] = offsets[row] + paths[captures[row]];
+            }
+
+            var order = ReceptionWorkOrder.createShared(offsets, (a, b) -> captures[a] == captures[b], (a, b) -> captures[a] == captures[b] && positions[a] == positions[b], a -> plan(paths[captures[a]], 16));
+            int total = offsets[rows], count = order.workCount();
+            for (int parts = 1; parts <= 12; parts++) {
+                int[] seen = new int[total];
+                for (int part = 0; part < parts; part++) {
+                    int start = (int) ((long) count * part / parts), end = (int) ((long) count * (part + 1) / parts);
+                    for (var tile : order.tiles()) {
+                        int from = Math.max(start, tile.firstSlot()), to = Math.min(end, tile.endSlot());
+                        for (int work = from; work < to; work++) {
+                            int row = tile.sourceMajorEligible() ? tile.receiverAt(tile.rowAt(work)) : tile.receiverAt((work - tile.firstSlot()) / tile.paths());
+                            int path = tile.sourceMajorEligible() ? tile.pathAt(work) : (work - tile.firstSlot()) % tile.paths();
+                            var plan = tile.pairPlan();
+                            if (plan != null) path = plan.paths()[path];
+                            for (int target = path; target >= 0; target = plan == null ? -1 : plan.next()[target]) {
+                                assertEquals(captures[tile.firstReceiver()], captures[row]);
+                                if (plan != null) assertEquals(path % 16, target % 16);
+                                seen[offsets[row] + target]++;
+                                if (tile.receiverCopies() != null) {
+                                    for (int copy : tile.receiverCopies()) {
+                                        assertEquals(captures[row], captures[copy]);
+                                        assertEquals(positions[row], positions[copy]);
+                                        seen[offsets[copy] + target]++;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                assertTrue(Arrays.stream(seen).allMatch(value -> value == 1));
+            }
+        }
+    }
+
 }

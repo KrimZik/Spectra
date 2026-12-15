@@ -339,6 +339,43 @@ class FrequencyReceiverLifecycleTest extends FrequencyEngineFixture {
     }
 
     @Test
+    void repeatedShutdownAndStaleOwnerHandlesDoNotAffectReplacementEngine() {
+        TestEmitter emitter = new TestEmitter(440.0);
+        TestReceiver receiver = new TestReceiver(440.0, 0.0);
+        UUID ship = UUID.randomUUID();
+        FrequencyRegistration tx = engine.registerSublevelBound(ship, emitter);
+        FrequencyRegistration rx = engine.registerReceiverSublevelBound(ship, receiver);
+        FrequencyRegistration subscription = engine.subscribeReceiver(receiver);
+        engine.shutdown();
+        engine.shutdown();
+        engine.onSublevelRemoved(ship);
+
+        FrequencyEngine replacement = new FrequencyEngine(level);
+        FrequencyRegistration newTx = replacement.registerSublevelBound(ship, emitter);
+        FrequencyRegistration newRx = replacement.registerReceiverSublevelBound(ship, receiver);
+        FrequencyRegistration newSubscription = replacement.subscribeReceiver(receiver);
+        try {
+            tx.close();
+            rx.close();
+            subscription.close();
+            tx.close();
+            rx.close();
+            assertEquals(1, replacement.emitterCount());
+            assertEquals(1, replacement.receiverCount());
+            assertEquals(1, replacement.subscribedReceiverCount());
+            replacement.onSublevelRemoved(ship);
+            assertEquals(0, replacement.emitterCount());
+            assertEquals(0, replacement.receiverCount());
+            assertEquals(0, replacement.subscribedReceiverCount());
+        } finally {
+            newSubscription.close();
+            newRx.close();
+            newTx.close();
+            replacement.shutdown();
+        }
+    }
+
+    @Test
     void receiverSubscriptionCannotChangeDuringSignalQuery() {
         TestReceiver receiver = new TestReceiver(440.0, 0.0);
         FrequencyRegistration rxRegistration = engine.registerReceiver(receiver);

@@ -55,6 +55,17 @@ public final class FrequencyDoppler {
         return shifted;
     }
 
+    public static double legFrequencies(double frequency, double speed, WavePathGeometry.Point from, WavePathGeometry.Point to, double distance, double emitterVx, double emitterVy, double emitterVz, double receiverVx, double receiverVy, double receiverVz, double[] airFrequencies, int index) {
+        if (!(Double.isFinite(frequency) && frequency > 0.0 && Double.isFinite(speed) && speed > 0.0 && Double.isFinite(distance) && distance > 0.0)) throw new IllegalArgumentException("Invalid Doppler leg");
+        double nx = (to.x() - from.x()) / distance, ny = (to.y() - from.y()) / distance, nz = (to.z() - from.z()) / distance;
+        double sourceRadial = emitterVx * nx + emitterVy * ny + emitterVz * nz;
+        double air = shiftedFrequency(frequency, speed, sourceRadial, 0.0);
+        double receiverRadial = receiverVx * nx + receiverVy * ny + receiverVz * nz;
+        double received = shiftedFrequency(frequency, speed, sourceRadial, receiverRadial);
+        airFrequencies[index] = air;
+        return received;
+    }
+
     public static void interactionFrequencies(double frequency, double speed, FrequencyMotionSnapshot source, FrequencyMotionSnapshot receiver, WavePathGeometry.Point interaction, WavePathGeometry.Point velocity, double first, double second, double[] output) {
         if (!(Double.isFinite(frequency) && frequency > 0.0 && Double.isFinite(speed) && speed > 0.0 && Double.isFinite(first) && first > 0.0 && Double.isFinite(second) && second > 0.0)) throw new IllegalArgumentException("Invalid Doppler legs");
         double inv = 1.0 / first;

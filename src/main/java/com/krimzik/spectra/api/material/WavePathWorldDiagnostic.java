@@ -10,8 +10,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import org.slf4j.Logger;
 
@@ -23,7 +22,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-@EventBusSubscriber(modid = "spectra")
 public final class WavePathWorldDiagnostic {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final double FREQUENCY = 915_000_000.0;
@@ -35,8 +33,11 @@ public final class WavePathWorldDiagnostic {
 
     private WavePathWorldDiagnostic() {}
 
-    @SubscribeEvent
-    public static void register(RegisterCommandsEvent event) {
+    public static void install() {
+        NeoForge.EVENT_BUS.addListener(WavePathWorldDiagnostic::register);
+    }
+
+    private static void register(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("spectra_profile_waves")
                 .requires(source -> source.hasPermission(2))
                 .executes(context -> run(context.getSource().getLevel(), context.getSource().getPosition(), context.getSource(), false, 0))

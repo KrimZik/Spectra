@@ -461,6 +461,60 @@ class MinecraftJointWavePathTest {
     }
 
     @Test
+    void jointLayerAdmissionPreservesSectionAndQuadrantBoundaries() {
+        var whole = MinecraftRefractedWorldPathTest.slab();
+        var local = MinecraftRefractedWorldPathTest.snapshot(true, -1, -1, 2, 12);
+        var source = new Vec3(2.25, 66.5, 2.25);
+        var receivers = new Vec3[MinecraftJointWavePath.RECEPTION_BATCH_SIZE];
+        for (int i = 0; i < receivers.length; i++) receivers[i] = new Vec3(2.75, 66.5, 4.12673 + i * 0.021);
+        assertNotNull(whole.jointLayerRuns(source, receivers));
+        assertNotNull(local.jointLayerRuns(source, receivers));
+        var random = new Random(86137L);
+        double[] edges = {-1.0, Math.nextDown(0.0), 0.0, Math.nextUp(0.0), Math.nextDown(8.0), 8.0, Math.nextUp(8.0), Math.nextDown(16.0), 16.0, Double.NaN, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, Integer.MIN_VALUE, Integer.MAX_VALUE};
+        for (var snapshot : List.of(whole, local)) {
+            for (int trial = 0; trial < 4096; trial++) {
+                boolean localGroup = (trial & 1) == 0;
+                double width = localGroup ? 8.0 : 16.0;
+                var transmitter = new Vec3(random.nextDouble() * width, 64.0 + random.nextDouble() * width, random.nextDouble() * width);
+                for (int i = 0; i < receivers.length; i++) receivers[i] = new Vec3(random.nextDouble() * width, 64.0 + random.nextDouble() * width, random.nextDouble() * width);
+                int lane = trial % receivers.length;
+                double edge = edges[(trial / receivers.length) % edges.length];
+                var receiver = receivers[lane];
+                if (trial % 5 == 0) receivers[lane] = new Vec3(edge, receiver.y, receiver.z);
+                else if (trial % 5 == 1) receivers[lane] = new Vec3(receiver.x, 64.0 + edge, receiver.z);
+                else if (trial % 5 == 2) receivers[lane] = new Vec3(receiver.x, receiver.y, edge);
+                else if (trial % 5 == 3) transmitter = new Vec3(edge, transmitter.y, transmitter.z);
+                assertSame(referenceJointLayerRuns(snapshot, transmitter, receivers), snapshot.jointLayerRuns(transmitter, receivers), "trial=" + trial);
+            }
+        }
+    }
+
+    private static FrequencyMaterialSectionSnapshot.LayerRuns referenceJointLayerRuns(FrequencyMaterialWorldSnapshot snapshot, Vec3 source, Vec3[] receivers) {
+        var section = snapshot.sameSection(source.x, source.y, source.z, source.x, source.y, source.z);
+        if (section == null || snapshot.uniformCell(section) != null || section.snapshot() == null) return null;
+        for (var receiver : receivers) if (snapshot.sameSection(source.x, source.y, source.z, receiver.x, receiver.y, receiver.z) != section) return null;
+        var grid = section.snapshot().grid();
+        var whole = grid.layers();
+        if (whole != null) return whole;
+        int x = (int) Math.floor(source.x) & ~15, y = (int) Math.floor(source.y) & ~15, z = (int) Math.floor(source.z) & ~15;
+        int sx = ((int) Math.floor(source.x) & 15) >>> 3, sy = ((int) Math.floor(source.y) & 15) >>> 3, sz = ((int) Math.floor(source.z) & 15) >>> 3;
+        int shared = 7;
+        for (var receiver : receivers) {
+            if (((int) Math.floor(receiver.x) - x) >>> 3 != sx) shared &= ~1;
+            if (((int) Math.floor(receiver.y) - y) >>> 3 != sy) shared &= ~2;
+            if (((int) Math.floor(receiver.z) - z) >>> 3 != sz) shared &= ~4;
+        }
+        for (int axis = 1; axis <= 4; axis <<= 1) {
+            int transverse = 7 ^ axis;
+            if ((shared & transverse) != transverse) continue;
+            int quadrant = axis == 1 ? sy | sz << 1 : axis == 2 ? sx | sz << 1 : sx | sy << 1;
+            var region = grid.localLayers(axis, quadrant);
+            if (region != null) return region;
+        }
+        return null;
+    }
+
+    @Test
     void localLayerProofPreservesIndependentReception() {
         var snapshot = MinecraftRefractedWorldPathTest.snapshot(true, -1, -1, 2, 12);
         var geometry = geometry(snapshot);

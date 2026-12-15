@@ -226,4 +226,46 @@ class MinecraftJointReceiverBatchTest {
         assertNull(partialEntry.planarProofBounds(partialEntry.snapshot()));
     }
 
+    @Test
+    void stationarySpectralBatchPreservesIndividualPhysicalArrivals() {
+        var geometry = geometry(MinecraftRefractedWorldPathTest.slab());
+        var resolver = MaterialWaveAccumulatorTest.resolver();
+        var surfaces = WavePathSolver.prepareSurfaces(List.of(face(12, 8), face(1, 8)));
+        var source = new Vec3(2.25, 66.5, 2.25);
+        int size = MinecraftJointWavePath.RECEPTION_BATCH_SIZE;
+        var receivers = new Vec3[size];
+        var selections = new WaveArrivalSelection[size];
+        var complete = new boolean[size];
+        var work = new MinecraftJointWavePath();
+        var reference = new MinecraftJointWavePath();
+        int solved = 0;
+        for (int depth : new int[]{1, 2, 3}) for (int limit : new int[]{2, 4, 8}) {
+            for (int i = 0; i < size; i++) {
+                receivers[i] = new Vec3(2.75, 66.5, 4.12673 + i * 0.021);
+                if (selections[i] == null) selections[i] = new WaveArrivalSelection();
+                selections[i].reset(limit, FREQUENCY);
+            }
+            work.visitStationarySpectralBatch(geometry, resolver, surfaces, source, receivers, FREQUENCY, SPEED, 0.7, 0.3, limit, depth, null, 0, selections, complete);
+            for (int i = 0; i < size; i++) {
+                var expected = new WaveArrivalSelection();
+                expected.reset(limit, FREQUENCY);
+                boolean valid = reference.visitSpectralCandidates(geometry, resolver, surfaces, source, receivers[i], FREQUENCY, SPEED, 0.7, 0.3, limit, depth, null, null, false, MinecraftJointWavePath.ALL_FREQUENCIES, expected::acceptSpectral);
+                assertEquals(valid, complete[i]);
+                if (!valid) continue;
+                solved++;
+                var a = expected.combine(FREQUENCY, 0.01, 1.0e-8, 0.3);
+                var b = selections[i].combine(FREQUENCY, 0.01, 1.0e-8, 0.3);
+                assertEquals(a.paths(), b.paths());
+                assertEquals(a.amplitude(), b.amplitude(), 1.0e-10);
+                assertEquals(a.power(), b.power(), 1.0e-10);
+                assertEquals(0.0, Math.IEEEremainder(a.phaseRadians() - b.phaseRadians(), 2.0 * Math.PI), 1.0e-8);
+            }
+        }
+        assertTrue(solved >= size);
+        selections[0] = null;
+        for (int i = 1; i < size; i++) selections[i].reset(4, FREQUENCY);
+        work.visitStationarySpectralBatch(geometry, resolver, surfaces, source, receivers, FREQUENCY, SPEED, 0.7, 0.3, 4, 1, null, 0, selections, complete);
+        assertFalse(complete[0]);
+    }
+
 }
