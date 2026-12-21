@@ -1,8 +1,8 @@
 package com.krimzik.spectra.api.material;
 
+import com.krimzik.spectra.compat.sable.SableStructureAccess;
 import com.krimzik.spectra.math.MaterialAttenuationMath;
 import com.krimzik.spectra.propagation.geometry.SegmentAabbClip;
-import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.companion.SubLevelAccess;
 import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
@@ -66,12 +66,12 @@ public final class FrequencySableMaterialAttenuation {
             return 1.0;
         }
 
-        SubLevelContainer container = SubLevelContainer.getContainer(level);
-        if (container == null || container.getLoadedCount() == 0) {
+        var sublevels = SableStructureAccess.loadedSublevelsOrNull(level);
+        if (sublevels == null) {
             return 1.0;
         }
 
-        return factorForSublevels(level, start, end, container.getAllSubLevels());
+        return factorForSublevels(level, start, end, sublevels);
     }
 
     static List<? extends SubLevelAccess> receiverCandidates(ServerLevel level, Vec3 receiver, double rangeMeters) {
@@ -83,12 +83,12 @@ public final class FrequencySableMaterialAttenuation {
     }
 
     static List<? extends SubLevelAccess> waveReceiverCandidates(ServerLevel level, Vec3 receiver, double rangeMeters) {
-        SubLevelContainer container = SubLevelContainer.getContainer(level);
-        if (container == null || container.getLoadedCount() == 0) {
+        var sublevels = SableStructureAccess.loadedSublevelsOrNull(level);
+        if (sublevels == null) {
             return List.of();
         }
 
-        return receiverCandidates(container.getAllSubLevels(), receiver, rangeMeters);
+        return receiverCandidates(sublevels, receiver, rangeMeters);
     }
 
     static List<? extends SubLevelAccess> receiverCandidates(List<? extends SubLevelAccess> sublevels, Vec3 receiver, double rangeMeters) {

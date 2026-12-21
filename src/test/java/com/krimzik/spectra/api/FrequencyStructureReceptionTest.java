@@ -23,7 +23,10 @@ import org.mockito.MockedStatic;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
@@ -40,6 +43,7 @@ class FrequencyStructureReceptionTest extends FrequencyEngineFixture {
     private MockedStatic<SubLevelContainer> sable;
     private boolean enabled;
     private FrequencyReceiver receiver;
+    private final AtomicLong tick = new AtomicLong();
 
     private record Emitter(Vec3 position, FrequencySignal signal) implements FrequencyEmitter {
         @Override
@@ -50,6 +54,9 @@ class FrequencyStructureReceptionTest extends FrequencyEngineFixture {
 
     @BeforeEach
     void prepare() {
+        tick.set(0L);
+        when(level.getGameTime()).thenAnswer(invocation -> tick.get());
+        when(server.getTickCount()).thenAnswer(invocation -> (int) tick.get());
         enabled = FrequencyMaterialAttenuation.enabled();
         FrequencyMaterialAttenuation.setEnabled(true);
         FrequencyMaterialRules.replaceMaterials(List.of(), Map.of(FrequencyMaterialClassifier.AIR, new FrequencyMaterialRules.Properties(0.25, null, null), FrequencyMaterialClassifier.STONE, new FrequencyMaterialRules.Properties(3.0, null, null)));
@@ -107,7 +114,13 @@ class FrequencyStructureReceptionTest extends FrequencyEngineFixture {
 
     private void drain() throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        long nextTick = System.nanoTime();
         while (engine.pendingReceptionBatchCount() != 0 && System.nanoTime() < deadline) {
+            long now = System.nanoTime();
+            if (now >= nextTick) {
+                tick.incrementAndGet();
+                nextTick = now + TimeUnit.MILLISECONDS.toNanos(50);
+            }
             engine.processCompletedReceptionBatches();
             Thread.sleep(1);
         }
@@ -178,6 +191,129 @@ class FrequencyStructureReceptionTest extends FrequencyEngineFixture {
             assertTrue(visual.get().completeWithinSearch());
             assertEquals(expected, visual.get().combinedAmplitude(), 1.0e-12);
             assertEquals(expected, range.get(), 1.0e-12);
+        }
+    }
+
+    private LinkedBlockingQueue<Runnable> deferredDeliveries() {
+        var owner = Thread.currentThread();
+        when(server.isSameThread()).thenAnswer(invocation -> Thread.currentThread() == owner);
+        var deliveries = new LinkedBlockingQueue<Runnable>();
+        doAnswer(invocation -> {
+            deliveries.add(invocation.getArgument(0));
+            return null;
+        }).when(server).execute(any(Runnable.class));
+        return deliveries;
+    }
+
+    private Runnable deferredVisual(AtomicReference<FrequencyEngine.VisualReception> result, AtomicBoolean obsolete) throws InterruptedException {
+        var deliveries = deferredDeliveries();
+        var tx = FrequencySpectralReception.at(SOURCE, null);
+        var rx = FrequencySpectralReception.at(TARGET, null);
+        assertTrue(engine.scheduleVisualReception(SIGNAL, tx, rx, SIGNAL.frequencyHz(), 0.0, 0.0, 16.0, obsolete::get, received -> assertNull(result.getAndSet(received))));
+        var delivery = deliveries.poll(10, TimeUnit.SECONDS);
+        assertNotNull(delivery);
+        assertNull(result.get());
+        return delivery;
+    }
+
+    private static void assertUnavailable(FrequencyEngine.VisualReception result) {
+        assertNotNull(result);
+        assertFalse(result.completeWithinSearch());
+        assertTrue(Double.isNaN(result.combinedAmplitude()));
+        assertTrue(result.paths().isEmpty());
+    }
+
+    @Test
+    void deferredVisualRejectsNewProviderAndRemovedMaterialOwner() throws Exception {
+        assumeTrue(FrequencyMaterialConfig.workerThreads() > 0);
+        try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS)) {
+            config.when(FrequencyMaterialConfig::reflectionEnabled).thenReturn(false);
+            config.when(FrequencyMaterialConfig::refractionEnabled).thenReturn(false);
+            var result = new AtomicReference<FrequencyEngine.VisualReception>();
+            var obsolete = new AtomicBoolean();
+            var delivery = deferredVisual(result, obsolete);
+            try (var provider = engine.structureProviders().registerProvider("create")) {
+                var structure = register(provider);
+                delivery.run();
+                assertUnavailable(result.getAndSet(null));
+                delivery = deferredVisual(result, obsolete);
+                delivery.run();
+                assertTrue(result.getAndSet(null).completeWithinSearch());
+                delivery = deferredVisual(result, obsolete);
+                structure.close();
+                delivery.run();
+                assertUnavailable(result.get());
+            }
+        }
+    }
+
+    @Test
+    void deferredVisualAllowsBoundedMovementButRejectsExpiredMovingGeometry() throws Exception {
+        assumeTrue(FrequencyMaterialConfig.workerThreads() > 0);
+        try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS); var provider = engine.structureProviders().registerProvider("create")) {
+            config.when(FrequencyMaterialConfig::reflectionEnabled).thenReturn(false);
+            config.when(FrequencyMaterialConfig::refractionEnabled).thenReturn(false);
+            var structure = register(provider);
+            var result = new AtomicReference<FrequencyEngine.VisualReception>();
+            var obsolete = new AtomicBoolean();
+            var moved = new StructureCoordinateFrame(ZERO, new Point(5, 65, 0), new Point(4, 0, 0), Y, Z);
+            var moving = new StructureMotionField(ZERO, X, ZERO, ZERO, ZERO);
+            var delivery = deferredVisual(result, obsolete);
+            structure.publishPose(moved, moving);
+            when(server.getTickCount()).thenReturn(4);
+            delivery.run();
+            assertTrue(result.getAndSet(null).completeWithinSearch());
+            delivery = deferredVisual(result, obsolete);
+            when(server.getTickCount()).thenReturn(9);
+            delivery.run();
+            assertUnavailable(result.getAndSet(null));
+            structure.publishPose(moved, STILL);
+            delivery = deferredVisual(result, obsolete);
+            when(server.getTickCount()).thenReturn(14);
+            delivery.run();
+            assertTrue(result.get().completeWithinSearch());
+        }
+    }
+
+    @Test
+    void deferredVisualCompletesObsoleteAndShutdownWorkWithoutStaleArrivals() throws Exception {
+        assumeTrue(FrequencyMaterialConfig.workerThreads() > 0);
+        try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS); var provider = engine.structureProviders().registerProvider("create")) {
+            config.when(FrequencyMaterialConfig::reflectionEnabled).thenReturn(false);
+            config.when(FrequencyMaterialConfig::refractionEnabled).thenReturn(false);
+            register(provider);
+            var result = new AtomicReference<FrequencyEngine.VisualReception>();
+            var obsolete = new AtomicBoolean();
+            var delivery = deferredVisual(result, obsolete);
+            obsolete.set(true);
+            delivery.run();
+            assertUnavailable(result.getAndSet(null));
+            obsolete.set(false);
+            delivery = deferredVisual(result, obsolete);
+            engine.shutdown();
+            delivery.run();
+            assertUnavailable(result.get());
+        }
+    }
+
+    @Test
+    void deferredRangeRejectsMaterialReplacementBeforeDelivery() throws Exception {
+        assumeTrue(FrequencyMaterialConfig.workerThreads() > 0);
+        try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS); var provider = engine.structureProviders().registerProvider("create")) {
+            config.when(FrequencyMaterialConfig::reflectionEnabled).thenReturn(false);
+            config.when(FrequencyMaterialConfig::refractionEnabled).thenReturn(false);
+            var structure = register(provider);
+            var deliveries = deferredDeliveries();
+            var result = new AtomicReference<Double>();
+            var tx = FrequencySpectralReception.at(SOURCE, null);
+            assertTrue(engine.scheduleVisualRangeSample(SIGNAL, tx, TARGET, 16.0, () -> false, amplitude -> assertNull(result.getAndSet(amplitude))));
+            var delivery = deliveries.poll(10, TimeUnit.SECONDS);
+            assertNotNull(delivery);
+            assertNull(result.get());
+            structure.publishMaterials(Map.of(BlockPos.ZERO, Blocks.DIRT.defaultBlockState()), Function.identity(), 2L, new WaveMaterialGeometryCache.Bounds(0, 0, 0, 0, 0, 0));
+            delivery.run();
+            assertNotNull(result.get());
+            assertTrue(Double.isNaN(result.get()));
         }
     }
 }

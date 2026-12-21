@@ -12,7 +12,7 @@ import com.krimzik.spectra.propagation.geometry.SegmentAabbClip;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.logging.LogUtils;
 import com.sun.management.ThreadMXBean;
-import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
+import com.krimzik.spectra.compat.sable.SableStructureAccess;
 import dev.ryanhcode.sable.companion.SableCompanion;
 import dev.ryanhcode.sable.companion.math.BoundingBox3d;
 import net.minecraft.commands.CommandSourceStack;
@@ -364,20 +364,16 @@ public final class SpectraProfileCommand {
 
             Runnable sableContainerOnly = () -> {
                 for (Vec3 ignored : paths) {
-                    SubLevelContainer container = SubLevelContainer.getContainer(level);
-                    if (container != null) {
-                        sink[0] += container.getLoadedCount();
-                    }
+                    sink[0] += SableStructureAccess.loadedSublevelCount(level);
                 }
             };
 
             Runnable sableBoundsOnly = () -> {
-                SubLevelContainer container = SubLevelContainer.getContainer(level);
-                if (container == null || container.getLoadedCount() == 0) {
+                var sublevels = SableStructureAccess.loadedSublevelsOrNull(level);
+                if (sublevels == null) {
                     return;
                 }
 
-                var sublevels = container.getAllSubLevels();
                 for (Vec3 emitterWorld : paths) {
                     double minX = Math.min(emitterWorld.x, receiverWorld.x);
                     double minY = Math.min(emitterWorld.y, receiverWorld.y);

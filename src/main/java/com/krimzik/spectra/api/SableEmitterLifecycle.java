@@ -44,42 +44,64 @@ final class SableEmitterLifecycle {
     }
 
     static void ensureInstalled(ServerLevel level, FrequencyEngine engine) {
-        if (engine.sableObserverAttached) return;
+        if (engine.sableObserverCleanup != null) return;
+        engine.checkRunning();
 
         SubLevelContainer container = SubLevelContainer.getContainer(level);
         if (container == null) {
             throw new IllegalStateException("Sable sublevel container is unavailable");
         }
 
-        final Map<UUID, Pose3d> receiverPoses = new HashMap<>();
-        container.addObserver(new SubLevelObserver() {
-            @Override
-            public void onSubLevelRemoved(SubLevel sublevel, SubLevelRemovalReason reason) {
-                UUID id = sublevel.getUniqueId();
-                Runnable cleanup = () -> {
-                    receiverPoses.remove(id);
-                    engine.onSublevelRemoved(id);
-                };
+        LifecycleObserver observer = new LifecycleObserver(level, engine);
+        container.addObserver(observer);
+        engine.sableObserverCleanup = observer::close;
+    }
 
-                if (level.getServer().isSameThread()) {
-                    cleanup.run();
-                } else {
-                    level.getServer().execute(cleanup);
-                }
-            }
+    private static final class LifecycleObserver implements SubLevelObserver {
+        private volatile Binding binding;
 
-            @Override
-            public void tick(SubLevelContainer subLevels) {
-                Runnable update = () -> observeTrackedReceiverPoses(subLevels, engine, receiverPoses);
-                if (level.getServer().isSameThread()) {
-                    update.run();
-                } else {
-                    level.getServer().execute(update);
-                }
-            }
-        });
+        private LifecycleObserver(ServerLevel level, FrequencyEngine engine) {
+            binding = new Binding(level, engine, new HashMap<>());
+        }
 
-        engine.sableObserverAttached = true;
+        private void close() {
+            binding = null;
+        }
+
+        @Override
+        public void onSubLevelRemoved(SubLevel sublevel, SubLevelRemovalReason reason) {
+            Binding active = binding;
+            if (active == null) return;
+            UUID id = sublevel.getUniqueId();
+            var server = active.level().getServer();
+            if (server.isSameThread()) remove(active, id);
+            else server.execute(() -> {
+                Binding current = binding;
+                if (current != null) remove(current, id);
+            });
+        }
+
+        private static void remove(Binding active, UUID id) {
+            active.receiverPoses().remove(id);
+            active.engine().onSublevelRemoved(id);
+        }
+
+        @Override
+        public void tick(SubLevelContainer subLevels) {
+            Binding active = binding;
+            if (active == null) return;
+            var server = active.level().getServer();
+            if (server.isSameThread()) observeTrackedReceiverPoses(subLevels, active.engine(), active.receiverPoses());
+            else server.execute(() -> update(subLevels));
+        }
+
+        private void update(SubLevelContainer subLevels) {
+            Binding active = binding;
+            if (active == null) return;
+            observeTrackedReceiverPoses(subLevels, active.engine(), active.receiverPoses());
+        }
+
+        private record Binding(ServerLevel level, FrequencyEngine engine, Map<UUID, Pose3d> receiverPoses) {}
     }
 
     static void observeTrackedReceiverPoses(SubLevelContainer container, FrequencyEngine engine, Map<UUID, Pose3d> snapshots) {

@@ -15,8 +15,8 @@ import com.krimzik.spectra.api.motion.FrequencyAccelerationTracker;
 import com.krimzik.spectra.api.registration.FrequencyRegistration;
 import com.krimzik.spectra.math.*;
 import com.krimzik.spectra.propagation.WaveMedium;
+import com.krimzik.spectra.compat.sable.SableStructureAccess;
 import dev.ryanhcode.sable.companion.SubLevelAccess;
-import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 
 import com.mojang.logging.LogUtils;
 import it.unimi.dsi.fastutil.doubles.DoubleArrayList;
@@ -88,7 +88,7 @@ public final class FrequencyEngine {
     private final Map<UUID, Set<FrequencyRegistration>> sublevelRegistrations = new HashMap<>();
     private final Map<UUID, Set<ReceiverRegistration>> sublevelReceiverRegistrations = new HashMap<>();
 
-    boolean sableObserverAttached;
+    Runnable sableObserverCleanup;
 
     private static final class ReceiverOwnerPosition {
         int receiverCount;
@@ -2254,8 +2254,7 @@ public final class FrequencyEngine {
 
     private MotionPlan captureMotionPlan(FrequencyReceiver receiver, Vec3 position, double range) {
         long tick = FrequencySimulationTime.ticks(level);
-        var container = SubLevelContainer.getContainer(level);
-        boolean hasShips = container != null && container.getLoadedCount() != 0;
+        boolean hasShips = SableStructureAccess.hasLoadedSublevels(level);
         if (movingEmitterTick != tick || movingEmitterGameTime != level.getGameTime() || movingEmitterRevision != emitterSetRevision) {
             movingEmitters.clear();
             for (FrequencyBucket bucket : liveByFrequency.values()) {
@@ -2951,8 +2950,8 @@ public final class FrequencyEngine {
             } catch (RuntimeException ignored) {
             } finally {
                 VisualReception received = result;
-                if (server.isSameThread()) callback.accept(received);
-                else server.execute(() -> callback.accept(received));
+                if (server.isSameThread()) completeVisualScene(scene, received, tx, rx, searchRange, obsolete, callback);
+                else server.execute(() -> completeVisualScene(scene, received, tx, rx, searchRange, obsolete, callback));
             }
         };
         if (FrequencyMaterialConfig.workerThreads() == 0) {
@@ -2960,6 +2959,40 @@ public final class FrequencyEngine {
             return true;
         }
         return FrequencyApi.workers(server).execute(task);
+    }
+
+    private void completeVisualScene(VisualScene scene, VisualReception result, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, double searchRange, BooleanSupplier obsolete, java.util.function.Consumer<VisualReception> callback) {
+        if (result.completeWithinSearch()) {
+            boolean current = false;
+            try {
+                current = !obsolete.getAsBoolean() && visualSceneCurrent(scene, tx, rx, searchRange);
+            } catch (RuntimeException exception) {
+                LOGGER.warn("Visual reception validation failed", exception);
+            }
+            if (!current) result = new VisualReception(result.transmitter(), result.receiver(), 0.0, Double.NaN, false, List.of());
+        }
+        callback.accept(result);
+    }
+
+    private boolean visualSceneCurrent(VisualScene scene, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, double searchRange) {
+        if (stopped || scene == null) return false;
+        var snapshot = scene.snapshot();
+        if (snapshot == null || !snapshot.hasRegisteredStructureCapture()) {
+            return structureProviders == null || !structureProviders.hasStructures() || snapshot == null && !FrequencyMaterialAttenuation.enabled() && !FrequencyMaterialConfig.reflectionEnabled() && !refractionRequested();
+        }
+
+        if (scene.profiles() != FrequencyMaterialRules.captureFrequencyProfiles() || scene.reflection() != FrequencyMaterialConfig.reflectionEnabled() || scene.refraction() != refractionRequested() || scene.maxPaths() != FrequencyMaterialConfig.maxPropagationPaths()) return false;
+        if (!snapshot.capturedStateStillCurrent()) return false;
+        var capture = scene.capture();
+        if (capture != null && !capture.current(visualReflectionGeometry)) return false;
+        boolean movingEndpoints = FrequencySpectralReception.moving(tx) || FrequencySpectralReception.moving(rx);
+        if ((movingEndpoints || snapshot.hasCapturedShips() || capture != null && capture.hasCapturedShips()) && !FrequencyReceptionFreshness.shipSampleWithinAge(scene.tick(), FrequencySimulationTime.ticks(level))) {
+            if (movingEndpoints) return false;
+            var to = new Vec3(rx.x(), rx.y(), rx.z());
+            var ships = scene.reflection() || scene.refraction() ? pathAttenuation.waveReceiverCandidates(to, searchRange) : pathAttenuation.receiverCandidates(to, searchRange);
+            if (!snapshot.stationaryShipDependenciesCurrent(ships) || capture != null && !capture.stationaryDependenciesCurrent(level)) return false;
+        }
+        return true;
     }
 
     @org.jetbrains.annotations.ApiStatus.Internal
@@ -4465,8 +4498,7 @@ public final class FrequencyEngine {
         var receiver = prepared.request().receiver();
         var currentPosition = FrequencySpace.worldPosition(level, Objects.requireNonNull(receiver.position()));
         if (!prepared.position().equals(currentPosition) || prepared.frequency() != receiver.tunedFrequencyHz() || prepared.tolerance() != receiver.toleranceHz() || prepared.bandwidth() != receiverBandwidth(receiver) || prepared.skirt() != receiverSkirt(receiver) || !prepared.requirements().equals(FrequencyReceptionRequirements.capture(receiver, prepared.bandwidth(), prepared.skirt()))) return ReceptionOrderDiagnostics.AgeRecheckReason.RECEIVER_CHANGED;
-        var container = SubLevelContainer.getContainer(level);
-        boolean hasShips = container != null && container.getLoadedCount() != 0;
+        boolean hasShips = SableStructureAccess.hasLoadedSublevels(level);
         if (FrequencySpectralReception.moving(captureEndpointMotion(receiver, prepared.request().registration().ownerEntity, hasShips))) return ReceptionOrderDiagnostics.AgeRecheckReason.MOVING_RECEIVER;
         for (ParallelCandidate candidate : prepared.candidates()) {
             var emitter = candidate.emitter();
@@ -5292,6 +5324,11 @@ public final class FrequencyEngine {
         }
 
         stopped = true;
+        if (sableObserverCleanup != null) {
+            sableObserverCleanup.run();
+            sableObserverCleanup = null;
+        }
+
         if (structureProviders != null) {
             structureProviders.close();
             structureProviders = null;

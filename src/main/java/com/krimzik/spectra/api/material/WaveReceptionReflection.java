@@ -16,7 +16,8 @@ import com.krimzik.spectra.math.WaveMultipathMath;
 import com.krimzik.spectra.math.WavePathSolver;
 import dev.ryanhcode.sable.companion.math.Pose3d;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
-import dev.ryanhcode.sable.sublevel.SubLevel;
+import dev.ryanhcode.sable.companion.SubLevelAccess;
+import com.krimzik.spectra.compat.sable.SableStructureAccess;
 import net.minecraft.server.level.ServerLevel;
 import org.joml.Vector3d;
 
@@ -210,12 +211,12 @@ public final class WaveReceptionReflection {
         return new FrequencyDopplerReception(capturedTick, wave.amplitude(), phase, wave.power(), List.of(new FrequencyDopplerReception.Component(shifted, amplitude, delay, phase)), completeWithinSearch);
     }
 
-    private static WavePathGeometry.Point pointVelocity(ServerLevel level, SubLevel ship, double x, double y, double z) {
+    private static WavePathGeometry.Point pointVelocity(ServerLevel level, SubLevelAccess ship, double x, double y, double z) {
         Vector3d result = SableCompanion.INSTANCE.getVelocity(level, ship, new Vector3d(x, y, z), new Vector3d(0, 0, 0));
         return new WavePathGeometry.Point(result.x(), result.y(), result.z());
     }
 
-    private static StructureMotionField captureMotion(ServerLevel level, SubLevel ship, WaveMaterialGeometryCache.Bounds bounds) {
+    private static StructureMotionField captureMotion(ServerLevel level, SubLevelAccess ship, WaveMaterialGeometryCache.Bounds bounds) {
         double x = ((double) bounds.minX() + bounds.maxX() + 1.0) * 0.5;
         double y = ((double) bounds.minY() + bounds.maxY() + 1.0) * 0.5;
         double z = ((double) bounds.minZ() + bounds.maxZ() + 1.0) * 0.5;
@@ -423,8 +424,8 @@ public final class WaveReceptionReflection {
                 if (box.maxX() < bounds.minX() || box.minX() > (double) bounds.maxX() + 1.0 || box.maxY() < bounds.minY() || box.minY() > (double) bounds.maxY() + 1.0 || box.maxZ() < bounds.minZ() || box.minZ() > (double) bounds.maxZ() + 1.0) continue;
                 if (index >= nativeShipCount) return false;
                 Ship ship = ships.get(index++);
-                var source = (SubLevel) ship.source();
-                if (candidate != source || source.isRemoved() || !ship.bounds().equals(plotBounds(source)) || !WaveMaterialGeometry.samePose(ship.pose(), source.logicalPose()) || requireStationary && !captureMotion(level, source, ship.bounds()).stationary()) return false;
+                var source = (SubLevelAccess) ship.source();
+                if (candidate != source || !ship.bounds().equals(plotBounds(source)) || !WaveMaterialGeometry.samePose(ship.pose(), source.logicalPose()) || requireStationary && !captureMotion(level, source, ship.bounds()).stationary()) return false;
             }
             return index == nativeShipCount;
         }
@@ -434,8 +435,8 @@ public final class WaveReceptionReflection {
             if (maxBounces != FrequencyMaterialConfig.maxReflectionBounces() || diffraction != FrequencyMaterialConfig.diffractionEnabled() || diffraction && maxDiffractionEdges != FrequencyMaterialConfig.maxDiffractionEdges() || !cache.current(world)) return false;
             for (int i = 0; i < nativeShipCount; i++) {
                 var ship = ships.get(i);
-                var source = (SubLevel) ship.source();
-                if (source.isRemoved() || !ship.bounds().equals(plotBounds(source)) || !cache.current(ship.geometry())) return false;
+                var source = (SubLevelAccess) ship.source();
+                if (!ship.bounds().equals(plotBounds(source)) || !cache.current(ship.geometry())) return false;
             }
             return true;
         }
@@ -1293,10 +1294,11 @@ public final class WaveReceptionReflection {
         for (var source : candidates) {
             var box = source.boundingBox();
             if (box.maxX() < bounds.minX() || box.minX() > (double) bounds.maxX() + 1.0 || box.maxY() < bounds.minY() || box.minY() > (double) bounds.maxY() + 1.0 || box.maxZ() < bounds.minZ() || box.minZ() > (double) bounds.maxZ() + 1.0) continue;
-            if (!(source instanceof SubLevel ship) || ship.isRemoved()) return null;
-            var pose = new Pose3d(ship.logicalPose());
+            if (!SableStructureAccess.isLiveNativeSublevel(source)) return null;
+            var pose = new Pose3d(source.logicalPose());
             if (!validScale(pose)) return null;
-            var local = plotBounds(ship);
+            var local = plotBounds(source);
+            if (local == null) return null;
             shipCells += ((long) local.maxX() - local.minX() + 3) * ((long) local.maxY() - local.minY() + 3) * ((long) local.maxZ() - local.minZ() + 3);
             if (shipCells > MAX_SHIP_CELLS) return null;
             started = profile == null ? 0L : System.nanoTime();
@@ -1305,9 +1307,9 @@ public final class WaveReceptionReflection {
                 profile.shipCaptureNanos += System.nanoTime() - started;
                 started = System.nanoTime();
             }
-            var field = motion ? captureMotion(level, ship, local) : null;
+            var field = motion ? captureMotion(level, source, local) : null;
             if (profile != null) profile.shipMotionNanos += System.nanoTime() - started;
-            ships.add(new Ship(ship, pose, local, entry, field));
+            ships.add(new Ship(source, pose, local, entry, field));
         }
         started = profile == null ? 0L : System.nanoTime();
         var result = new Capture(world, bounds, ships, motionTick, resolver);
@@ -1315,9 +1317,9 @@ public final class WaveReceptionReflection {
         return result;
     }
 
-    private static WaveMaterialGeometryCache.Bounds plotBounds(SubLevel ship) {
-        var bounds = ship.getPlot().getBoundingBox();
-        return new WaveMaterialGeometryCache.Bounds(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ());
+    private static WaveMaterialGeometryCache.Bounds plotBounds(SubLevelAccess ship) {
+        var bounds = SableStructureAccess.plotBoundsOrNull(ship);
+        return bounds == null ? null : new WaveMaterialGeometryCache.Bounds(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ());
     }
 
     private static boolean validScale(Pose3dc pose) {

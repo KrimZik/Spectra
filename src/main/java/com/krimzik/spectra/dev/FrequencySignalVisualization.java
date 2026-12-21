@@ -18,13 +18,12 @@ import com.mojang.logging.LogUtils;
 import com.krimzik.spectra.api.TRx.FrequencyReceiver;
 import com.krimzik.spectra.api.material.FrequencySignalPathDetail;
 import com.krimzik.spectra.api.material.FrequencySignalPathDetail.Span;
-import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
+import com.krimzik.spectra.compat.sable.SableStructureAccess;
 import dev.ryanhcode.sable.companion.SableCompanion;
 import dev.ryanhcode.sable.companion.SubLevelAccess;
 import dev.ryanhcode.sable.companion.math.BoundingBox3d;
 import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
 import dev.ryanhcode.sable.companion.math.Pose3d;
-import dev.ryanhcode.sable.sublevel.SubLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
@@ -443,11 +442,11 @@ public final class FrequencySignalVisualization {
     }
 
     private static void invalidatePlot(ServerLevel level, ViewWatch view, Vec3 center, String reason, int minX, int minZ, int maxX, int maxZ) {
-        var container = SubLevelContainer.getContainer(level);
-        if (container == null || container.getLoadedCount() == 0) return;
-        for (SubLevelAccess access : container.getAllSubLevels()) {
-            if (!(access instanceof SubLevel ship) || ship.isRemoved()) continue;
-            var local = ship.getPlot().getBoundingBox();
+        var sublevels = SableStructureAccess.loadedSublevelsOrNull(level);
+        if (sublevels == null) return;
+        for (SubLevelAccess ship : sublevels) {
+            var local = SableStructureAccess.plotBoundsOrNull(ship);
+            if (local == null) continue;
             if (!plotIntersects(local.minX(), local.minZ(), local.maxX(), local.maxZ(), minX, minZ, maxX, maxZ)) continue;
             var bounds = ship.boundingBox();
             if (affectsView(center, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ()) || view.origin != null && affectsView(view.origin, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ())) invalidateRegion(view, reason, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ());
@@ -491,13 +490,14 @@ public final class FrequencySignalVisualization {
 
     private static RangeScene captureRangeScene(ServerLevel level, Vec3 origin) {
         List<ShipPose> ships = new ArrayList<>();
-        var container = SubLevelContainer.getContainer(level);
-        if (container != null && container.getLoadedCount() != 0) {
-            for (SubLevelAccess access : container.getAllSubLevels()) {
-                if (!(access instanceof SubLevel ship) || ship.isRemoved()) continue;
+        var sublevels = SableStructureAccess.loadedSublevelsOrNull(level);
+        if (sublevels != null) {
+            for (SubLevelAccess ship : sublevels) {
+                if (!SableStructureAccess.isLiveNativeSublevel(ship)) continue;
                 var bounds = ship.boundingBox();
                 if (!affectsView(origin, bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ())) continue;
-                var local = ship.getPlot().getBoundingBox();
+                var local = SableStructureAccess.plotBoundsOrNull(ship);
+                if (local == null) continue;
                 var pose = new Pose3d(ship.logicalPose());
                 ships.add(new ShipPose(ship, new BoundingBox3d(bounds), plotCorners(pose, local.minX(), local.minY(), local.minZ(), local.maxX(), local.maxY(), local.maxZ())));
             }

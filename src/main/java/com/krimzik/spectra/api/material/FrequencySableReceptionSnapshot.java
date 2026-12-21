@@ -7,7 +7,7 @@ import com.krimzik.spectra.math.WaveInterfaceNormals;
 import org.joml.Vector3d;
 import com.krimzik.spectra.propagation.geometry.SegmentAabbClip;
 import dev.ryanhcode.sable.companion.SubLevelAccess;
-import dev.ryanhcode.sable.sublevel.SubLevel;
+import com.krimzik.spectra.compat.sable.SableStructureAccess;
 import dev.ryanhcode.sable.companion.math.BoundingBox3d;
 import dev.ryanhcode.sable.companion.math.BoundingBox3dc;
 import dev.ryanhcode.sable.companion.math.Pose3d;
@@ -836,7 +836,7 @@ public sealed class FrequencySableReceptionSnapshot permits RegisteredStructureR
         if (candidates == null || candidates.size() != ships.size()) return false;
         for (int i = 0; i < ships.size(); i++) {
             Ship ship = ships.get(i);
-            if (ship.source() != candidates.get(i) || ship.source() instanceof SubLevel sublevel && sublevel.isRemoved() || !ship.current()) return false;
+            if (ship.source() != candidates.get(i) || SableStructureAccess.isRemovedNativeSublevel(ship.source()) || !ship.current()) return false;
         }
         return true;
     }
@@ -860,7 +860,7 @@ public sealed class FrequencySableReceptionSnapshot permits RegisteredStructureR
     public boolean capturedStateStillCurrent() {
         if (!world.currentOnServer(true)) return false;
         for (Ship ship : ships) {
-            if (ship.source() instanceof SubLevel sublevel && sublevel.isRemoved()) return false;
+            if (SableStructureAccess.isRemovedNativeSublevel(ship.source())) return false;
         }
         return true;
     }
