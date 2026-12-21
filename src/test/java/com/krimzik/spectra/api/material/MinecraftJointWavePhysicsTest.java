@@ -1,5 +1,6 @@
 package com.krimzik.spectra.api.material;
 
+import com.krimzik.spectra.api.motion.StructureMotionField;
 import com.krimzik.spectra.api.FrequencySignal;
 import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
 import com.krimzik.spectra.math.FrequencyDoppler;
@@ -166,7 +167,7 @@ class MinecraftJointWavePhysicsTest {
         pose.rotationPoint().set(7.5, 66.5, 7.5);
         pose.orientation().rotationY(0.21);
         pose.scale().set(0.9, 1.0, 0.95);
-        var field = new WaveReceptionReflection.MotionField(point(0, 0, 0), point(3, 0, -2), point(0, 0, -0.3), point(0, 0, 0), point(0.3, 0, 0));
+        var field = new StructureMotionField(point(0, 0, 0), point(3, 0, -2), point(0, 0, -0.3), point(0, 0, 0), point(0.3, 0, 0));
         var captured = new MinecraftJointWavePath.Ship(new Object(), pose, BOUNDS, ship, field);
         var localSurface = MinecraftJointWavePathTest.face(12, 7, 8);
         var surface = WaveReceptionReflection.transformSurface(localSurface, pose);
@@ -230,8 +231,8 @@ class MinecraftJointWavePhysicsTest {
         var source = mock(SubLevel.class);
         var pose = new Pose3d();
         var zero = point(0, 0, 0);
-        var still = new WaveReceptionReflection.MotionField(zero, zero, zero, zero, zero);
-        var moving = new WaveReceptionReflection.MotionField(zero, point(1, 0, 0), zero, zero, zero);
+        var still = new StructureMotionField(zero, zero, zero, zero, zero);
+        var moving = new StructureMotionField(zero, point(1, 0, 0), zero, zero, zero);
         var first = new WaveReceptionReflection.Capture(world, BOUNDS, List.of(new WaveReceptionReflection.Ship(source, pose, BOUNDS, local, still)), 0L, resolver);
         var second = new WaveReceptionReflection.Capture(world, BOUNDS, List.of(new WaveReceptionReflection.Ship(source, new Pose3d(pose), BOUNDS, local, still)), 1L, resolver);
         Object token = first.jointGeometry().shipJointScope;
@@ -273,8 +274,8 @@ class MinecraftJointWavePhysicsTest {
         pose.orientation().rotationY(0.21);
         pose.scale().set(0.9, 1.0, 0.95);
         var zero = point(0, 0, 0);
-        var stationary = new WaveReceptionReflection.MotionField(zero, zero, zero, zero, zero);
-        var moving = new WaveReceptionReflection.MotionField(zero, point(3, 0, -2), point(0, 0, -0.3), zero, point(0.3, 0, 0));
+        var stationary = new StructureMotionField(zero, zero, zero, zero, zero);
+        var moving = new StructureMotionField(zero, point(3, 0, -2), point(0, 0, -0.3), zero, point(0.3, 0, 0));
         var surface = WaveReceptionReflection.transformSurface(MinecraftJointWavePathTest.face(12, 7, 8), pose);
         var surfaces = WavePathSolver.prepareSurfaces(List.of(surface));
         var source = new Object();
@@ -320,7 +321,7 @@ class MinecraftJointWavePhysicsTest {
         pose.orientation().rotationY(0.21);
         pose.scale().set(0.9, 1.0, 0.95);
         var zero = point(0, 0, 0);
-        var moving = new WaveReceptionReflection.MotionField(zero, point(3, 0, -2), point(0, 0, -0.3), zero, point(0.3, 0, 0));
+        var moving = new StructureMotionField(zero, point(3, 0, -2), point(0, 0, -0.3), zero, point(0.3, 0, 0));
         var surface = WaveReceptionReflection.transformSurface(MinecraftJointWavePathTest.face(12, 7, 8), pose);
         var surfaces = WavePathSolver.prepareSurfaces(List.of(surface));
         var ship = new MinecraftJointWavePath.Ship(new Object(), pose, BOUNDS, local, moving);
@@ -378,8 +379,8 @@ class MinecraftJointWavePhysicsTest {
         pose.orientation().rotationY(0.21);
         pose.scale().set(0.9, 1.0, 0.95);
         var zero = point(0, 0, 0);
-        var stationary = new WaveReceptionReflection.MotionField(zero, zero, zero, zero, zero);
-        var moving = new WaveReceptionReflection.MotionField(zero, point(1, 0, 0), zero, zero, zero);
+        var stationary = new StructureMotionField(zero, zero, zero, zero, zero);
+        var moving = new StructureMotionField(zero, point(1, 0, 0), zero, zero, zero);
         var source = mock(SubLevel.class);
         var capture = new WaveReceptionReflection.Capture(air, BOUNDS, List.of(new WaveReceptionReflection.Ship(source, pose, BOUNDS, local, stationary)), 0L, resolver);
         var movingCapture = new WaveReceptionReflection.Capture(air, BOUNDS, List.of(new WaveReceptionReflection.Ship(source, pose, BOUNDS, local, moving)), 0L, resolver);
@@ -606,7 +607,7 @@ class MinecraftJointWavePhysicsTest {
         pose.rotationPoint().set(7.5, 66.5, 7.5);
         pose.scale().set(1.0, 1.0, 1.0);
         var zero = point(0, 0, 0);
-        var field = new WaveReceptionReflection.MotionField(zero, point(5, 0, 0), zero, zero, zero);
+        var field = new StructureMotionField(zero, point(5, 0, 0), zero, zero, zero);
         var captured = new MinecraftJointWavePath.Ship(new Object(), pose, BOUNDS, ship, field);
         var geometry = new MinecraftJointWavePath.Geometry(air.snapshot(), air, BOUNDS, List.of(captured));
         var source = new Vec3(1.5, 66.5, 2.5);

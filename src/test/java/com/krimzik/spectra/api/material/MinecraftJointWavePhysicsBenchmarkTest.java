@@ -1,5 +1,6 @@
 package com.krimzik.spectra.api.material;
 
+import com.krimzik.spectra.api.motion.StructureMotionField;
 import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
 import com.krimzik.spectra.math.WavePathSolver;
 import com.sun.management.ThreadMXBean;
@@ -52,7 +53,7 @@ class MinecraftJointWavePhysicsBenchmarkTest {
             pose.rotationPoint().set(7.5, 66.5, 7.5);
             pose.orientation().rotationY(0.21);
             pose.scale().set(0.9, 1.0, 0.95);
-            var motion = new WaveReceptionReflection.MotionField(point(0, 0, 0), point(3, 0, -2), point(0, 0, -0.3), point(0, 0, 0), point(0.3, 0, 0));
+            var motion = new StructureMotionField(point(0, 0, 0), point(3, 0, -2), point(0, 0, -0.3), point(0, 0, 0), point(0.3, 0, 0));
             var captured = new MinecraftJointWavePath.Ship(new Object(), pose, BOUNDS, ship, motion);
             var geometry = new MinecraftJointWavePath.Geometry(background.snapshot(), background, BOUNDS, List.of(captured), 0, new int[]{1});
             var transformed = WaveReceptionReflection.transformSurface(face, pose);

@@ -1,5 +1,6 @@
 package com.krimzik.spectra.api.material;
 
+import com.krimzik.spectra.api.motion.StructureMotionField;
 import com.krimzik.spectra.math.WavePathGeometry;
 import com.krimzik.spectra.math.WavePathSolver;
 import dev.ryanhcode.sable.companion.math.Pose3d;
@@ -88,11 +89,11 @@ class WaveSableReflectionTest {
     @Test
     void stationaryMotionRequiresZeroTranslationAndVelocityGradient() {
         var zero = new WavePathGeometry.Point(0, 0, 0);
-        assertTrue(WaveReceptionReflection.MotionField.fromSamples(zero, zero, zero, zero, zero).stationary());
-        assertFalse(WaveReceptionReflection.MotionField.fromSamples(zero, X, X, X, X).stationary());
-        assertFalse(WaveReceptionReflection.MotionField.fromSamples(zero, zero, Y, zero, zero).stationary());
+        assertTrue(StructureMotionField.fromSamples(zero, zero, zero, zero, zero).stationary());
+        assertFalse(StructureMotionField.fromSamples(zero, X, X, X, X).stationary());
+        assertFalse(StructureMotionField.fromSamples(zero, zero, Y, zero, zero).stationary());
         var tiny = new WavePathGeometry.Point(0, 0, Math.nextUp(0.0));
-        assertFalse(WaveReceptionReflection.MotionField.fromSamples(zero, zero, zero, tiny, zero).stationary());
+        assertFalse(StructureMotionField.fromSamples(zero, zero, zero, tiny, zero).stationary());
     }
 
     @Test

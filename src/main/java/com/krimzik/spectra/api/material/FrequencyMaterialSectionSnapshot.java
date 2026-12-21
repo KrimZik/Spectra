@@ -513,4 +513,29 @@ public final class FrequencyMaterialSectionSnapshot {
 
         return result;
     }
+
+    static FrequencyMaterialSectionSnapshot captureOwnedPalette(PalettedContainer<BlockState> states) {
+        long revision = FrequencyMaterialRules.revision();
+        IdentityHashMap<BlockState, Cell> cells = new IdentityHashMap<>();
+        BlockState firstState = states.get(0, 0, 0);
+        Cell first = classify(firstState, null);
+        cells.put(firstState, first);
+        if (states.maybeHas(state -> state != firstState)) {
+            states.getAll(state -> {
+                if (cells.get(state) == null) cells.put(state, classify(state, null));
+            });
+        }
+
+        double loss = first.lossDbPerMeter();
+        ResourceLocation material = first.material();
+        int profileIndex = first.profileIndex();
+        for (Cell cell : cells.values()) {
+            if (loss != cell.lossDbPerMeter()) loss = Double.NaN;
+            if (material != null && !material.equals(cell.material())) material = null;
+            if (profileIndex != cell.profileIndex()) profileIndex = -1;
+        }
+
+        Cell uniform = Double.isFinite(loss) && material != null && profileIndex >= 0 ? first : null;
+        return new FrequencyMaterialSectionSnapshot(states, cells, revision, loss, material, profileIndex, uniform);
+    }
 }

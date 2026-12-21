@@ -191,6 +191,8 @@ public final class MaterialPathOverlay implements FrequencyMaterialAttenuation.M
         count++;
     }
 
+    boolean hasStructureMaterials() { return count != 0 || overflow; }
+
     public boolean replayWithLoss(FrequencyMaterialAttenuation.MaterialSegmentConsumer consumer) {
         Objects.requireNonNull(consumer);
 

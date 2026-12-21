@@ -505,6 +505,8 @@ public final class FrequencyMaterialWorldSnapshot {
         return maxY;
     }
 
+    boolean belongsTo(ServerLevel expected) { return level == expected; }
+
     boolean materialRulesCurrent() {
         return revision == FrequencyMaterialRules.revision();
     }

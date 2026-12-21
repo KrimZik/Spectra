@@ -1,5 +1,6 @@
 package com.krimzik.spectra.api.material;
 
+import com.krimzik.spectra.api.motion.StructureMotionField;
 import com.krimzik.spectra.api.FrequencySignal;
 import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
 import com.krimzik.spectra.math.FrequencyDoppler;
@@ -24,7 +25,7 @@ class WaveDiffractionShipSnapshotTest {
     private static final WaveMaterialGeometryCache.Bounds BOUNDS = new WaveMaterialGeometryCache.Bounds(0, 65, 0, 15, 78, 15);
     private static final Vec3 SOURCE = new Vec3(6.5, 70.5, 3.25), RECEIVER = new Vec3(3.25, 70.5, 6.5), CORNER = new Vec3(4, 70.5, 4);
     private static final WavePathGeometry.Point ZERO = new WavePathGeometry.Point(0, 0, 0);
-    private static final WaveReceptionReflection.MotionField STILL = new WaveReceptionReflection.MotionField(ZERO, ZERO, ZERO, ZERO, ZERO);
+    private static final StructureMotionField STILL = new StructureMotionField(ZERO, ZERO, ZERO, ZERO, ZERO);
     private boolean enabled;
     private record Arrival(double amplitude, double delay, double phase) {}
 
@@ -57,7 +58,7 @@ class WaveDiffractionShipSnapshotTest {
         return pose;
     }
 
-    private static WaveReceptionReflection.Capture capture(WaveMaterialGeometryCache.Entry world, WaveMaterialGeometryCache.Entry local, SubLevel owner, Pose3d pose, WaveReceptionReflection.MotionField motion, MinecraftWaveMediumResolver resolver) {
+    private static WaveReceptionReflection.Capture capture(WaveMaterialGeometryCache.Entry world, WaveMaterialGeometryCache.Entry local, SubLevel owner, Pose3d pose, StructureMotionField motion, MinecraftWaveMediumResolver resolver) {
         return new WaveReceptionReflection.Capture(world, BOUNDS, List.of(new WaveReceptionReflection.Ship(owner, pose, BOUNDS, local, motion)), 0L, resolver);
     }
 
@@ -111,7 +112,7 @@ class WaveDiffractionShipSnapshotTest {
         assertNotNull(local);
         var owner = mock(SubLevel.class);
         var pose = pose(0.31);
-        var field = new WaveReceptionReflection.MotionField(new WavePathGeometry.Point(6, 70.5, 6), new WavePathGeometry.Point(2, 0, -3), new WavePathGeometry.Point(0, 0, -0.5), ZERO, new WavePathGeometry.Point(0.5, 0, 0));
+        var field = new StructureMotionField(new WavePathGeometry.Point(6, 70.5, 6), new WavePathGeometry.Point(2, 0, -3), new WavePathGeometry.Point(0, 0, -0.5), ZERO, new WavePathGeometry.Point(0.5, 0, 0));
         var capture = capture(world, local, owner, pose, field, resolver);
         var a = pose.transformPosition(SOURCE);
         var b = pose.transformPosition(RECEIVER);
@@ -169,7 +170,7 @@ class WaveDiffractionShipSnapshotTest {
         record Spectral(double frequency, double amplitude, double delay, double phase) {}
         for (double angle : new double[]{0.0, -0.03}) {
             var pose = pose(angle);
-            var field = new WaveReceptionReflection.MotionField(new WavePathGeometry.Point(6, 70.5, 6), new WavePathGeometry.Point(2, 0, -3), new WavePathGeometry.Point(0, 0, -0.5), ZERO, new WavePathGeometry.Point(0.5, 0, 0));
+            var field = new StructureMotionField(new WavePathGeometry.Point(6, 70.5, 6), new WavePathGeometry.Point(2, 0, -3), new WavePathGeometry.Point(0, 0, -0.5), ZERO, new WavePathGeometry.Point(0.5, 0, 0));
             var ship = new WaveReceptionReflection.Ship(owner, pose, BOUNDS, local, field);
             var capture = new WaveReceptionReflection.Capture(world, BOUNDS, List.of(ship), 0L, resolver);
             assertNotNull(capture.prepareDiffractionProfile());
@@ -217,7 +218,7 @@ class WaveDiffractionShipSnapshotTest {
         assertNotNull(local);
         assertTrue(world.diffractionEdges().size() >= 4);
         var owner = mock(SubLevel.class);
-        var field = new WaveReceptionReflection.MotionField(ZERO, new WavePathGeometry.Point(1, 0, 0), ZERO, ZERO, ZERO);
+        var field = new StructureMotionField(ZERO, new WavePathGeometry.Point(1, 0, 0), ZERO, ZERO, ZERO);
         var signal = new FrequencySignal(FREQUENCY, 1.0, 0.2, SPEED);
         var tx = motion(SOURCE, ZERO);
         var rx = motion(RECEIVER, ZERO);
@@ -262,7 +263,7 @@ class WaveDiffractionShipSnapshotTest {
         var transform = new Pose3d();
         transform.rotationPoint().set(11.5, 70.5, 8.5);
         transform.position().set(5.0, 70.5, 5.0);
-        var moving = new WaveReceptionReflection.MotionField(ZERO, new WavePathGeometry.Point(1, 0, 0), ZERO, ZERO, ZERO);
+        var moving = new StructureMotionField(ZERO, new WavePathGeometry.Point(1, 0, 0), ZERO, ZERO, ZERO);
         var capture = new WaveReceptionReflection.Capture(world, BOUNDS, List.of(new WaveReceptionReflection.Ship(owner, transform, localBounds, local, moving)), 0L, resolver);
         var geometry = capture.jointGeometry();
         var a = new WavePathGeometry.Point(2, 70.5, 2);
@@ -360,7 +361,7 @@ class WaveDiffractionShipSnapshotTest {
             double distance = output.distance();
             assertTrue(still.evaluateSequenceGeometry(to, from, null, null, signal, sequence.reversed(), output));
             assertEquals(distance, output.distance(), 1.0e-9);
-            var field = new WaveReceptionReflection.MotionField(new WavePathGeometry.Point(6, 70.5, 6), new WavePathGeometry.Point(2, 0, -3), ZERO, ZERO, ZERO);
+            var field = new StructureMotionField(new WavePathGeometry.Point(6, 70.5, 6), new WavePathGeometry.Point(2, 0, -3), ZERO, ZERO, ZERO);
             var moving = capture(world, local, owner, pose, field, resolver);
             assertTrue(moving.evaluateSequenceGeometry(from, to, motion(from, ZERO), motion(to, ZERO), signal, sequence, output));
             assertNotEquals(FREQUENCY, output.receivedFrequencyHz());

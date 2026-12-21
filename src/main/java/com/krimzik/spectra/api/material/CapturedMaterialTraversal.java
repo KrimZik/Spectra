@@ -1,6 +1,7 @@
 package com.krimzik.spectra.api.material;
 
 import com.krimzik.spectra.math.WavePathGeometry;
+import com.krimzik.spectra.api.motion.StructureCoordinateFrame;
 import com.krimzik.spectra.propagation.geometry.SegmentAabbClip;
 import dev.ryanhcode.sable.companion.math.Pose3d;
 import net.minecraft.resources.ResourceLocation;
@@ -113,7 +114,74 @@ final class CapturedMaterialTraversal implements FrequencyMaterialAttenuation.Ma
         return collectShip(snapshot, ax, ay, az, bx, by, bz, enter, exit, frame, normals);
     }
 
-    private static double snap(double coordinate) {
+    boolean collectClippedStructure(StructureMaterialCoverage coverage, StructureCoordinateFrame frame, WavePathGeometry.Point start, WavePathGeometry.Point end) {
+        if (oriented) throw new IllegalStateException("Structure frame normals are not integrated into the oriented overlay");
+        var snapshot = coverage.snapshot();
+        var bounds = coverage.bounds();
+        if (!snapshot.currentRules()) return false;
+        var a = frame.toLocal(start);
+        var b = frame.toLocal(end);
+        double ax = a.x(), ay = a.y(), az = a.z(), bx = b.x(), by = b.y(), bz = b.z();
+        if (!(Double.isFinite(ax) && Double.isFinite(ay) && Double.isFinite(az) && Double.isFinite(bx) && Double.isFinite(by) && Double.isFinite(bz))) return false;
+        if (ax == bx && ay == by && az == bz) return true;
+        double maxX = (double) bounds.maxX() + 1.0, maxY = (double) bounds.maxY() + 1.0, maxZ = (double) bounds.maxZ() + 1.0;
+        if (ax == bx && ax == maxX || ay == by && ay == maxY || az == bz && az == maxZ) return true;
+        if (!SegmentAabbClip.clip(ax, ay, az, bx, by, bz, bounds.minX(), bounds.minY(), bounds.minZ(), maxX, maxY, maxZ, interval)) return true;
+        enter = interval.enter();
+        span = interval.length();
+        owner = null;
+        normals = null;
+        double dx = bx - ax, dy = by - ay, dz = bz - az;
+        double sx = snap(Math.fma(dx, enter, ax)), sy = snap(Math.fma(dy, enter, ay)), sz = snap(Math.fma(dz, enter, az));
+        double ex = snap(Math.fma(dx, interval.exit(), ax)), ey = snap(Math.fma(dy, interval.exit(), ay)), ez = snap(Math.fma(dz, interval.exit(), az));
+        return StructureMaterialTraversal.collectLocal(snapshot, sx, sy, sz, ex, ey, ez, this);
+    }
+
+    boolean collectClippedStructure(StructureMaterialCoverage coverage, Pose3d pose, double startX, double startY, double startZ, double endX, double endY, double endZ, WaveMaterialGeometry.ShipFrame frame, WavePathGeometry.Point[] normals) {
+        if (oriented != (frame != null) || (frame == null) != (normals == null)) throw new IllegalStateException("Structure traversal boundary ownership does not match overlay");
+        if (localScratch == null) localScratch = new Vector3d();
+        localScratch.set(startX, startY, startZ);
+        pose.transformPositionInverse(localScratch);
+        double ax = localScratch.x, ay = localScratch.y, az = localScratch.z;
+        localScratch.set(endX, endY, endZ);
+        pose.transformPositionInverse(localScratch);
+        return collectLocalClippedStructure(coverage, ax, ay, az, localScratch.x, localScratch.y, localScratch.z, frame, normals);
+    }
+
+    private boolean collectLocalClippedStructure(StructureMaterialCoverage coverage, double ax, double ay, double az, double bx, double by, double bz, WaveMaterialGeometry.ShipFrame frame, WavePathGeometry.Point[] normals) {
+        var snapshot = coverage.snapshot();
+        var bounds = coverage.bounds();
+        if (!snapshot.currentRules()) return false;
+        if (!(Double.isFinite(ax) && Double.isFinite(ay) && Double.isFinite(az) && Double.isFinite(bx) && Double.isFinite(by) && Double.isFinite(bz))) return false;
+        if (ax == bx && ay == by && az == bz) return true;
+        double maxX = (double) bounds.maxX() + 1.0, maxY = (double) bounds.maxY() + 1.0, maxZ = (double) bounds.maxZ() + 1.0;
+        if (ax == bx && ax == maxX || ay == by && ay == maxY || az == bz && az == maxZ) return true;
+        if (!SegmentAabbClip.clip(ax, ay, az, bx, by, bz, bounds.minX(), bounds.minY(), bounds.minZ(), maxX, maxY, maxZ, interval)) return true;
+        enter = interval.enter();
+        double exit = interval.exit();
+        span = exit - enter;
+        if (!(span > 0.0)) return true;
+        owner = frame;
+        this.normals = normals;
+        double dx = bx - ax, dy = by - ay, dz = bz - az;
+        double sx = snap(Math.fma(dx, enter, ax)), sy = snap(Math.fma(dy, enter, ay)), sz = snap(Math.fma(dz, enter, az));
+        double ex = snap(Math.fma(dx, exit, ax)), ey = snap(Math.fma(dy, exit, ay)), ez = snap(Math.fma(dz, exit, az));
+        if (normals != null) {
+            localX = sx; localY = sy; localZ = sz;
+            localDx = ex - sx; localDy = ey - sy; localDz = ez - sz;
+        }
+        previous = -1;
+        boolean complete = StructureMaterialTraversal.collectLocal(snapshot, sx, sy, sz, ex, ey, ez, this);
+        if (complete && normals != null && owner != null && previous >= 0 && exit < 1.0) {
+            int axis = uniqueBoundaryAxis(1.0);
+            WavePathGeometry.Point normal = localNormal(axis);
+            int signed = signedBoundaryAxis(axis, 1.0, normal);
+            if (signed != 0) overlay.closeOrientedShip(previous, Math.fma(1.0, span, enter), normal, signed, Math.rint(localCoordinate(axis, 1.0)));
+        }
+        return complete;
+    }
+
+    static double snap(double coordinate) {
         double plane = Math.rint(coordinate);
         return Math.abs(coordinate - plane) <= 8.0 * Math.ulp(Math.max(1.0, Math.abs(plane))) ? plane : coordinate;
     }

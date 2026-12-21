@@ -23,7 +23,7 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.atomic.LongAdder;
 
-public final class FrequencySableReceptionSnapshot {
+public sealed class FrequencySableReceptionSnapshot permits RegisteredStructureReceptionSnapshot {
     public static final class CaptureTimings {
         private long pathsNanos;
         private long worldNanos;
@@ -307,8 +307,21 @@ public final class FrequencySableReceptionSnapshot {
         this.samplingOffset = (int) (positionBits ^ (positionBits >>> 32)) & 255;
     }
 
+    FrequencySableReceptionSnapshot(FrequencySableReceptionSnapshot source) {
+        this.world = source.world;
+        this.receiver = source.receiver;
+        this.ships = source.ships;
+        this.paths = source.paths;
+        this.emitters = source.emitters;
+        this.deferredPaths = source.deferredPaths;
+        this.samplingOffset = source.samplingOffset;
+        this.materialShipDependency = source.materialShipDependency;
+    }
+
+    public boolean hasRegisteredStructureCapture() { return false; }
+
     public boolean samePropagationInputs(FrequencySableReceptionSnapshot other) {
-        return this == other || world == other.world && receiver.equals(other.receiver) && ships.equals(other.ships) && emitters.equals(other.emitters) && paths.equals(other.paths) && (deferredPaths == null) == (other.deferredPaths == null);
+        return this == other || other != null && !other.hasRegisteredStructureCapture() && world == other.world && receiver.equals(other.receiver) && ships.equals(other.ships) && emitters.equals(other.emitters) && paths.equals(other.paths) && (deferredPaths == null) == (other.deferredPaths == null);
     }
 
     public static FrequencySableReceptionSnapshot capture(ServerLevel level, Vec3 receiver, List<Vec3> emitters, List<? extends SubLevelAccess> candidates) {
@@ -746,6 +759,45 @@ public final class FrequencySableReceptionSnapshot {
             double result = wave.factorSnapshotCombined(workspace.overlay, pathDistance, frequencyHz, world.enabled());
             if (timings != null) timings.waveNanos += System.nanoTime() - waveStarted;
             return result;
+        } finally {
+            workspace.release();
+        }
+    }
+
+    void requireLevel(ServerLevel level) {
+        if (!world.belongsTo(level)) throw new IllegalArgumentException("Direct material snapshot belongs to another level");
+    }
+
+    StructureDirectRegion directRegion() { return StructureDirectRegion.of(receiver, emitters); }
+
+    StructureDirectRegion directRegion(IdentityHashMap<List<Vec3>, StructureDirectRegion> emitterRegions) {
+        if (emitters.isEmpty()) return directRegion();
+        return emitterRegions.computeIfAbsent(emitters, positions -> StructureDirectRegion.of(positions.getFirst(), positions)).include(receiver);
+    }
+
+    void requireDistinctOwners(List<StructureWaveCapture> structures) {
+        for (var structure : structures) for (var ship : ships) {
+            if (structure.owner() == ship.source()) throw new IllegalArgumentException("Duplicate native and registered material owner");
+        }
+    }
+
+    double factorWithStructures(int index, double frequencyHz, boolean reflection, MinecraftCombinedWavePath wave, double distanceMeters, List<StructureWaveCapture> structures) {
+        if (structures.isEmpty() || !reflection && !world.enabled()) return factor(index, frequencyHz, reflection, wave, distanceMeters);
+        if (!world.materialRulesCurrent()) return Double.NaN;
+        Vec3 start = emitters.get(index);
+        double distance = distanceMeters > 0.0 && Double.isFinite(distanceMeters) ? distanceMeters : start.distanceTo(receiver);
+        var a = new WavePathGeometry.Point(start.x, start.y, start.z);
+        var b = new WavePathGeometry.Point(receiver.x, receiver.y, receiver.z);
+        if (!reflection) return factor(index, frequencyHz, false, wave, distanceMeters) * StructureDirectLoss.factor(structures, a, b, start.distanceTo(receiver), frequencyHz, world.effectiveAirLoss());
+        var workspace = CapturedMaterialTraversal.acquire(false);
+        try {
+            for (var structure : structures) {
+                if (!workspace.collectClippedStructure(structure.coverage(), structure.frame(), a, b)) return Double.NaN;
+            }
+            if (!workspace.overlay.hasStructureMaterials()) return factor(index, frequencyHz, reflection, wave, distanceMeters);
+            if (!workspace.collectWorld(world, start, receiver)) return Double.NaN;
+            for (var span : pathSpans(index)) if (!workspace.collectShip(world, span.from(), span.to(), span.enter(), span.exit())) return Double.NaN;
+            return wave.factorSnapshotCombined(workspace.overlay, distance, frequencyHz, world.enabled());
         } finally {
             workspace.release();
         }

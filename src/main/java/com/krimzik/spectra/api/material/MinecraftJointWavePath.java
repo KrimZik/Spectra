@@ -1,5 +1,6 @@
 package com.krimzik.spectra.api.material;
 
+import com.krimzik.spectra.api.motion.StructureMotionField;
 import com.krimzik.spectra.math.FrequencyMath;
 import com.krimzik.spectra.math.FrequencyDoppler;
 import com.krimzik.spectra.math.WaveBoundaryMath;
@@ -29,14 +30,14 @@ public final class MinecraftJointWavePath implements FrequencyMaterialAttenuatio
         final WaveMaterialGeometryCache.Bounds bounds;
         final WaveMaterialGeometryCache.Entry geometry;
         final WavePathGeometry.Point[] normals;
-        final WaveReceptionReflection.MotionField motion;
+        final StructureMotionField motion;
         final WaveDependencyBounds worldBounds;
 
         Ship(Object source, Pose3d pose, WaveMaterialGeometryCache.Bounds bounds, WaveMaterialGeometryCache.Entry geometry) {
             this(source, pose, bounds, geometry, null);
         }
 
-        Ship(Object source, Pose3d pose, WaveMaterialGeometryCache.Bounds bounds, WaveMaterialGeometryCache.Entry geometry, WaveReceptionReflection.MotionField motion) {
+        Ship(Object source, Pose3d pose, WaveMaterialGeometryCache.Bounds bounds, WaveMaterialGeometryCache.Entry geometry, StructureMotionField motion) {
             this.motion = motion;
             frame = new WaveMaterialGeometry.ShipFrame(source, pose);
             this.bounds = bounds;
@@ -81,7 +82,7 @@ public final class MinecraftJointWavePath implements FrequencyMaterialAttenuatio
         return box.freeze(0.001 + driftMargin + 256.0 * Math.ulp(Math.max(1.0, magnitude)));
     }
 
-    static final class Geometry {
+    static class Geometry {
         final FrequencyMaterialWorldSnapshot snapshot;
         final WaveMaterialGeometryCache.Entry world;
         final WaveMaterialGeometryCache.Bounds bounds;
@@ -174,6 +175,26 @@ public final class MinecraftJointWavePath implements FrequencyMaterialAttenuatio
             return null;
         }
 
+    }
+
+    static final class StructureGeometry extends Geometry {
+        StructureGeometry(FrequencyMaterialWorldSnapshot snapshot, WaveMaterialGeometryCache.Entry world, WaveMaterialGeometryCache.Bounds bounds, List<Ship> ships, int worldSurfaceCount, int[] shipSurfaceEnds, WavePathSolver.PreparedSurfaces shipPreparedSurfaces, Object shipJointScope) {
+            super(snapshot, world, bounds, ships, worldSurfaceCount, shipSurfaceEnds, shipPreparedSurfaces, shipJointScope);
+        }
+
+        @Override
+        boolean collect(CapturedMaterialTraversal traversal, double ax, double ay, double az, double bx, double by, double bz, boolean oriented) {
+            if (!contains(ax, ay, az) || !contains(bx, by, bz) || !traversal.collectWorld(snapshot, ax, ay, az, bx, by, bz)) return false;
+            for (int i = 0; i < ships.size(); i++) {
+                Ship ship = ships.get(i);
+                if (ship.worldBounds != null && ship.worldBounds.excludesSegment(ax, ay, az, bx, by, bz)) continue;
+                var coverage = ship.geometry.structureCoverage();
+                if (coverage == null) {
+                    if (!traversal.collectClippedShip(ship.geometry.snapshot(), ship.frame.pose(), ship.bounds, ax, ay, az, bx, by, bz, oriented ? ship.frame : null, oriented ? ship.normals : null)) return false;
+                } else if (!traversal.collectClippedStructure(coverage, ship.frame.pose(), ax, ay, az, bx, by, bz, oriented ? ship.frame : null, oriented ? ship.normals : null)) return false;
+            }
+            return true;
+        }
     }
 
     public static final class Result {

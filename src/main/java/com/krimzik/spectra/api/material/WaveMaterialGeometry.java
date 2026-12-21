@@ -300,10 +300,29 @@ final class WaveMaterialGeometry {
     }
 
     static Geometry capture(MaterialReader reader, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        int count = captureCellCount(minX, minY, minZ, maxX, maxY, maxZ);
+        int w = maxX - minX + 1, h = maxY - minY + 1, d = maxZ - minZ + 1;
+        var cells = new ResourceLocation[count];
+        int missing = readMaterials(reader, cells, minX, minY, minZ, w, h, d);
+        return interfaces(cells, w, h, d, minX, minY, minZ, missing);
+    }
+
+    static CellGrid captureGrid(MaterialReader reader, WaveMaterialGeometryCache.Bounds bounds) {
+        int minX = bounds.minX(), minY = bounds.minY(), minZ = bounds.minZ();
+        int count = captureCellCount(minX, minY, minZ, bounds.maxX(), bounds.maxY(), bounds.maxZ());
+        int w = bounds.maxX() - minX + 1, h = bounds.maxY() - minY + 1, d = bounds.maxZ() - minZ + 1;
+        var cells = new ResourceLocation[count];
+        int missing = readMaterials(reader, cells, minX, minY, minZ, w, h, d);
+        return new CellGrid(interfaces(cells, w, h, d, minX, minY, minZ, missing), cells, new Object[count], 0, minX, minY, minZ, w, h, d);
+    }
+
+    private static int captureCellCount(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
         long width = (long) maxX - minX + 1, height = (long) maxY - minY + 1, depth = (long) maxZ - minZ + 1;
         if (width <= 0 || height <= 0 || depth <= 0 || width > MAX_CELLS || height > MAX_CELLS || depth > MAX_CELLS || width * height * depth > MAX_CELLS) throw new IllegalArgumentException("Invalid wave geometry bounds");
-        int w = (int) width, h = (int) height, d = (int) depth;
-        ResourceLocation[] cells = new ResourceLocation[w * h * d];
+        return (int) (width * height * depth);
+    }
+
+    private static int readMaterials(MaterialReader reader, ResourceLocation[] cells, int minX, int minY, int minZ, int w, int h, int d) {
         int missing = 0;
         for (int y = 0; y < h; y++) {
             for (int z = 0; z < d; z++) {
@@ -314,7 +333,16 @@ final class WaveMaterialGeometry {
                 }
             }
         }
-        return interfaces(cells, w, h, d, minX, minY, minZ, missing);
+        return missing;
+    }
+
+    static Geometry mergeTiles(List<CellGrid> grids, WaveMaterialGeometryCache.Bounds bounds, int missing) {
+        if (grids.size() == 1) return grids.getFirst().geometry();
+        var faces = new HashSet<Interface>();
+        for (var grid : grids) faces.addAll(grid.geometry().interfaces());
+        var ordered = new ArrayList<>(faces);
+        ordered.sort(Comparator.comparingInt(Interface::y).thenComparingInt(Interface::z).thenComparingInt(Interface::x).thenComparingInt(Interface::axis));
+        return new Geometry(ordered, bounds.cells(), missing);
     }
 
     private static Geometry interfaces(ResourceLocation[] cells, int w, int h, int d, int minX, int minY, int minZ, int missing) {

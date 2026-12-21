@@ -1,5 +1,6 @@
 package com.krimzik.spectra.api.material;
 
+import com.krimzik.spectra.api.motion.StructureMotionField;
 import com.krimzik.spectra.math.WavePathGeometry.Point;
 import com.krimzik.spectra.api.FrequencyDopplerReception;
 import org.junit.jupiter.api.Test;
@@ -10,7 +11,7 @@ class WaveReflectionMotionTest {
     @Test
     void rigidBodyPointVelocityIncludesTranslationAndRotation() {
         var origin = new Point(20000000, 64, -20000000);
-        var field = WaveReceptionReflection.MotionField.fromSamples(origin, new Point(10, 20, 30), new Point(10, 20, 28), new Point(10, 20, 30), new Point(12, 20, 30));
+        var field = StructureMotionField.fromSamples(origin, new Point(10, 20, 30), new Point(10, 20, 28), new Point(10, 20, 30), new Point(12, 20, 30));
         assertEquals(new Point(18, 20, 24), field.velocityAt(new Point(20000003, 70, -19999996)));
         assertEquals(new Point(10, 20, 30), field.velocityAt(origin));
     }
