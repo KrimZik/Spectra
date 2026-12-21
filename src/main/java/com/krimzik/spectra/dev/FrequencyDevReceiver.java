@@ -4,6 +4,7 @@ import com.krimzik.spectra.spectra;
 import com.krimzik.spectra.api.FrequencyEngineDiagnostics;
 import com.krimzik.spectra.api.FrequencyApi;
 import com.krimzik.spectra.api.FrequencySpace;
+import com.krimzik.spectra.api.BlockFrequencyEndpoints;
 import com.krimzik.spectra.api.TRx.FrequencyReceiver;
 import com.krimzik.spectra.api.material.FrequencyMaterialAttenuation;
 import com.krimzik.spectra.api.material.FrequencySableMaterialAttenuation;
@@ -67,7 +68,7 @@ public final class FrequencyDevReceiver {
         return null;
     }
 
-    private static final class TestBlock extends BaseEntityBlock {
+    private static final class TestBlock extends BaseEntityBlock implements BlockFrequencyEndpoints {
         private static final MapCodec<TestBlock> CODEC = simpleCodec(TestBlock::new);
 
         private TestBlock(BlockBehaviour.Properties properties) {
@@ -82,6 +83,11 @@ public final class FrequencyDevReceiver {
         @Override
         public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
             return new TestBlockEntity(pos, state);
+        }
+
+        @Override
+        public Endpoints frequencyEndpoints(BlockEntity owner) {
+            return new Endpoints(null, ((TestBlockEntity) owner).receiver);
         }
 
         @Override
@@ -113,7 +119,7 @@ public final class FrequencyDevReceiver {
 
             if (level instanceof ServerLevel) {
                 closeRegistration();
-                registration = FrequencyApi.registerBlockReceiver(this, receiver);
+                registration = FrequencyApi.registerBlockEndpoints(this);
             }
         }
 

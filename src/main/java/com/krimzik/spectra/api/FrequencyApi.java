@@ -5,6 +5,7 @@ import com.krimzik.spectra.api.TRx.FrequencyReceiver;
 import com.krimzik.spectra.api.material.FrequencyMaterialData;
 import com.krimzik.spectra.api.motion.FrequencyMotion;
 import com.krimzik.spectra.api.registration.FrequencyRegistration;
+import com.krimzik.spectra.compat.create.CreateStructureLifecycle;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.MinecraftServer;
@@ -24,6 +25,7 @@ import net.neoforged.neoforge.event.tick.LevelTickEvent;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 
 public final class FrequencyApi {
     private static final int RECEIVER_SPATIAL_REFRESH_BUDGET = 128;
@@ -43,6 +45,61 @@ public final class FrequencyApi {
         NeoForge.EVENT_BUS.addListener(FrequencyApi::onEntityLeaveLevel);
         NeoForge.EVENT_BUS.addListener(FrequencyApi::onEntityTickPost);
         NeoForge.EVENT_BUS.addListener(FrequencyApi::onLevelTickPost);
+        if (ModList.get().isLoaded("create")) CreateStructureLifecycle.install();
+    }
+
+    public static FrequencyRegistration registerBlockEndpoints(BlockEntity owner) {
+        Objects.requireNonNull(owner);
+        if (!(owner.getBlockState().getBlock() instanceof BlockFrequencyEndpoints block)) throw new IllegalArgumentException("Block does not expose frequency endpoints");
+        var endpoints = Objects.requireNonNull(block.frequencyEndpoints(owner));
+        var tick = block.frequencyTick(owner);
+        var registration = registerBlockRoles(owner, endpoints);
+        if (tick == null || (endpoints.emitter() == null && endpoints.receiver() == null)) return registration;
+        try {
+            return BlockFrequencyRuntime.attach((ServerLevel) owner.getLevel(), owner, get((ServerLevel) owner.getLevel()), endpoints, tick, registration);
+        } catch (RuntimeException exception) {
+            registration.close();
+            throw exception;
+        }
+    }
+
+    public static FrequencyRegistration registerBlockRuntime(ServerLevel level, BooleanSupplier task) {
+        if (!level.getServer().isSameThread()) throw new IllegalStateException("Frequency runtime must be accessed from the server thread");
+        return BlockFrequencyRuntime.attach(level, Objects.requireNonNull(task));
+    }
+
+    public static boolean tickBlockEndpoints(FrequencyEngine engine, BlockFrequencyEndpoints.Endpoints endpoints, BlockFrequencyEndpoints.Tick tick) {
+        if (!engine.blockEndpointsRegistered(endpoints) || !tick.tick(engine, endpoints)) return false;
+        if (engine.blockEndpointsRegistered(endpoints)) engine.refreshBlockEndpointTuning(endpoints);
+        return true;
+    }
+
+    private static FrequencyRegistration registerBlockRoles(BlockEntity owner, BlockFrequencyEndpoints.Endpoints endpoints) {
+        if (endpoints.emitter() == null) return endpoints.receiver() == null ? () -> {} : registerBlockReceiver(owner, endpoints.receiver());
+        FrequencyRegistration emitter = registerBlockEmitter(owner, endpoints.emitter());
+        if (endpoints.receiver() == null) return emitter;
+        FrequencyRegistration receiver;
+        try {
+            receiver = registerBlockReceiver(owner, endpoints.receiver());
+        } catch (RuntimeException exception) {
+            emitter.close();
+            throw exception;
+        }
+
+        return new FrequencyRegistration() {
+            private boolean closed;
+
+            @Override
+            public void close() {
+                if (closed) return;
+                closed = true;
+                try {
+                    receiver.close();
+                } finally {
+                    emitter.close();
+                }
+            }
+        };
     }
 
     public static FrequencyRegistration registerBlockEmitter(BlockEntity owner, FrequencyEmitter emitter) {
@@ -169,6 +226,8 @@ public final class FrequencyApi {
             return;
         }
 
+        BlockFrequencyRuntime.tick(level);
+
         if (engine.pendingReceiverWorldPositionRefreshCount() != 0) {
             engine.processDirtyReceiverWorldPositionsForTick(RECEIVER_SPATIAL_REFRESH_BUDGET);
         }
@@ -178,6 +237,7 @@ public final class FrequencyApi {
 
     static void onLevelUnload(LevelEvent.Unload event) {
         if (!(event.getLevel() instanceof ServerLevel level)) return;
+        BlockFrequencyRuntime.close(level);
         FrequencyEngine engine = ENGINES.remove(level);
         if (engine != null) engine.shutdown();
     }
@@ -200,6 +260,7 @@ public final class FrequencyApi {
             var entry = iterator.next();
 
             if (entry.getKey().getServer() == server) {
+                BlockFrequencyRuntime.close(entry.getKey());
                 entry.getValue().shutdown();
                 iterator.remove();
             }

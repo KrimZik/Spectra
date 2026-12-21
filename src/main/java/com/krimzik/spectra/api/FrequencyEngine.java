@@ -1117,6 +1117,18 @@ public final class FrequencyEngine {
         };
     }
 
+    boolean blockEndpointsRegistered(BlockFrequencyEndpoints.Endpoints endpoints) {
+        return !stopped && (endpoints.emitter() == null || emitters.containsKey(endpoints.emitter())) && (endpoints.receiver() == null || receivers.containsKey(endpoints.receiver()));
+    }
+
+    void refreshBlockEndpointTuning(BlockFrequencyEndpoints.Endpoints endpoints) {
+        if (endpoints.emitter() != null) updateEmitter(endpoints.emitter());
+        if (endpoints.receiver() != null) {
+            var registration = receivers.get(endpoints.receiver());
+            if (registration != null && registration.subscribed) updateReceiverSubscription(endpoints.receiver());
+        }
+    }
+
     public void updateReceiverSubscription(FrequencyReceiver receiver) {
         Objects.requireNonNull(receiver);
         checkWritable();

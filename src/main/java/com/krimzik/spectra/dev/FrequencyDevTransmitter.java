@@ -4,6 +4,7 @@ import com.krimzik.spectra.spectra;
 import com.krimzik.spectra.api.FrequencyApi;
 import com.krimzik.spectra.api.FrequencyEngine;
 import com.krimzik.spectra.api.FrequencySignal;
+import com.krimzik.spectra.api.BlockFrequencyEndpoints;
 import com.krimzik.spectra.api.TRx.FrequencyEmitter;
 import com.krimzik.spectra.api.TRx.FrequencyReceiver;
 import com.krimzik.spectra.api.registration.FrequencyRegistration;
@@ -64,7 +65,7 @@ public final class FrequencyDevTransmitter {
     }
 
     static boolean isDevEmitter(FrequencyEmitter emitter) {
-        return emitter instanceof ProbeEmitter;
+        return emitter.sourceEndpoint() instanceof ProbeEmitter;
     }
 
     static FrequencySignal signalAt(ServerLevel level, BlockPos pos) {
@@ -86,7 +87,7 @@ public final class FrequencyDevTransmitter {
         NeoForge.EVENT_BUS.addListener(FrequencyDevTransmitter::onCommands);
     }
 
-    private static final class TestBlock extends BaseEntityBlock {
+    private static final class TestBlock extends BaseEntityBlock implements BlockFrequencyEndpoints {
         public static final MapCodec<TestBlock> CODEC = simpleCodec(TestBlock::new);
 
         private TestBlock(BlockBehaviour.Properties properties) {
@@ -101,6 +102,11 @@ public final class FrequencyDevTransmitter {
         @Override
         public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
             return new TestBlockEntity(pos, state);
+        }
+
+        @Override
+        public Endpoints frequencyEndpoints(BlockEntity owner) {
+            return new Endpoints(((TestBlockEntity) owner).emitter, null);
         }
 
         @Override
@@ -146,7 +152,7 @@ public final class FrequencyDevTransmitter {
             if (level instanceof ServerLevel) {
                 loads++;
                 closeRegistration();
-                registration = FrequencyApi.registerBlockEmitter(this, emitter);
+                registration = FrequencyApi.registerBlockEndpoints(this);
                 registrations++;
             }
         }
@@ -219,7 +225,7 @@ public final class FrequencyDevTransmitter {
             @Override
             public double toleranceHz() { return 0.0; }
         }, (emitter, signal) -> {
-            if (emitter instanceof ProbeEmitter probe) {
+            if (emitter.sourceEndpoint() instanceof ProbeEmitter probe) {
                 indexed[0]++;
                 if (probe.owner.isRemoved()) stale[0]++;
             }

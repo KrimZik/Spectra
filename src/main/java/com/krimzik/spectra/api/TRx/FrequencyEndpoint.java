@@ -8,6 +8,10 @@ import net.minecraft.world.phys.Vec3;
 public interface FrequencyEndpoint {
     Vec3 position();
 
+    default FrequencyEndpoint sourceEndpoint() {
+        return this;
+    }
+
     default Vec3 additionalWorldVelocityMetersPerSecond() {
         return Vec3.ZERO;
     }
