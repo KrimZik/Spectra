@@ -61,5 +61,25 @@
       <option name="name" value="maven2" />
       <option name="url" value="https://api.modrinth.com/maven" />
     </remote-repository>
+    <remote-repository>
+      <option name="id" value="JitPack" />
+      <option name="name" value="JitPack" />
+      <option name="url" value="https://jitpack.io" />
+    </remote-repository>
+    <remote-repository>
+      <option name="id" value="Valkyrien Skies" />
+      <option name="name" value="Valkyrien Skies" />
+      <option name="url" value="https://maven.valkyrienskies.org" />
+    </remote-repository>
+    <remote-repository>
+      <option name="id" value="Kotlin for Forge" />
+      <option name="name" value="Kotlin for Forge" />
+      <option name="url" value="https://thedarkcolour.github.io/KotlinForForge/" />
+    </remote-repository>
+    <remote-repository>
+      <option name="id" value="Curse Maven" />
+      <option name="name" value="Curse Maven" />
+      <option name="url" value="https://cursemaven.com" />
+    </remote-repository>
   </component>
 </project>
