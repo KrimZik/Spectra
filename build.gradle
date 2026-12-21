@@ -261,6 +261,14 @@ dependencies {
         exclude group: "foundry.veil"
     }
 
+    testImplementation("com.simibubi.create:create-${minecraft_version}:${create_version}") {
+        transitive = false
+    }
+
+    testImplementation("net.createmod.ponder:ponder-neoforge:${ponder_version}+mc${minecraft_version}")
+    testImplementation("dev.engine-room.flywheel:flywheel-neoforge-api-${minecraft_version}:${flywheel_version}")
+    testImplementation("com.tterrag.registrate:Registrate:${registrate_version}")
+
     testImplementation 'org.mockito:mockito-core:5.18.0'
     mockitoAgent('org.mockito:mockito-core:5.18.0') {
         transitive = false
