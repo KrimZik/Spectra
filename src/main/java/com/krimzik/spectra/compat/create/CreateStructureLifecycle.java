@@ -2,11 +2,14 @@ package com.krimzik.spectra.compat.create;
 
 import com.krimzik.spectra.api.FrequencyApi;
 import com.krimzik.spectra.api.material.StructureProviderRegistry;
+import com.krimzik.spectra.compat.sable.SableStructureAccess;
 import com.mojang.logging.LogUtils;
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
+import com.simibubi.create.content.contraptions.Contraption;
 import com.simibubi.create.content.trains.entity.CarriageContraption;
 import com.simibubi.create.content.trains.entity.CarriageContraptionEntity;
 import dev.ryanhcode.sable.companion.SableCompanion;
+import dev.ryanhcode.sable.companion.SubLevelAccess;
 import net.minecraft.server.level.ServerLevel;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.common.NeoForge;
@@ -134,7 +137,19 @@ public final class CreateStructureLifecycle {
                 }
 
                 var contraption = entity.getContraption();
-                if (contraption == null || entity.getVehicle() instanceof AbstractContraptionEntity || SableCompanion.INSTANCE.getContaining(level, entity.getAnchorVec()) != null || SableCompanion.INSTANCE.getTrackingOrVehicleSubLevel(entity) != null) {
+                if (contraption == null) {
+                    entry.suspend();
+                    continue;
+                }
+
+                var vehicle = entity.getVehicle();
+                var parent = SableCompanion.INSTANCE.getContaining(level, entity.position());
+                if (vehicle instanceof AbstractContraptionEntity || parent != null || entry.nested != null) {
+                    updateNested(entity, entry, contraption, parent, tick);
+                    continue;
+                }
+
+                if (SableCompanion.INSTANCE.getTrackingOrVehicleSubLevel(entity) != null) {
                     entry.suspend();
                     continue;
                 }
@@ -152,6 +167,43 @@ public final class CreateStructureLifecycle {
             }
 
             if (carriages != null) updateCarriages(tick);
+        }
+
+        private void updateNested(AbstractContraptionEntity entity, Entry entry, Contraption contraption, SubLevelAccess parent, int tick) {
+            var vehicle = entity.getVehicle();
+            var createParent = vehicle instanceof AbstractContraptionEntity nativeParent ? nativeParent : null;
+            if (createParent != null && !supportedVehicle(level, entity, createParent) || parent == null && SableCompanion.INSTANCE.getTrackingOrVehicleSubLevel(entity) != null || parent != null && SableStructureAccess.isRemovedNativeSublevel(parent)) {
+                entry.suspend();
+                return;
+            }
+
+            try {
+                if (entry.nested == null || entry.nested.createParent != createParent || entry.nested.sableParent != parent) {
+                    entry.nested = parent == null && createParent == null ? null : new Nested(createParent, parent);
+                    entry.capture.resetMotion();
+                }
+
+                boolean supported;
+                if (parent == null) {
+                    supported = entry.capture.update(contraption.getBlocks(), CreateCoordinateCapture.captureRelativeToAnchorFrame(entity), tick, providerSupplier);
+                } else {
+                    var sample = entry.nested.capture.capture(level, parent, CreateCoordinateCapture.captureRelativeToAnchorFrame(entity), tick);
+                    supported = entry.capture.updateResolved(contraption.getBlocks(), sample, tick, providerSupplier);
+                }
+                if (!supported && !entry.warned) LOGGER.warn("Spectra cannot capture Create contraption {}: material bounds exceed the supported geometry region", entity.getUUID());
+                entry.warned = !supported;
+                if (supported) entry.endpoints.update(level, contraption.getBlocks(), entry.capture); else entry.endpoints.close();
+            } catch (RuntimeException exception) {
+                if (!(exception instanceof IllegalArgumentException) && !"Body has been removed".equals(exception.getMessage())) throw exception;
+                entry.suspend();
+                if (!entry.warned) LOGGER.warn("Spectra cannot capture Create contraption {}: {}", entity.getUUID(), exception.getMessage());
+                entry.warned = true;
+            }
+        }
+
+        private static boolean supportedVehicle(ServerLevel level, AbstractContraptionEntity entity, AbstractContraptionEntity parent) {
+            if (parent.isRemoved() || parent.level() != level || level.getEntity(parent.getId()) != parent || parent.getContraption() == null || parent.getContraption().getBearingPosOf(entity.getUUID()) == null) return false;
+            return SableCompanion.INSTANCE.getContaining(level, parent.position()) == SableCompanion.INSTANCE.getContaining(level, entity.position());
         }
 
         private static CarriageEntry trackedCarriage(CarriageContraptionEntity entity) {
@@ -252,10 +304,23 @@ public final class CreateStructureLifecycle {
         CarriageEntry(CarriageContraptionEntity owner) { entry = new Entry(owner); }
     }
 
+    private static final class Nested {
+        private final AbstractContraptionEntity createParent;
+        private final SubLevelAccess sableParent;
+        private final CreateParentCapture capture;
+
+        Nested(AbstractContraptionEntity createParent, SubLevelAccess sableParent) {
+            this.createParent = createParent;
+            this.sableParent = sableParent;
+            capture = sableParent == null ? null : new CreateParentCapture();
+        }
+    }
+
     private static final class Entry {
         private final CreateContraptionCapture capture;
         private final CreateMountedEndpoints endpoints;
         private boolean warned;
+        private Nested nested;
 
         Entry(AbstractContraptionEntity owner) {
             capture = new CreateContraptionCapture(owner);
@@ -263,11 +328,13 @@ public final class CreateStructureLifecycle {
         }
 
         void suspend() {
+            nested = null;
             endpoints.close();
             capture.suspend();
         }
 
         void close() {
+            nested = null;
             endpoints.close();
             capture.close();
         }

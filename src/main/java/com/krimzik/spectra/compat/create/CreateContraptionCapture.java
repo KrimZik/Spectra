@@ -27,6 +27,7 @@ final class CreateContraptionCapture implements AutoCloseable {
     private long materialRevision;
     private boolean continuous;
     private boolean closed;
+    private CreateParentCapture.Sample resolved;
 
     CreateContraptionCapture(Object owner) {
         this.owner = Objects.requireNonNull(owner);
@@ -48,7 +49,8 @@ final class CreateContraptionCapture implements AutoCloseable {
         boolean sameFrame = frame != null && sameFrame(frame, nextFrame);
         if (sameFrame) nextFrame = frame;
         StructureMotionField nextMotion;
-        if (frame == null || elapsed < 0 || elapsed > 1) nextMotion = new StructureMotionField(nextFrame.localOrigin(), ZERO, ZERO, ZERO, ZERO);
+        if (resolved != null) nextMotion = resolved.motion();
+        else if (frame == null || elapsed < 0 || elapsed > 1) nextMotion = new StructureMotionField(nextFrame.localOrigin(), ZERO, ZERO, ZERO, ZERO);
         else if (elapsed == 0) nextMotion = motion;
         else if (sameFrame && motion.stationary()) nextMotion = motion;
         else nextMotion = nextFrame.averageMotionFrom(frame, elapsed * 0.05);
@@ -65,13 +67,22 @@ final class CreateContraptionCapture implements AutoCloseable {
             if (!sameFrame || !nextMotion.equals(motion)) registration.publishPose(nextFrame, nextMotion);
         }
 
-        continuous = frame != null && elapsed == 1;
+        continuous = resolved == null ? frame != null && elapsed == 1 : resolved.continuous();
         materials = nextMaterials;
         materialRevision = rules;
         frame = nextFrame;
         motion = nextMotion;
         tick = nextTick;
         return true;
+    }
+
+    boolean updateResolved(Map<BlockPos, StructureBlockInfo> blocks, CreateParentCapture.Sample sample, int nextTick, Supplier<StructureProviderRegistry.Provider> provider) {
+        resolved = sample;
+        try {
+            return update(blocks, sample.frame(), nextTick, provider);
+        } finally {
+            resolved = null;
+        }
     }
 
     private static boolean sameFrame(StructureCoordinateFrame a, StructureCoordinateFrame b) {
@@ -85,11 +96,16 @@ final class CreateContraptionCapture implements AutoCloseable {
         return new MountedEndpointState.Capture(entity, frame, frame, motion, continuous, tick);
     }
 
+    void resetMotion() {
+        frame = null;
+        motion = null;
+        continuous = false;
+    }
+
     void suspend() {
         if (registration != null) registration.close();
         registration = null;
-        frame = null;
-        motion = null;
+        resetMotion();
     }
 
     @Override
