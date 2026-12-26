@@ -551,6 +551,31 @@ public final class FrequencyMaterialWorldSnapshot {
         return captured;
     }
 
+    boolean currentPathOnServer(Vec3 start, Vec3 end) {
+        if (!server.isSameThread()) throw new IllegalStateException("Snapshot validation requires the server thread");
+        if (revision != FrequencyMaterialRules.revision() || enabled != FrequencyMaterialAttenuation.enabled() || skipAir != FrequencyMaterialRules.canSkipAirSections()) return false;
+        int minChunkX = ((int) Math.floor(Math.min(start.x, end.x)) - 1) >> 4, maxChunkX = ((int) Math.floor(Math.max(start.x, end.x)) + 1) >> 4;
+        int minChunkZ = ((int) Math.floor(Math.min(start.z, end.z)) - 1) >> 4, maxChunkZ = ((int) Math.floor(Math.max(start.z, end.z)) + 1) >> 4;
+        int baseSectionY = minY >> 4;
+        int first = Math.max(0, (((int) Math.floor(Math.min(start.y, end.y)) - 1) >> 4) - baseSectionY);
+        int last = (((int) Math.floor(Math.max(start.y, end.y)) + 1) >> 4) - baseSectionY;
+        var source = level.getChunkSource();
+        for (int x = minChunkX; x <= maxChunkX; x++) {
+            for (int z = minChunkZ; z <= maxChunkZ; z++) {
+                Chunk captured = chunks.get(ChunkPos.asLong(x, z));
+                if (captured == null) continue;
+                LevelChunk current = source.getChunkNow(x, z);
+                if (!captured.matches(current) || current == null) return false;
+                LevelChunkSection[] sections = current.getSections();
+                for (int i = first; i <= last && i < captured.sections.length; i++) {
+                    Section saved = captured.sections[i];
+                    if (saved != null && (i >= sections.length || !currentSection(saved, sections[i]))) return false;
+                }
+            }
+        }
+        return true;
+    }
+
     public boolean currentOnServer() {
         return currentOnServer(false);
     }

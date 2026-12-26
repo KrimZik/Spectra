@@ -172,6 +172,12 @@ public final class FrequencyReceptionBatch {
         return raw == null ? "not observed" : raw.capture();
     }
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public RawWaveTrace.Dependency rawGeometryDependency(int index) {
+        var raw = rawPaths == null ? null : rawPaths[slot(index)];
+        return raw == null ? null : raw.dependency();
+    }
+
     public double distanceSquaredMeters(int index) {
         return candidates.get(candidateIndex(index)).distanceSquared();
     }

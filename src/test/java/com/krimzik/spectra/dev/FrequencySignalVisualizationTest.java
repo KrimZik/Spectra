@@ -183,6 +183,45 @@ class FrequencySignalVisualizationTest {
     }
 
     @Test
+    void refreshingPathPreservesRawSampleAcrossGeometryChangesAndTimeout() {
+        var original = trace(BlockPos.ZERO);
+        var emitter = mock(FrequencyEmitter.class);
+        var signal = new FrequencySignal(915_000_000.0, 1.0, 0.0, 299_792_458.0);
+        var watched = new FrequencySignalVisualization.WatchedTrace(original, emitter, signal, null);
+        var refreshing = watched.refreshing();
+        assertFalse(original.pathView().refreshing());
+        assertTrue(refreshing.trace().pathView().refreshing());
+        assertEquals(original.pathView().paths(), refreshing.trace().pathView().paths());
+        assertEquals(original.pathView().combinedAmplitude(), refreshing.trace().pathView().combinedAmplitude());
+        assertSame(refreshing, refreshing.refreshing());
+
+        var view = new FrequencySignalVisualization.ViewWatch(null, null, BlockPos.ZERO, false, 0.0);
+        view.completedPaths = List.of(watched);
+        view.pathRequestPending = true;
+        long revision = view.revision;
+        view.structureChanged(null);
+        assertTrue(view.pathRequestPending);
+        assertTrue(view.accepts(revision));
+        assertTrue(view.geometryDirty);
+        view.restartPaths();
+        assertFalse(view.pathRequestPending);
+        assertFalse(view.accepts(revision));
+        assertTrue(view.geometryDirty);
+        assertEquals(List.of(watched), view.completedPaths);
+
+        var reply = new FrequencySignalVisualization.Reply(BlockPos.ZERO, FrequencySignalVisualization.REFRESHING, 1, 1L, 0, 1, List.of(refreshing.trace()));
+        var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+        try {
+            FrequencySignalVisualization.Reply.CODEC.encode(buffer, reply);
+            var decoded = FrequencySignalVisualization.Reply.CODEC.decode(buffer);
+            assertEquals(FrequencySignalVisualization.REFRESHING, decoded.error());
+            assertEquals(refreshing.trace().pathView(), decoded.traces().getFirst().pathView());
+        } finally {
+            buffer.release();
+        }
+    }
+
+    @Test
     void mountedAimAndRegisteredSceneFreshness() {
         var eye = Vec3.ZERO;
         var look = new Vec3(1, 0, 0);

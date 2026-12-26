@@ -1,6 +1,9 @@
 package com.krimzik.spectra.api;
 
 import com.krimzik.spectra.api.FrequencyEngine.VisualPath;
+import com.krimzik.spectra.api.material.FrequencySableReceptionSnapshot;
+import com.krimzik.spectra.api.material.WaveMaterialGeometryCache;
+import com.krimzik.spectra.api.material.WaveReceptionReflection;
 import com.krimzik.spectra.math.FrequencyMath;
 import com.krimzik.spectra.math.WavePathGeometry.Point;
 import com.krimzik.spectra.math.WavePathSolver;
@@ -8,6 +11,7 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 @org.jetbrains.annotations.ApiStatus.Internal
 public final class RawWaveTrace implements AutoCloseable {
@@ -28,6 +32,7 @@ public final class RawWaveTrace implements AutoCloseable {
     private boolean enabled = true;
     private int enginePaths = -1;
     private String capture = "not observed";
+    private Dependency dependency;
 
     public record Geometry(List<Vec3> points, int interactions) {
         public Geometry { points = List.copyOf(points); }
@@ -236,7 +241,24 @@ public final class RawWaveTrace implements AutoCloseable {
         if (Double.isFinite(angle)) paths.add(new VisualPath(geometry.points(), amplitude * Math.sqrt(gain), hz, delay, angle, geometry.interactions()));
     }
 
-    public record Snapshot(List<VisualPath> paths, int enginePaths, String capture) {
+    public record Dependency(FrequencySableReceptionSnapshot direct, int path, boolean fullDirect, WaveReceptionReflection.Capture reflection, WaveMaterialGeometryCache cache, boolean missingCapture) {
+        public boolean mayUseStructure(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
+            return missingCapture || fullDirect || direct.hasRegisteredStructureCapture() || reflection != null && reflection.intersectsWorldRegion(minX, minY, minZ, maxX, maxY, maxZ) || direct.pathIntersectsWorldRegion(path, minX, minY, minZ, maxX, maxY, maxZ);
+        }
+
+        public boolean current(Map<Object, Boolean> checked) {
+            if (missingCapture) return false;
+            if (reflection != null && !checked.computeIfAbsent(reflection, unused -> reflection.current(cache))) return false;
+            if (checked.computeIfAbsent(direct, unused -> direct.capturedStateStillCurrent())) return true;
+            return !fullDirect && !direct.hasRegisteredStructureCapture() && direct.capturedPathStillCurrent(path);
+        }
+    }
+
+    public record Snapshot(List<VisualPath> paths, int enginePaths, String capture, Dependency dependency) {
+        public Snapshot(List<VisualPath> paths, int enginePaths, String capture) {
+            this(paths, enginePaths, capture, null);
+        }
+
         public Snapshot {
             paths = List.copyOf(paths);
         }
@@ -246,7 +268,9 @@ public final class RawWaveTrace implements AutoCloseable {
 
     public void capture(String value) { capture = value; }
 
-    public Snapshot snapshot() { return new Snapshot(paths, enginePaths, capture); }
+    public void dependency(Dependency value) { dependency = value; }
+
+    public Snapshot snapshot() { return new Snapshot(paths, enginePaths, capture, dependency); }
 
     public List<VisualPath> paths() { return List.copyOf(paths); }
 

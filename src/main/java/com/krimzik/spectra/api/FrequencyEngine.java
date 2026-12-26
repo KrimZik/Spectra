@@ -3898,6 +3898,9 @@ public final class FrequencyEngine {
                 raw = new RawWaveTrace(signal, prepared.capturedTick(), prepared.frequency(), prepared.bandwidth(), prepared.skirt());
                 String capture = region != null ? region.raw() : batch.rawCaptureInfo == null ? null : batch.rawCaptureInfo[i];
                 raw.capture(rawSurfaceInfo(capture == null ? reflection && batch.maxPropagationPaths > 1 ? "capture status not recorded" : "not requested" : capture, reflectionEntry, reflectedSurfaces, reflection && batch.maxPropagationPaths > 1));
+                boolean fullDirect = batch.refraction && (!snapshot.hasCapturedShips() || prepared.motion() == null && reflectionEntry == null);
+                boolean missingCapture = reflectionEntry == null && (reflection && batch.maxPropagationPaths > 1 || batch.refraction && (prepared.motion() != null || snapshot.hasCapturedShips()));
+                raw.dependency(new RawWaveTrace.Dependency(snapshot, path, fullDirect, reflectionEntry, reflectionGeometry, missingCapture));
             }
             double distance = Math.sqrt(distanceSquared);
             if (!reflection && FrequencyMaterialRules.hasFrequencyProfiles()) {
@@ -4216,7 +4219,7 @@ public final class FrequencyEngine {
                     if (batch.rawPaths[slot] != null) combined.addAll(batch.rawPaths[slot].paths());
                     for (var arrival : raw.paths()) if (combined.size() < 8) combined.add(arrival);
                     var previous = batch.rawPaths[slot];
-                    batch.rawPaths[slot] = new RawWaveTrace.Snapshot(combined, paths, previous == null ? "not observed" : previous.capture());
+                    batch.rawPaths[slot] = new RawWaveTrace.Snapshot(combined, paths, previous == null ? "not observed" : previous.capture(), previous == null ? null : previous.dependency());
                 }
             }
         } finally {
@@ -5137,7 +5140,7 @@ public final class FrequencyEngine {
             if (batch.nextDeliverySlot < 0 && batch.motionExpiry != null && batch.motionExpiry.cancelled()) {
                 batch.nextReceiver++;
                 var snapshot = batch.snapshots.get(index);
-                var capture = batch.reflectionEntries[index];
+                var capture = batch.reflectionEntries == null ? null : batch.reflectionEntries[index];
                 recordProbeInvalidationReason(request.receiver(), FrequencyEngineDiagnostics.ProbeTracking.InvalidationReason.CAPTURE_AGE);
                 if (receptionOrderDiagnostics != null) receptionOrderDiagnostics.ageRejected(prepared.motion() != null, snapshot.hasCapturedShips(), capture != null && capture.hasCapturedShips());
                 retryReception(request, true);
@@ -5158,7 +5161,16 @@ public final class FrequencyEngine {
                     if (current) {
                         var split = batch.splitReflectionEntries == null ? null : batch.splitReflectionEntries[index];
                         if (split == null || split.captures().isEmpty()) current = receptionStillCurrent(prepared, snapshot, capture, batch.refraction);
-                        else for (var region : split.captures()) {
+                        else if (prepared.motion() == null && !snapshot.hasCapturedShips() && !split.hasCapturedShips()) {
+                            current = receptionStillCurrent(prepared, snapshot, null, batch.refraction);
+                            if (current) for (var region : split.captures()) {
+                                if (!region.current(reflectionGeometry)) {
+                                    current = false;
+                                    recordProbeInvalidationReason(request.receiver(), FrequencyEngineDiagnostics.ProbeTracking.InvalidationReason.MATERIAL);
+                                    break;
+                                }
+                            }
+                        } else for (var region : split.captures()) {
                             if (!receptionStillCurrent(prepared, snapshot, region, batch.refraction)) {
                                 current = false;
                                 break;

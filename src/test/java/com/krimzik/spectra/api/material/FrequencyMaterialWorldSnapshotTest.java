@@ -39,6 +39,49 @@ class FrequencyMaterialWorldSnapshotTest {
     }
 
     @Test
+    void changedSectionInvalidatesOnlyIntersectingDirectCoverage() {
+        var level = mock(ServerLevel.class);
+        var server = mock(MinecraftServer.class);
+        var chunks = mock(ServerChunkCache.class);
+        var airChunk = mock(LevelChunk.class);
+        var changedChunk = mock(LevelChunk.class);
+        var section = mock(LevelChunkSection.class, withSettings().extraInterfaces(FrequencyMaterialSectionAccess.class));
+        var access = (FrequencyMaterialSectionAccess) section;
+        var material = mock(FrequencyMaterialSectionSnapshot.class);
+        when(level.getServer()).thenReturn(server);
+        when(server.isSameThread()).thenReturn(true);
+        when(level.getChunkSource()).thenReturn(chunks);
+        when(level.getMinBuildHeight()).thenReturn(-64);
+        when(level.getMaxBuildHeight()).thenReturn(320);
+        when(airChunk.getSections()).thenReturn(new LevelChunkSection[24]);
+        when(chunks.getChunkNow(anyInt(), anyInt())).thenReturn(airChunk);
+        var sections = new LevelChunkSection[24];
+        sections[8] = section;
+        when(changedChunk.getSections()).thenReturn(sections);
+        when(chunks.getChunkNow(2, 0)).thenReturn(changedChunk);
+        when(section.hasOnlyAir()).thenReturn(false);
+        when(access.spectra$materialSnapshot(server)).thenReturn(material);
+        when(access.spectra$materialSnapshotCurrent(server, material)).thenReturn(true);
+
+        var receiver = new Vec3(8, 65, 8);
+        var west = new Vec3(-24, 65, 8);
+        var east = new Vec3(40, 65, 8);
+        var snapshot = FrequencyMaterialWorldSnapshot.builder(level).includePath(west, receiver).includePath(east, receiver).build();
+        assertTrue(snapshot.currentOnServer(true));
+        assertTrue(snapshot.currentPathOnServer(west, receiver));
+        assertTrue(snapshot.currentPathOnServer(east, receiver));
+
+        when(access.spectra$materialSnapshotCurrent(server, material)).thenReturn(false);
+        assertFalse(snapshot.currentOnServer(true));
+        assertTrue(snapshot.currentPathOnServer(west, receiver));
+        assertFalse(snapshot.currentPathOnServer(east, receiver));
+
+        when(chunks.getChunkNow(2, 0)).thenReturn(null);
+        assertTrue(snapshot.currentPathOnServer(west, receiver));
+        assertFalse(snapshot.currentPathOnServer(east, receiver));
+    }
+
+    @Test
     void capturedMaterialRemainsReadableAfterLiveIdentityIsReleased() throws ReflectiveOperationException {
         ServerLevel level = mock(ServerLevel.class);
         MinecraftServer server = mock(MinecraftServer.class);

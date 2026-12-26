@@ -48,6 +48,7 @@ public final class SpectraSignalClient {
     private static ClientLevel selectedLevel;
     private static BlockPos receiver;
     private static Reply snapshot;
+    private static Reply pendingSnapshot;
     private static int refreshTicks;
     private static int responseAge;
     private static int lastStatusHash = Integer.MIN_VALUE;
@@ -86,7 +87,7 @@ public final class SpectraSignalClient {
         receiver = hit.getBlockPos().immutable();
         selectedLevel = mc.level;
         enabled = true;
-        snapshot = null;
+        snapshot = pendingSnapshot = null;
         refreshTicks = 0;
         responseAge = 0;
         lastStatusHash = Integer.MIN_VALUE;
@@ -102,7 +103,7 @@ public final class SpectraSignalClient {
 
         selectedLevel = mc.level;
         receiver = null;
-        snapshot = null;
+        snapshot = pendingSnapshot = null;
         mountedMode = false;
         rangeMode = true;
         enabled = true;
@@ -128,7 +129,7 @@ public final class SpectraSignalClient {
         receiver = range ? null : key;
         rangeTransmitter = range ? key : null;
         rangeSnapshot = completedRangeSnapshot = null;
-        snapshot = null;
+        snapshot = pendingSnapshot = null;
         minimumRangeAmplitude = minimumAmplitude;
         selectedLevel = mc.level;
         enabled = true;
@@ -145,7 +146,7 @@ public final class SpectraSignalClient {
         enabled = false;
         selectedLevel = null;
         receiver = null;
-        snapshot = null;
+        snapshot = pendingSnapshot = null;
         rangeMode = false;
         mountedMode = false;
         rangeTransmitter = null;
@@ -180,14 +181,15 @@ public final class SpectraSignalClient {
             if (directions == 0) message("No positive range boundary measured yet. Check signal amplitude, minimum amplitude and loaded geometry.");
             return 1;
         }
-        if (!enabled || snapshot == null || snapshot.error() != FrequencySignalVisualization.OK) {
+        if (!enabled || snapshot == null || snapshot.error() != FrequencySignalVisualization.OK && snapshot.error() != FrequencySignalVisualization.REFRESHING) {
             message("No signal readings yet. Look at a receiver and use /spectra_signals on.");
             return 0;
         }
 
+        if (snapshot.error() == FrequencySignalVisualization.REFRESHING) message("Geometry refreshing; readings are from the last completed reception.");
         message((snapshot.receiverAnchor() != null && snapshot.receiverAnchor().mounted() ? "Mounted receiver" : "Receiver " + (snapshot.receiverAnchor() == null ? snapshot.receiverPos() : snapshot.receiverAnchor().block()).toShortString()) + ", matching signals " + snapshot.matchingSignals() + ", visible transmitters " + snapshot.traces().size() + ".");
         for (Trace trace : snapshot.traces()) {
-            message(String.format(Locale.ROOT, "TX %s: %s | %.1f m | %.3f MHz / %.0f Hz band | direct in-band %.1f%% | received %.5g | SINR %.2f dB%s", (trace.mounted() ? "mounted " : "") + trace.transmitter().toShortString(), trace.status(), trace.distanceMeters(), trace.centerFrequencyHz() * 1.0e-6, trace.bandwidthHz(), trace.inBandPowerFraction() * 100.0, trace.amplitude(), trace.sinrDb(), trace.pathView() != null && trace.pathView().completeWithinSearch() && !trace.pathView().paths().isEmpty() ? "" : " | geometry unavailable"));
+            message(String.format(Locale.ROOT, "TX %s: %s | %.1f m | %.3f MHz / %.0f Hz band | direct in-band %.1f%% | received %.5g | SINR %.2f dB%s", (trace.mounted() ? "mounted " : "") + trace.transmitter().toShortString(), trace.status(), trace.distanceMeters(), trace.centerFrequencyHz() * 1.0e-6, trace.bandwidthHz(), trace.inBandPowerFraction() * 100.0, trace.amplitude(), trace.sinrDb(), trace.pathView() != null && trace.pathView().refreshing() ? " | previous geometry (refreshing)" : trace.pathView() != null && trace.pathView().completeWithinSearch() && !trace.pathView().paths().isEmpty() ? "" : " | geometry unavailable"));
         }
 
         if (snapshot.traces().size() == 1) {
@@ -210,6 +212,7 @@ public final class SpectraSignalClient {
                 continue;
             }
 
+            if (view.refreshing()) message("Previous engine sample; geometry refreshing.");
             message(String.format(Locale.ROOT, "TX %s | engine result %.5g | %s engine paths | %d recorded paths%s", trace.transmitter().toShortString(), view.combinedAmplitude(), view.enginePaths() < 0 ? "unknown" : Integer.toString(view.enginePaths()), view.paths().size(), trace.bandwidthHz() > 0.0 ? " | center-frequency geometry; combined band-integrated" : ""));
             message("Capture: " + view.capture());
             for (var arrival : view.paths()) {
@@ -234,7 +237,7 @@ public final class SpectraSignalClient {
 
         if (mc.player == null || mc.level == null || mc.level != selectedLevel) {
             enabled = false;
-            snapshot = null;
+            snapshot = pendingSnapshot = null;
             selectedLevel = null;
             receiver = null;
             rangeTransmitter = null;
@@ -258,9 +261,7 @@ public final class SpectraSignalClient {
             responseAge++;
         }
 
-        if (responseAge > 60 && (snapshot == null || snapshot.traces().size() == snapshot.totalTraces())) {
-            snapshot = null;
-        }
+        if (responseAge > 120) snapshot = pendingSnapshot = null;
 
         if (refreshTicks > 0) {
             refreshTicks--;
@@ -324,12 +325,12 @@ public final class SpectraSignalClient {
 
         responseAge = 0;
         if (reply.error() == FrequencySignalVisualization.INVALIDATED || reply.error() == FrequencySignalVisualization.ENDPOINT_TRANSITION) {
-            snapshot = null;
+            snapshot = pendingSnapshot = null;
             refreshTicks = 0;
             return;
         }
-        if (reply.error() != FrequencySignalVisualization.OK) {
-            snapshot = null;
+        if (reply.error() != FrequencySignalVisualization.OK && reply.error() != FrequencySignalVisualization.REFRESHING) {
+            snapshot = pendingSnapshot = null;
             if (reply.error() == FrequencySignalVisualization.NOT_ALLOWED) {
                 message("Only server operators can use the signal visualizer.");
             } else if (reply.error() == FrequencySignalVisualization.TOO_FAR) {
@@ -344,15 +345,18 @@ public final class SpectraSignalClient {
             return;
         }
 
-        if (reply.offset() == 0) snapshot = reply;
+        if (reply.offset() == 0) pendingSnapshot = reply;
         else {
-            if (snapshot == null || snapshot.generation() != reply.generation() || snapshot.totalTraces() != reply.totalTraces() || snapshot.traces().size() != reply.offset()) return;
-            var merged = new java.util.ArrayList<>(snapshot.traces());
+            if (pendingSnapshot == null || pendingSnapshot.generation() != reply.generation() || pendingSnapshot.error() != reply.error() || pendingSnapshot.totalTraces() != reply.totalTraces() || pendingSnapshot.traces().size() != reply.offset()) return;
+            var merged = new java.util.ArrayList<>(pendingSnapshot.traces());
             merged.addAll(reply.traces());
-            snapshot = new Reply(reply.receiverPos(), reply.error(), reply.matchingSignals(), reply.generation(), 0, reply.totalTraces(), merged, reply.receiverAnchor());
+            pendingSnapshot = new Reply(reply.receiverPos(), reply.error(), reply.matchingSignals(), reply.generation(), 0, reply.totalTraces(), merged, reply.receiverAnchor());
         }
-        if (snapshot.traces().size() != snapshot.totalTraces()) return;
+        if (pendingSnapshot.traces().size() != pendingSnapshot.totalTraces()) return;
+        snapshot = pendingSnapshot;
+        pendingSnapshot = null;
         reply = snapshot;
+        if (reply.error() == FrequencySignalVisualization.REFRESHING) return;
         int hash = reply.traces().size();
         for (Trace trace : reply.traces()) {
             hash = 31 * hash + trace.status().ordinal();
@@ -421,7 +425,7 @@ public final class SpectraSignalClient {
         if (view == null || !view.completeWithinSearch()) return;
         for (var arrival : view.paths()) {
             float strength = FrequencySignalVisualization.relativeStrength(arrival.amplitude(), strongest);
-            float[] color = {Math.min(1.0f, 2.0f * (1.0f - strength)), Math.min(1.0f, 2.0f * strength), 0.15f};
+            float[] color = view.refreshing() ? new float[]{0.42f, 0.42f, 0.42f} : new float[]{Math.min(1.0f, 2.0f * (1.0f - strength)), Math.min(1.0f, 2.0f * strength), 0.15f};
             Vec3 previous = view.transmitter();
             for (Vec3 point : arrival.points()) {
                 line(pose, consumer, previous, point, color, 1.0f, 1.0f);

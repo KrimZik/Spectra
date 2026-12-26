@@ -407,6 +407,10 @@ public final class WaveReceptionReflection {
             return !ships.isEmpty();
         }
 
+        public boolean intersectsWorldRegion(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
+            return maxX >= (double) bounds.minX() - 1.0 && minX <= (double) bounds.maxX() + 2.0 && maxY >= (double) bounds.minY() - 1.0 && minY <= (double) bounds.maxY() + 2.0 && maxZ >= (double) bounds.minZ() - 1.0 && minZ <= (double) bounds.maxZ() + 2.0;
+        }
+
         public boolean hasMovingReflectors() {
             return motionTick >= 0 && !stationaryShips;
         }

@@ -857,6 +857,19 @@ public sealed class FrequencySableReceptionSnapshot permits RegisteredStructureR
         return world;
     }
 
+    public boolean pathIntersectsWorldRegion(int index, double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
+        Vec3 source = emitters.get(index);
+        return maxX >= Math.min(source.x, receiver.x) - 1.0 && minX <= Math.max(source.x, receiver.x) + 1.0 && maxY >= Math.min(source.y, receiver.y) - 1.0 && minY <= Math.max(source.y, receiver.y) + 1.0 && maxZ >= Math.min(source.z, receiver.z) - 1.0 && minZ <= Math.max(source.z, receiver.z) + 1.0;
+    }
+
+    public boolean capturedPathStillCurrent(int index) {
+        if (hasRegisteredStructureCapture()) return capturedStateStillCurrent();
+        if (!world.currentPathOnServer(emitters.get(index), receiver)) return false;
+        for (Ship ship : ships) if (SableStructureAccess.isRemovedNativeSublevel(ship.source())) return false;
+        for (Span span : pathSpans(index)) if (!world.currentPathOnServer(span.from(), span.to())) return false;
+        return true;
+    }
+
     public boolean capturedStateStillCurrent() {
         if (!world.currentOnServer(true)) return false;
         for (Ship ship : ships) {
