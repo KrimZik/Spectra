@@ -172,7 +172,7 @@ public final class CreateStructureLifecycle {
         private void updateNested(AbstractContraptionEntity entity, Entry entry, Contraption contraption, SubLevelAccess parent, int tick) {
             var vehicle = entity.getVehicle();
             var createParent = vehicle instanceof AbstractContraptionEntity nativeParent ? nativeParent : null;
-            if (createParent != null && !supportedVehicle(level, entity, createParent) || parent == null && SableCompanion.INSTANCE.getTrackingOrVehicleSubLevel(entity) != null || parent != null && SableStructureAccess.isRemovedNativeSublevel(parent)) {
+            if (createParent != null && !supportedVehicle(level, entity, createParent, parent) || parent == null && SableCompanion.INSTANCE.getTrackingOrVehicleSubLevel(entity) != null || parent != null && SableStructureAccess.isRemovedNativeSublevel(parent)) {
                 entry.suspend();
                 return;
             }
@@ -201,9 +201,15 @@ public final class CreateStructureLifecycle {
             }
         }
 
-        private static boolean supportedVehicle(ServerLevel level, AbstractContraptionEntity entity, AbstractContraptionEntity parent) {
-            if (parent.isRemoved() || parent.level() != level || level.getEntity(parent.getId()) != parent || parent.getContraption() == null || parent.getContraption().getBearingPosOf(entity.getUUID()) == null) return false;
-            return SableCompanion.INSTANCE.getContaining(level, parent.position()) == SableCompanion.INSTANCE.getContaining(level, entity.position());
+        private static boolean supportedVehicle(ServerLevel level, AbstractContraptionEntity entity, AbstractContraptionEntity parent, SubLevelAccess sublevel) {
+            while (true) {
+                if (parent.isRemoved() || parent.level() != level || level.getEntity(parent.getId()) != parent) return false;
+                var contraption = parent.getContraption();
+                if (contraption == null || contraption.getBearingPosOf(entity.getUUID()) == null || SableCompanion.INSTANCE.getContaining(level, parent.position()) != sublevel) return false;
+                if (!(parent.getVehicle() instanceof AbstractContraptionEntity ancestor)) return true;
+                entity = parent;
+                parent = ancestor;
+            }
         }
 
         private static CarriageEntry trackedCarriage(CarriageContraptionEntity entity) {

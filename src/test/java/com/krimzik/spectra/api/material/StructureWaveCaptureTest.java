@@ -349,4 +349,53 @@ class StructureWaveCaptureTest {
         FrequencyMaterialRules.replaceOverrides(List.of());
         assertFalse(snapshot.currentGeometry());
     }
+
+    @Test
+    void independentlyRotatingNativeBodiesAndCreateMaterialPreserveOneMixedPath() {
+        var scene = scene(false, false);
+        var hull = mock(SubLevel.class);
+        var swivel = mock(SubLevel.class);
+        var create = new Object();
+        var first = frame(0, 1, 1, new Point(3, 70.5, 6));
+        var second = frame(Math.PI, 1, 1, new Point(8, 70.5, 6));
+        var third = new StructureCoordinateFrame(PIVOT, new Point(13, 70.5, 6), new Point(1, 0, 0), new Point(0, 0, 1), new Point(0, -1, 0));
+        var hullMotion = new StructureMotionField(PIVOT, new Point(4, 0, 0), new Point(0, 0, -0.25), ZERO, new Point(0.25, 0, 0));
+        var swivelMotion = new StructureMotionField(PIVOT, new Point(4, 0, 0), new Point(0, 0, 1.5), ZERO, new Point(-1.5, 0, 0));
+        var childMotion = new StructureMotionField(PIVOT, new Point(-2, 0, 0), ZERO, new Point(0, -1, 0), new Point(0, 0, -1));
+        var nativeHull = new WaveReceptionReflection.Ship(hull, StructureWaveFrame.pose(first), BOUNDS, scene.nativeLocal(), hullMotion);
+        var nativeSwivel = new WaveReceptionReflection.Ship(swivel, StructureWaveFrame.pose(second), BOUNDS, scene.nativeLocal(), swivelMotion);
+        var nativeChild = new WaveReceptionReflection.Ship(mock(SubLevel.class), StructureWaveFrame.pose(third), BOUNDS, scene.nativeLocal(), childMotion);
+        var a = new Vec3(0.5, 70.5, 5.5);
+        var b = new Vec3(15.5, 70.5, 5.5);
+        var expectedCapture = new WaveReceptionReflection.Capture(scene.world(), BOUNDS, List.of(nativeHull, nativeSwivel, nativeChild), 0L, scene.resolver());
+        try (var scope = new StructureWaveScope(scene.level(), BOUNDS)) {
+            var registered = new StructureWaveCapture(create, scene.local(), third, childMotion);
+            var snapshot = scope.publish(List.of(registered));
+            var mixed = WaveReceptionReflection.captureStructures(scene.world(), BOUNDS, List.of(nativeHull, nativeSwivel), snapshot, 0L, scene.resolver());
+            var ships = mixed.jointGeometry().ships;
+            assertEquals(3, ships.size());
+            assertSame(hull, ships.get(0).frame.source());
+            assertSame(swivel, ships.get(1).frame.source());
+            assertSame(create, ships.get(2).frame.source());
+            assertEquals(hullMotion, ships.get(0).motion);
+            assertEquals(swivelMotion, ships.get(1).motion);
+            assertEquals(childMotion, ships.get(2).motion);
+            var expected = new MinecraftJointWavePath.Result();
+            var actual = new MinecraftJointWavePath.Result();
+            var workspace = new MinecraftJointWavePath();
+            assertTrue(expectedCapture.evaluateJointPhysicalCandidate(workspace, a, b, SIGNAL, List.of(), true, motion(a), motion(b), expected));
+            assertTrue(mixed.evaluateJointPhysicalCandidate(workspace, a, b, SIGNAL, List.of(), true, motion(a), motion(b), actual));
+            assertEquals(6, actual.crossingCount());
+            compare(expected, actual);
+            assertThrows(IllegalArgumentException.class, () -> WaveReceptionReflection.captureStructures(scene.world(), BOUNDS, List.of(nativeHull, nativeSwivel, nativeSwivel), snapshot, 0L, scene.resolver()));
+
+            var moved = new StructureCoordinateFrame(PIVOT, new Point(13.25, 70.5, 6), third.alongX(), third.alongY(), third.alongZ());
+            var next = WaveReceptionReflection.captureStructures(scene.world(), BOUNDS, List.of(nativeHull, nativeSwivel), scope.publish(List.of(new StructureWaveCapture(create, scene.local(), moved, childMotion))), 1L, scene.resolver());
+            assertSame(ships.get(2).geometry, next.jointGeometry().ships.get(2).geometry);
+            assertFalse(snapshot.currentPose(false));
+
+            var duplicate = scope.publish(List.of(new StructureWaveCapture(swivel, scene.local(), second, swivelMotion)));
+            assertThrows(IllegalArgumentException.class, () -> WaveReceptionReflection.captureStructures(scene.world(), BOUNDS, List.of(nativeHull, nativeSwivel), duplicate, 1L, scene.resolver()));
+        }
+    }
 }

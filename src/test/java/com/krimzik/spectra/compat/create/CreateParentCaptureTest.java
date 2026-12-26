@@ -178,4 +178,64 @@ class CreateParentCaptureTest {
             assertFalse(registry.hasStructures());
         }
     }
+
+    @Test
+    void nestedBearingChainStopsWhenAnyAncestorLosesOwnershipAndResumesOnDetach() {
+        var level = mock(ServerLevel.class);
+        var server = mock(MinecraftServer.class);
+        when(level.getServer()).thenReturn(server);
+        when(level.dimension()).thenReturn(Level.OVERWORLD);
+        when(server.isSameThread()).thenReturn(true);
+        var hull = entity(level, 21, 100);
+        var yaw = entity(level, 22, 120);
+        var pitch = entity(level, 23, 140);
+        when(yaw.getVehicle()).thenReturn(hull);
+        when(pitch.getVehicle()).thenReturn(yaw);
+        var hullContraption = hull.getContraption();
+        var yawContraption = yaw.getContraption();
+        var yawId = yaw.getUUID();
+        var pitchId = pitch.getUUID();
+        when(hullContraption.getBearingPosOf(yawId)).thenReturn(BlockPos.ZERO);
+        when(yawContraption.getBearingPosOf(pitchId)).thenReturn(BlockPos.ZERO);
+        var registry = FrequencyApi.get(level).structureProviders();
+        var hullPoint = new Vec3(103.5, 65.5, 0.5);
+        var yawPoint = new Vec3(123.5, 65.5, 0.5);
+        var pitchPoint = new Vec3(143.5, 65.5, 0.5);
+        try (var state = new CreateStructureLifecycle.LevelState(level)) {
+            state.track(pitch);
+            state.track(yaw);
+            state.track(hull);
+            when(server.getTickCount()).thenReturn(1);
+            state.update();
+            assertTrue(registry.hasStructuresNear(hullPoint, 0));
+            assertTrue(registry.hasStructuresNear(yawPoint, 0));
+            assertTrue(registry.hasStructuresNear(pitchPoint, 0));
+
+            when(hullContraption.getBearingPosOf(yawId)).thenReturn(null);
+            when(server.getTickCount()).thenReturn(2);
+            state.update();
+            assertTrue(registry.hasStructuresNear(hullPoint, 0));
+            assertFalse(registry.hasStructuresNear(yawPoint, 0));
+            assertFalse(registry.hasStructuresNear(pitchPoint, 0));
+
+            when(hullContraption.getBearingPosOf(yawId)).thenReturn(BlockPos.ZERO);
+            when(server.getTickCount()).thenReturn(3);
+            state.update();
+            assertTrue(registry.hasStructuresNear(yawPoint, 0));
+            assertTrue(registry.hasStructuresNear(pitchPoint, 0));
+
+            when(hull.isRemoved()).thenReturn(true);
+            when(server.getTickCount()).thenReturn(4);
+            state.update();
+            assertFalse(registry.hasStructures());
+
+            when(yaw.getVehicle()).thenReturn(null);
+            when(server.getTickCount()).thenReturn(5);
+            state.update();
+            assertFalse(registry.hasStructuresNear(hullPoint, 0));
+            assertTrue(registry.hasStructuresNear(yawPoint, 0));
+            assertTrue(registry.hasStructuresNear(pitchPoint, 0));
+        }
+        assertFalse(registry.hasStructures());
+    }
 }

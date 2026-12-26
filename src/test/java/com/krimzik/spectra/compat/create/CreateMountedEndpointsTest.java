@@ -9,10 +9,13 @@ import com.krimzik.spectra.api.FrequencySpace;
 import com.krimzik.spectra.api.TRx.FrequencyEmitter;
 import com.krimzik.spectra.api.TRx.FrequencyReceiver;
 import com.krimzik.spectra.api.material.StructureProviderRegistry;
+import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
 import com.krimzik.spectra.api.motion.StructureCoordinateFrame;
+import com.krimzik.spectra.math.FrequencyDoppler;
 import com.krimzik.spectra.math.WavePathGeometry.Point;
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
 import com.simibubi.create.content.contraptions.Contraption;
+import dev.ryanhcode.sable.companion.math.Pose3d;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
@@ -32,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -353,5 +357,70 @@ class CreateMountedEndpointsTest {
         }
         assertEquals(0, engine.emitterCount());
         assertEquals(0, engine.receiverCount());
+    }
+
+    @Test
+    void mountedRadioRetainsIdentityAcrossCarrierRotationAndParentTransition() throws ReflectiveOperationException {
+        var blocks = blocks(null);
+        var source = new Object();
+        var parent = new CreateParentCapture();
+        var anchor = new Point(20000000, 65, 0);
+        var pose = new Pose3d();
+        pose.rotationPoint().set(anchor.x(), anchor.y(), anchor.z());
+        pose.position().set(10, 65, 0);
+        pose.scale().set(1, 1, 1);
+        pose.orientation().rotationY(Math.PI / 2);
+        Function<Point, Point> velocity = p -> new Point(4 - 2 * (p.x() - anchor.x()), 0, 2 - 2 * (p.z() - anchor.z()));
+        var before = new StructureCoordinateFrame(PIVOT, anchor, X, Y, Z);
+        var after = new StructureCoordinateFrame(PIVOT, anchor, Z, Y, new Point(-1, 0, 0));
+        try (var space = mockStatic(FrequencySpace.class); var provider = engine.structureProviders().registerProvider("create-test"); var capture = new CreateContraptionCapture(owner); var endpoints = new CreateMountedEndpoints(owner)) {
+            space.when(() -> FrequencySpace.worldPosition(eq(level), any(Vec3.class))).thenAnswer(call -> call.getArgument(1));
+            when(server.getTickCount()).thenReturn(1);
+            assertTrue(capture.updateResolved(blocks, parent.capture(source, pose, before, 1, velocity), 1, () -> provider));
+            endpoints.update(level, blocks, capture);
+            var tx = emitter();
+            var rx = receiver();
+            var material = capture.materialState();
+            assertEquals(10, tx.position().x, 1.0e-7);
+            assertEquals(-3, tx.position().z, 1.0e-7);
+            assertEquals(1, engine.emitterCount());
+            assertEquals(1, engine.receiverCount());
+
+            pose.position().set(11, 65, 0);
+            when(server.getTickCount()).thenReturn(2);
+            assertTrue(capture.updateResolved(blocks, parent.capture(source, pose, after, 2, velocity), 2, () -> provider));
+            endpoints.update(level, blocks, capture);
+            assertEquals(14, tx.position().x, 1.0e-7);
+            assertEquals(65, tx.position().y, 1.0e-7);
+            assertEquals(0, tx.position().z, 1.0e-7);
+            assertEquals(64, tx.motionSnapshot(level).vx(), 1.0e-7);
+            assertEquals(56, tx.motionSnapshot(level).vz(), 1.0e-7);
+            assertEquals(tx.motionSnapshot(level), rx.motionSnapshot(level));
+            var motion = tx.motionSnapshot(level);
+            var target = new FrequencyMotionSnapshot(motion.x() + 20, motion.y(), motion.z(), 0, 0, 0);
+            assertEquals(440 * 343.0 / (343.0 - 64), FrequencyDoppler.receivedFrequencyHz(440, 343, motion, target), 1.0e-7);
+            assertSame(material, capture.materialState());
+            assertSame(tx, emitter());
+            assertSame(rx, receiver());
+
+            when(server.getTickCount()).thenReturn(3);
+            pose.position().set(35, 65, 0);
+            assertTrue(capture.updateResolved(blocks, parent.capture(new Object(), pose, after, 3, p -> new Point(-5, 0, 0)), 3, () -> provider));
+            endpoints.update(level, blocks, capture);
+            assertEquals(38, tx.position().x, 1.0e-7);
+            assertEquals(-5, tx.motionSnapshot(level).vx(), 1.0e-7);
+            assertEquals(0, tx.motionSnapshot(level).vz(), 1.0e-7);
+            assertSame(tx, emitter());
+            assertSame(rx, receiver());
+            assertEquals(1, restored.size());
+            assertEquals(1, engine.emitterCount());
+            assertEquals(1, engine.receiverCount());
+
+            capture.suspend();
+            endpoints.update(level, blocks, capture);
+            assertEquals(0, engine.emitterCount());
+            assertEquals(0, engine.receiverCount());
+            assertFalse(engine.structureProviders().hasStructures());
+        }
     }
 }
