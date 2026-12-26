@@ -12,6 +12,8 @@ import com.krimzik.spectra.api.registration.FrequencyRegistration;
 import com.krimzik.spectra.math.FrequencyPropagation;
 import com.mojang.serialization.MapCodec;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
@@ -33,6 +35,7 @@ import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
 import java.util.Locale;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 public final class FrequencyDevReceiver {
@@ -58,7 +61,11 @@ public final class FrequencyDevReceiver {
     }
 
     static boolean isDevEndpoint(FrequencyReceiver receiver) {
-        return receiver.sourceEndpoint() instanceof ProbeReceiver;
+        return visualId(receiver) != null;
+    }
+
+    static UUID visualId(com.krimzik.spectra.api.TRx.FrequencyEndpoint endpoint) {
+        return endpoint.sourceEndpoint() instanceof ProbeReceiver probe ? probe.owner.visualId : null;
     }
 
     static FrequencyReceiver receiverAt(ServerLevel level, BlockPos pos) {
@@ -111,10 +118,23 @@ public final class FrequencyDevReceiver {
 
     private static final class TestBlockEntity extends BlockEntity {
         private final FrequencyReceiver receiver = new ProbeReceiver(this);
+        private UUID visualId = UUID.randomUUID();
         private FrequencyRegistration registration;
 
         private TestBlockEntity(BlockPos pos, BlockState state) {
             super(TYPE.get(), pos, state);
+        }
+
+        @Override
+        protected void saveAdditional(CompoundTag tag, HolderLookup.Provider provider) {
+            super.saveAdditional(tag, provider);
+            tag.putUUID(FrequencyDevIdentity.TAG, visualId);
+        }
+
+        @Override
+        protected void loadAdditional(CompoundTag tag, HolderLookup.Provider provider) {
+            super.loadAdditional(tag, provider);
+            if (tag.hasUUID(FrequencyDevIdentity.TAG)) visualId = tag.getUUID(FrequencyDevIdentity.TAG);
         }
 
         @Override

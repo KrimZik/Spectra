@@ -1,6 +1,11 @@
 package com.krimzik.spectra.dev;
 
 import com.krimzik.spectra.api.FrequencySpace;
+import com.krimzik.spectra.api.FrequencyApi;
+import com.krimzik.spectra.api.TRx.FrequencyEndpoint;
+import com.krimzik.spectra.api.TRx.FrequencyEmitter;
+import com.krimzik.spectra.api.TRx.FrequencyReceiver;
+import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
 import com.krimzik.spectra.api.FrequencySignal;
 import com.krimzik.spectra.api.material.FrequencyMaterialClassifier;
 import com.krimzik.spectra.api.material.FrequencyMaterialRules;
@@ -9,6 +14,9 @@ import dev.ryanhcode.sable.companion.math.BoundingBox3d;
 import dev.ryanhcode.sable.companion.math.Pose3d;
 import com.krimzik.spectra.api.FrequencyEngine;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import io.netty.buffer.Unpooled;
 import net.minecraft.world.level.Level;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;
@@ -19,17 +27,159 @@ import org.junit.jupiter.api.Test;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
+import java.util.ArrayList;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 
 class FrequencySignalVisualizationTest {
     private static FrequencySignalVisualization.Trace trace(BlockPos pos) {
         var path = new FrequencyEngine.VisualPath(List.of(new Vec3(1, 2, 3), new Vec3(2, 2, 4)), 0.2, 915_000_000.0, 0.01, 0.5);
         var view = new FrequencySignalVisualization.PathView(Vec3.ZERO, new Vec3(5, 2, 8), 0.2, true, List.of(path));
         return new FrequencySignalVisualization.Trace(pos, 1.0, 915_000_000.0, 20_000.0, 0.5, 0.2, 5.0, 15.0, FrequencySignalVisualization.Status.RECEIVABLE, view);
+    }
+
+    @Test
+    void selectedReceiverRebindsToNewRegistrationAcrossAssemblyAndDisassembly() {
+        var level = mock(ServerLevel.class);
+        var engine = mock(FrequencyEngine.class);
+        var original = mock(FrequencyReceiver.class);
+        var mounted = mock(FrequencyReceiver.class);
+        var restored = mock(FrequencyReceiver.class);
+        var unrelated = mock(FrequencyReceiver.class);
+        var identity = UUID.randomUUID();
+        var candidates = new ArrayList<FrequencyEndpoint>();
+        when(original.motionSnapshot(level)).thenReturn(new FrequencyMotionSnapshot(1, 64, 1, 0, 0, 0));
+        when(mounted.motionSnapshot(level)).thenReturn(new FrequencyMotionSnapshot(2, 64, 1, 1, 0, 0));
+        when(restored.motionSnapshot(level)).thenReturn(new FrequencyMotionSnapshot(3, 64, 1, 0, 0, 0));
+        when(unrelated.motionSnapshot(level)).thenReturn(new FrequencyMotionSnapshot(1, 64, 1, 0, 0, 0));
+        doAnswer(invocation -> {
+            Consumer<FrequencyEndpoint> callback = invocation.getArgument(1);
+            candidates.forEach(callback);
+            return null;
+        }).when(engine).forEachVisualEndpoint(eq(true), any());
+        try (var api = mockStatic(FrequencyApi.class); var dev = mockStatic(FrequencyDevReceiver.class); var ids = mockStatic(FrequencyDevIdentity.class)) {
+            api.when(() -> FrequencyApi.get(level)).thenReturn(engine);
+            dev.when(() -> FrequencyDevReceiver.receiverAt(level, BlockPos.ZERO)).thenReturn(original);
+            ids.when(() -> FrequencyDevIdentity.id(original)).thenReturn(identity);
+            ids.when(() -> FrequencyDevIdentity.id(mounted)).thenReturn(identity);
+            ids.when(() -> FrequencyDevIdentity.id(restored)).thenReturn(identity);
+            ids.when(() -> FrequencyDevIdentity.id(unrelated)).thenReturn(UUID.randomUUID());
+            when(level.getGameTime()).thenReturn(1L);
+            when(engine.isVisualEndpointRegistered(original)).thenReturn(true);
+            var view = new FrequencySignalVisualization.ViewWatch(null, level, BlockPos.ZERO, false, 0.0);
+            assertTrue(view.resolve());
+            assertSame(original, view.receiver());
+            assertEquals(identity, view.endpointId);
+            long revision = view.revision;
+
+            when(level.getGameTime()).thenReturn(2L);
+            when(engine.isVisualEndpointRegistered(original)).thenReturn(false);
+            candidates.add(unrelated);
+            assertFalse(view.resolve());
+            assertTrue(view.waiting());
+            assertNull(view.receiver());
+            assertFalse(view.accepts(revision));
+
+            when(level.getGameTime()).thenReturn(3L);
+            candidates.add(mounted);
+            when(engine.isVisualEndpointRegistered(mounted)).thenReturn(true);
+            assertTrue(view.resolve());
+            assertSame(mounted, view.receiver());
+            assertFalse(view.waiting());
+            assertEquals(new Vec3(2, 64, 1), view.center());
+
+            when(level.getGameTime()).thenReturn(4L);
+            when(engine.isVisualEndpointRegistered(mounted)).thenReturn(false);
+            candidates.remove(mounted);
+            candidates.add(restored);
+            when(engine.isVisualEndpointRegistered(restored)).thenReturn(true);
+            assertTrue(view.resolve());
+            assertSame(restored, view.receiver());
+            assertEquals(identity, view.endpointId);
+            assertEquals(new Vec3(3, 64, 1), view.center());
+
+            when(level.getGameTime()).thenReturn(5L);
+            when(engine.isVisualEndpointRegistered(restored)).thenReturn(false);
+            candidates.remove(restored);
+            assertFalse(view.resolve());
+            assertTrue(view.waiting());
+            when(level.getGameTime()).thenReturn(66L);
+            assertFalse(view.resolve());
+            assertFalse(view.waiting());
+        }
+    }
+
+    @Test
+    void selectedTransmitterRebindsWithoutLosingRangeSignal() {
+        var level = mock(ServerLevel.class);
+        var engine = mock(FrequencyEngine.class);
+        var old = mock(FrequencyEmitter.class);
+        var replacement = mock(FrequencyEmitter.class);
+        var id = UUID.randomUUID();
+        var signal = new FrequencySignal(915_000_127.0, 1.0, 0.0, 299_792_458.0);
+        when(old.motionSnapshot(level)).thenReturn(new FrequencyMotionSnapshot(1, 64, 1, 0, 0, 0));
+        when(replacement.motionSnapshot(level)).thenReturn(new FrequencyMotionSnapshot(2, 64, 1, 0, 0, 0));
+        when(old.signal()).thenReturn(signal);
+        when(replacement.signal()).thenReturn(signal);
+        when(old.isEmitting()).thenReturn(true);
+        when(replacement.isEmitting()).thenReturn(true);
+        doAnswer(invocation -> {
+            Consumer<FrequencyEndpoint> callback = invocation.getArgument(1);
+            callback.accept(replacement);
+            return null;
+        }).when(engine).forEachVisualEndpoint(eq(false), any());
+        try (var api = mockStatic(FrequencyApi.class); var dev = mockStatic(FrequencyDevTransmitter.class); var ids = mockStatic(FrequencyDevIdentity.class)) {
+            api.when(() -> FrequencyApi.get(level)).thenReturn(engine);
+            dev.when(() -> FrequencyDevTransmitter.emitterAt(level, BlockPos.ZERO)).thenReturn(old);
+            ids.when(() -> FrequencyDevIdentity.id(old)).thenReturn(id);
+            ids.when(() -> FrequencyDevIdentity.id(replacement)).thenReturn(id);
+            when(level.getGameTime()).thenReturn(1L);
+            when(engine.isVisualEndpointRegistered(old)).thenReturn(true);
+            var view = new FrequencySignalVisualization.ViewWatch(null, level, BlockPos.ZERO, true, 0.01);
+            assertTrue(view.resolve());
+            assertEquals(signal, view.rangeSignal());
+            when(level.getGameTime()).thenReturn(2L);
+            when(engine.isVisualEndpointRegistered(old)).thenReturn(false);
+            when(engine.isVisualEndpointRegistered(replacement)).thenReturn(true);
+            assertTrue(view.resolve());
+            assertSame(replacement, view.endpoint);
+            assertEquals(signal, view.rangeSignal());
+            assertEquals(new Vec3(2, 64, 1), view.center());
+        }
+    }
+
+    @Test
+    void anchorPacketsPreserveMountedOwnerAndLocalPosition() {
+        var mounted = new FrequencySignalVisualization.EndpointAnchor(new BlockPos(1, 2, 3), new Vec3(8, 9, 10), 72, UUID.randomUUID(), new Vec3(2.5, 3.5, 4.5));
+        var nativeAnchor = new FrequencySignalVisualization.EndpointAnchor(new BlockPos(7, 64, 8), new Vec3(7.5, 64.5, 8.5), -1, null, null);
+        assertTrue(mounted.mounted());
+        assertFalse(nativeAnchor.mounted());
+        var previous = trace(BlockPos.ZERO);
+        var source = new FrequencySignalVisualization.Trace(previous.transmitter(), previous.sourceAmplitude(), previous.centerFrequencyHz(), previous.bandwidthHz(), previous.inBandPowerFraction(), previous.amplitude(), previous.distanceMeters(), previous.sinrDb(), previous.status(), previous.pathView(), true, mounted);
+        var reply = new FrequencySignalVisualization.Reply(BlockPos.ZERO, FrequencySignalVisualization.OK, 1, 1L, 0, 1, List.of(source), nativeAnchor);
+        var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+        try {
+            FrequencySignalVisualization.Reply.CODEC.encode(buffer, reply);
+            var decoded = FrequencySignalVisualization.Reply.CODEC.decode(buffer);
+            assertEquals(nativeAnchor, decoded.receiverAnchor());
+            assertEquals(mounted, decoded.traces().getFirst().anchor());
+            assertEquals(source.pathView(), decoded.traces().getFirst().pathView());
+            buffer.clear();
+            var range = new FrequencySignalVisualization.RangeReply(BlockPos.ZERO, FrequencySignalVisualization.OK, new float[FrequencySignalVisualization.RANGE_SEGMENTS], mounted.world(), 0.01, new byte[0], true, mounted);
+            FrequencySignalVisualization.RangeReply.CODEC.encode(buffer, range);
+            assertEquals(mounted, FrequencySignalVisualization.RangeReply.CODEC.decode(buffer).anchor());
+        } finally {
+            buffer.release();
+        }
     }
 
     @Test

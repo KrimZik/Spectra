@@ -3304,10 +3304,10 @@ public final class FrequencyEngine {
     }
 
     @org.jetbrains.annotations.ApiStatus.Internal
-    public void forEachVisualMountedEndpoint(boolean receiver, java.util.function.Consumer<FrequencyEndpoint> consumer) {
+    public void forEachVisualEndpoint(boolean receiver, java.util.function.Consumer<FrequencyEndpoint> consumer) {
         checkRunning();
         Iterable<? extends FrequencyEndpoint> endpoints = receiver ? receivers.keySet() : emitters.keySet();
-        for (var endpoint : endpoints) if (endpoint instanceof MountedFrequencyEndpoint mounted && !mounted.mountedState().owner().isRemoved() && mounted.mountedState().owner().level() == level) consumer.accept(endpoint);
+        for (var endpoint : endpoints) if (!(endpoint instanceof MountedFrequencyEndpoint mounted) || !mounted.mountedState().owner().isRemoved() && mounted.mountedState().owner().level() == level) consumer.accept(endpoint);
     }
 
     public int emitterCount() {

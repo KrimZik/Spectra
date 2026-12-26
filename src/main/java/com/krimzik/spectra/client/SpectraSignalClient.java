@@ -9,6 +9,8 @@ import com.krimzik.spectra.dev.FrequencyDevReceiver;
 import com.krimzik.spectra.dev.FrequencyDevTransmitter;
 import com.krimzik.spectra.dev.FrequencySignalVisualization;
 import com.krimzik.spectra.dev.FrequencySignalVisualization.Reply;
+import com.krimzik.spectra.dev.FrequencySignalVisualization.EndpointAnchor;
+import com.krimzik.spectra.compat.create.CreateVisualEndpoint;
 import com.krimzik.spectra.dev.FrequencySignalVisualization.RangeReply;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.krimzik.spectra.dev.FrequencySignalVisualization.Trace;
@@ -29,6 +31,7 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
+import net.neoforged.fml.ModList;
 import org.joml.Matrix4f;
 
 import java.util.Locale;
@@ -182,7 +185,7 @@ public final class SpectraSignalClient {
             return 0;
         }
 
-        message((mountedMode ? "Mounted receiver" : "Receiver " + snapshot.receiverPos().toShortString()) + ", matching signals " + snapshot.matchingSignals() + ", visible transmitters " + snapshot.traces().size() + ".");
+        message((snapshot.receiverAnchor() != null && snapshot.receiverAnchor().mounted() ? "Mounted receiver" : "Receiver " + (snapshot.receiverAnchor() == null ? snapshot.receiverPos() : snapshot.receiverAnchor().block()).toShortString()) + ", matching signals " + snapshot.matchingSignals() + ", visible transmitters " + snapshot.traces().size() + ".");
         for (Trace trace : snapshot.traces()) {
             message(String.format(Locale.ROOT, "TX %s: %s | %.1f m | %.3f MHz / %.0f Hz band | direct in-band %.1f%% | received %.5g | SINR %.2f dB%s", (trace.mounted() ? "mounted " : "") + trace.transmitter().toShortString(), trace.status(), trace.distanceMeters(), trace.centerFrequencyHz() * 1.0e-6, trace.bandwidthHz(), trace.inBandPowerFraction() * 100.0, trace.amplitude(), trace.sinrDb(), trace.pathView() != null && trace.pathView().completeWithinSearch() ? "" : " | geometry unavailable or refreshing"));
         }
@@ -244,12 +247,7 @@ public final class SpectraSignalClient {
             return;
         }
 
-        if (receiver == null || !mountedMode && (!mc.level.getChunkSource().hasChunk(receiver.getX() >> 4, receiver.getZ() >> 4) || !FrequencyDevReceiver.isDevReceiver(mc.level.getBlockEntity(receiver)))) {
-            stop();
-            return;
-        }
-
-        if (!mountedMode && !FrequencySignalVisualization.withinViewerRange(mc.level, mc.player.position(), receiver)) {
+        if (receiver == null) {
             stop();
             return;
         }
@@ -272,7 +270,7 @@ public final class SpectraSignalClient {
     }
 
     private static void tickRange(Minecraft mc) {
-        if (rangeTransmitter == null || !mountedMode && (!mc.level.getChunkSource().hasChunk(rangeTransmitter.getX() >> 4, rangeTransmitter.getZ() >> 4) || !FrequencyDevTransmitter.isDevTransmitter(mc.level.getBlockEntity(rangeTransmitter)) || !FrequencySignalVisualization.withinViewerRange(mc.level, mc.player.position(), rangeTransmitter))) {
+        if (rangeTransmitter == null) {
             stop();
             return;
         }
@@ -297,8 +295,9 @@ public final class SpectraSignalClient {
         }
 
         responseAge = 0;
-        if (reply.error() == FrequencySignalVisualization.INVALIDATED) {
+        if (reply.error() == FrequencySignalVisualization.INVALIDATED || reply.error() == FrequencySignalVisualization.ENDPOINT_TRANSITION) {
             if (reply.minimumAmplitude() != minimumRangeAmplitude) return;
+            if (reply.error() == FrequencySignalVisualization.ENDPOINT_TRANSITION) completedRangeSnapshot = null;
             rangeSnapshot = null;
             refreshTicks = 0;
             return;
@@ -322,7 +321,7 @@ public final class SpectraSignalClient {
         }
 
         responseAge = 0;
-        if (reply.error() == FrequencySignalVisualization.INVALIDATED) {
+        if (reply.error() == FrequencySignalVisualization.INVALIDATED || reply.error() == FrequencySignalVisualization.ENDPOINT_TRANSITION) {
             snapshot = null;
             refreshTicks = 0;
             return;
@@ -348,7 +347,7 @@ public final class SpectraSignalClient {
             if (snapshot == null || snapshot.generation() != reply.generation() || snapshot.totalTraces() != reply.totalTraces() || snapshot.traces().size() != reply.offset()) return;
             var merged = new java.util.ArrayList<>(snapshot.traces());
             merged.addAll(reply.traces());
-            snapshot = new Reply(reply.receiverPos(), reply.error(), reply.matchingSignals(), reply.generation(), 0, reply.totalTraces(), merged, reply.mountedReceiver());
+            snapshot = new Reply(reply.receiverPos(), reply.error(), reply.matchingSignals(), reply.generation(), 0, reply.totalTraces(), merged, reply.receiverAnchor());
         }
         if (snapshot.traces().size() != snapshot.totalTraces()) return;
         reply = snapshot;
@@ -387,7 +386,7 @@ public final class SpectraSignalClient {
         }
 
         float partialTick = event.getPartialTick().getGameTimeDeltaPartialTick(false);
-        Endpoint receiverEndpoint = mountedMode ? worldEndpoint(snapshot.mountedReceiver()) : endpoint(mc.level, snapshot.receiverPos(), partialTick);
+        Endpoint receiverEndpoint = snapshot.receiverAnchor() == null ? endpoint(mc.level, snapshot.receiverPos(), partialTick) : endpoint(mc.level, snapshot.receiverAnchor(), partialTick);
         if (receiverEndpoint == null) {
             return;
         }
@@ -407,20 +406,20 @@ public final class SpectraSignalClient {
 
         renderMarker(pose, consumer, receiverEndpoint, new float[]{0.2f, 0.7f, 1.0f});
         for (Trace trace : snapshot.traces()) {
-            Endpoint transmitterEndpoint = trace.mounted() ? worldEndpoint(trace.pathView() == null ? null : trace.pathView().transmitter()) : endpoint(mc.level, trace.transmitter(), partialTick);
+            Endpoint transmitterEndpoint = trace.anchor() == null ? endpoint(mc.level, trace.transmitter(), partialTick) : endpoint(mc.level, trace.anchor(), partialTick);
             if (transmitterEndpoint != null) renderMarker(pose, consumer, transmitterEndpoint, color(trace.status()));
-            renderPaths(pose, consumer, trace, strongest, time);
+            renderPaths(pose, consumer, trace, transmitterEndpoint, receiverEndpoint, strongest, time);
         }
 
         pose.popPose();
         buffers.endBatch(RenderType.lines());
     }
 
-    private static void renderPaths(PoseStack pose, VertexConsumer consumer, Trace trace, double strongest, float time) {
+    private static void renderPaths(PoseStack pose, VertexConsumer consumer, Trace trace, Endpoint transmitter, Endpoint receiver, double strongest, float time) {
         var view = trace.pathView();
         if (view == null || !view.completeWithinSearch()) return;
         for (var arrival : view.paths()) {
-            Vec3 from = view.transmitter(), to = view.receiver();
+            Vec3 from = transmitter == null ? view.transmitter() : transmitter.world(), to = receiver == null ? view.receiver() : receiver.world();
             float strength = FrequencySignalVisualization.relativeStrength(arrival.amplitude(), strongest);
             float[] color = {Math.min(1.0f, 2.0f * (1.0f - strength)), Math.min(1.0f, 2.0f * strength), 0.15f};
             double total = 0.0;
@@ -462,7 +461,9 @@ public final class SpectraSignalClient {
 
         PoseStack pose = event.getPoseStack();
         if (pose == null) return;
-        Endpoint source = mountedMode ? worldEndpoint(visible.origin()) : endpoint(mc.level, rangeTransmitter, event.getPartialTick().getGameTimeDeltaPartialTick(false));
+        EndpointAnchor sourceAnchor = rangeSnapshot != null && rangeSnapshot.anchor() != null ? rangeSnapshot.anchor() : visible.anchor();
+        float partialTick = event.getPartialTick().getGameTimeDeltaPartialTick(false);
+        Endpoint source = sourceAnchor == null ? worldEndpoint(visible.origin()) : endpoint(mc.level, sourceAnchor, partialTick);
         if (source == null) return;
         float[] color = new float[]{0.2f, 0.7f, 1.0f};
         var buffers = mc.renderBuffers().bufferSource();
@@ -527,10 +528,19 @@ public final class SpectraSignalClient {
         return label.toString();
     }
 
-    private record Endpoint(BlockPos block, Vec3 world, Pose3dc pose) {}
+    private record Endpoint(BlockPos block, Vec3 world, Pose3dc pose, Vec3[] corners) {}
 
     private static Endpoint worldEndpoint(Vec3 world) {
-        return world == null ? null : new Endpoint(BlockPos.containing(world), world, null);
+        return world == null ? null : new Endpoint(BlockPos.containing(world), world, null, null);
+    }
+
+    private static Endpoint endpoint(ClientLevel level, EndpointAnchor anchor, float partialTick) {
+        if (anchor.mounted()) {
+            var live = ModList.get().isLoaded("create") ? CreateVisualEndpoint.marker(level, anchor, partialTick) : null;
+            return live == null ? worldEndpoint(anchor.world()) : new Endpoint(anchor.block(), live.world(), null, live.corners());
+        }
+        var live = endpoint(level, anchor.block(), partialTick);
+        return live == null ? worldEndpoint(anchor.world()) : live;
     }
 
     private static Endpoint endpoint(ClientLevel level, BlockPos pos, float partialTick) {
@@ -541,24 +551,27 @@ public final class SpectraSignalClient {
         }
 
         Vec3 local = Vec3.atCenterOf(pos);
-        return new Endpoint(pos, pose == null ? local : pose.transformPosition(local), pose);
+        return new Endpoint(pos, pose == null ? local : pose.transformPosition(local), pose, null);
     }
 
     private static void renderMarker(PoseStack stack, VertexConsumer consumer, Endpoint endpoint, float[] color) {
         Pose3dc pose = endpoint.pose();
-        if (pose == null) {
+        Vec3[] corners = endpoint.corners();
+        if (pose == null && corners == null) {
             Vec3 world = endpoint.world();
             LevelRenderer.renderLineBox(stack, consumer, new AABB(world.x - 0.54, world.y - 0.54, world.z - 0.54, world.x + 0.54, world.y + 0.54, world.z + 0.54), color[0], color[1], color[2], 1.0f);
             return;
         }
 
-        BlockPos block = endpoint.block();
-        Vec3[] corners = new Vec3[8];
-        for (int i = 0; i < corners.length; i++) {
-            double x = block.getX() + ((i & 1) == 0 ? -0.04 : 1.04);
-            double y = block.getY() + ((i & 2) == 0 ? -0.04 : 1.04);
-            double z = block.getZ() + ((i & 4) == 0 ? -0.04 : 1.04);
-            corners[i] = pose.transformPosition(new Vec3(x, y, z));
+        if (corners == null) {
+            BlockPos block = endpoint.block();
+            corners = new Vec3[8];
+            for (int i = 0; i < corners.length; i++) {
+                double x = block.getX() + ((i & 1) == 0 ? -0.04 : 1.04);
+                double y = block.getY() + ((i & 2) == 0 ? -0.04 : 1.04);
+                double z = block.getZ() + ((i & 4) == 0 ? -0.04 : 1.04);
+                corners[i] = pose.transformPosition(new Vec3(x, y, z));
+            }
         }
         for (int i = 0; i < 8; i++) {
             if ((i & 1) == 0) line(stack, consumer, corners[i], corners[i | 1], color, 1.0f, 1.0f);

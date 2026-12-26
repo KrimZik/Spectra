@@ -13,6 +13,7 @@ import com.krimzik.spectra.api.TRx.MountedFrequencyEndpoint;
 import com.krimzik.spectra.api.registration.FrequencyRegistration;
 import com.krimzik.spectra.api.motion.StructureCoordinateFrame;
 import com.krimzik.spectra.api.motion.StructureMotionField;
+import com.krimzik.spectra.dev.FrequencyDevIdentity;
 import com.krimzik.spectra.math.WavePathGeometry.Point;
 import com.mojang.logging.LogUtils;
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
@@ -79,6 +80,7 @@ final class CreateMountedEndpoints implements AutoCloseable {
                 entry.tag = info.nbt() == null ? null : info.nbt().copy();
                 try {
                     entry.open(level, engine, candidate.getKey(), capture);
+                    entry.persistDevIdentity(level, blocks, candidate.getKey(), info, owner);
                 } catch (RuntimeException exception) {
                     entry.close();
                     LOGGER.warn("Spectra cannot restore frequency endpoints for Create contraption " + owner.getUUID() + " at " + candidate.getKey(), exception);
@@ -242,6 +244,23 @@ final class CreateMountedEndpoints implements AutoCloseable {
             }
 
             remember(capture);
+        }
+
+        void persistDevIdentity(ServerLevel level, Map<BlockPos, StructureBlockInfo> blocks, BlockPos pos, StructureBlockInfo info, Entity owner) {
+            var id = FrequencyDevIdentity.id(emitter == null ? receiver : emitter);
+            if (id == null || info.nbt() != null && info.nbt().hasUUID(FrequencyDevIdentity.TAG)) return;
+            var before = info.nbt() == null ? new CompoundTag() : info.nbt().copy();
+            var saved = info.nbt() == null ? restored.saveWithFullMetadata(level.registryAccess()) : before.copy();
+            if (info.nbt() == null) {
+                saved.remove("x");
+                saved.remove("y");
+                saved.remove("z");
+            }
+            saved.putUUID(FrequencyDevIdentity.TAG, id);
+            var updated = new StructureBlockInfo(info.pos(), info.state(), saved);
+            blocks.put(pos, updated);
+            tag = saved.copy();
+            if (owner instanceof CarriageContraptionEntity carriage) CreateCarriageAccess.synchronizeChange(carriage, pos, updated, before, saved);
         }
 
         void publish(FrequencyEngine engine, MountedEndpointState.Capture capture) {

@@ -12,6 +12,7 @@ import com.krimzik.spectra.api.material.StructureProviderRegistry;
 import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
 import com.krimzik.spectra.api.motion.StructureCoordinateFrame;
 import com.krimzik.spectra.math.FrequencyDoppler;
+import com.krimzik.spectra.dev.FrequencyDevIdentity;
 import com.krimzik.spectra.math.WavePathGeometry.Point;
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
 import com.simibubi.create.content.contraptions.Contraption;
@@ -35,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -154,6 +156,27 @@ class CreateMountedEndpointsTest {
         var registered = (Map<FrequencyReceiver, ?>) field.get(engine);
         assertEquals(1, registered.size());
         return registered.keySet().iterator().next();
+    }
+
+    @Test
+    void preexistingMountedDevIdentityIsPersistedWithoutRecreatingEndpoints() {
+        var tag = new CompoundTag();
+        tag.putInt("Frequency", 440);
+        var id = UUID.randomUUID();
+        var blocks = blocks(tag);
+        try (var space = mockStatic(FrequencySpace.class); var identities = mockStatic(FrequencyDevIdentity.class); var provider = engine.structureProviders().registerProvider("create-test"); var capture = new CreateContraptionCapture(owner); var endpoints = new CreateMountedEndpoints(owner)) {
+            space.when(() -> FrequencySpace.worldPosition(eq(level), any(Vec3.class))).thenAnswer(call -> call.getArgument(1));
+            identities.when(() -> FrequencyDevIdentity.id(any())).thenReturn(id);
+            update(capture, endpoints, blocks, 10, frame(0, false), provider);
+            assertEquals(id, blocks.get(LOCAL).nbt().getUUID(FrequencyDevIdentity.TAG));
+            assertEquals(440, blocks.get(LOCAL).nbt().getInt("Frequency"));
+            assertEquals(1, restored.size());
+            var emitter = emitter();
+            update(capture, endpoints, blocks, 11, frame(1, false), provider);
+            assertSame(emitter, emitter());
+            assertEquals(1, restored.size());
+            assertEquals(id, blocks.get(LOCAL).nbt().getUUID(FrequencyDevIdentity.TAG));
+        }
     }
 
     @Test

@@ -35,6 +35,7 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.registries.DeferredRegister;
 import java.util.function.Supplier;
+import java.util.UUID;
 
 public final class FrequencyDevTransmitter {
     private static final double CENTER = 915_000_127.0;
@@ -65,15 +66,16 @@ public final class FrequencyDevTransmitter {
     }
 
     static boolean isDevEmitter(FrequencyEmitter emitter) {
-        return emitter.sourceEndpoint() instanceof ProbeEmitter;
+        return visualId(emitter) != null;
     }
 
-    static FrequencySignal signalAt(ServerLevel level, BlockPos pos) {
-        return level.getBlockEntity(pos) instanceof TestBlockEntity owner ? owner.emitter.signal() : null;
+    static UUID visualId(com.krimzik.spectra.api.TRx.FrequencyEndpoint endpoint) {
+        return endpoint.sourceEndpoint() instanceof ProbeEmitter probe ? probe.owner.visualId : null;
     }
 
-    static com.krimzik.spectra.api.motion.FrequencyMotionSnapshot motionAt(ServerLevel level, BlockPos pos) {
-        return level.getBlockEntity(pos) instanceof TestBlockEntity owner ? owner.emitter.motionSnapshot(level) : null;
+    static FrequencyEmitter emitterAt(ServerLevel level, BlockPos pos) {
+        if (!level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) return null;
+        return level.getBlockEntity(pos) instanceof TestBlockEntity owner && owner.registration != null && !owner.isRemoved() ? owner.emitter : null;
     }
 
     public static boolean isDevTransmitter(BlockEntity candidate) {
@@ -127,6 +129,7 @@ public final class FrequencyDevTransmitter {
 
     private static final class TestBlockEntity extends BlockEntity {
         private final FrequencyEmitter emitter = new ProbeEmitter(this);
+        private UUID visualId = UUID.randomUUID();
         private FrequencyRegistration registration;
         private int mode;
 
@@ -138,12 +141,14 @@ public final class FrequencyDevTransmitter {
         protected void saveAdditional(CompoundTag tag, HolderLookup.Provider provider) {
             super.saveAdditional(tag, provider);
             tag.putInt("SpectrumMode", mode);
+            tag.putUUID(FrequencyDevIdentity.TAG, visualId);
         }
 
         @Override
         protected void loadAdditional(CompoundTag tag, HolderLookup.Provider provider) {
             super.loadAdditional(tag, provider);
             mode = Math.floorMod(tag.getInt("SpectrumMode"), PROFILES.length);
+            if (tag.hasUUID(FrequencyDevIdentity.TAG)) visualId = tag.getUUID(FrequencyDevIdentity.TAG);
         }
 
         @Override
