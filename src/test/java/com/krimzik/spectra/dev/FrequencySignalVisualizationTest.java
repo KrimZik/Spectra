@@ -43,7 +43,7 @@ import static org.mockito.ArgumentMatchers.eq;
 class FrequencySignalVisualizationTest {
     private static FrequencySignalVisualization.Trace trace(BlockPos pos) {
         var path = new FrequencyEngine.VisualPath(List.of(new Vec3(1, 2, 3), new Vec3(2, 2, 4)), 0.2, 915_000_000.0, 0.01, 0.5);
-        var view = new FrequencySignalVisualization.PathView(Vec3.ZERO, new Vec3(5, 2, 8), 0.2, true, List.of(path));
+        var view = new FrequencySignalVisualization.PathView(Vec3.ZERO, new Vec3(5, 2, 8), 0.2, true, List.of(path), 2, "captured [0,0,0 -> 8,8,8] (4 sources) | 6 surfaces");
         return new FrequencySignalVisualization.Trace(pos, 1.0, 915_000_000.0, 20_000.0, 0.5, 0.2, 5.0, 15.0, FrequencySignalVisualization.Status.RECEIVABLE, view);
     }
 
@@ -417,12 +417,12 @@ class FrequencySignalVisualizationTest {
     }
 
     @Test
-    void crowdedViewRefreshesLessFrequently() {
-        assertEquals(4, FrequencySignalVisualization.refreshInterval(0));
-        assertEquals(4, FrequencySignalVisualization.refreshInterval(1));
-        assertEquals(4, FrequencySignalVisualization.refreshInterval(4));
-        assertEquals(10, FrequencySignalVisualization.refreshInterval(5));
-        assertEquals(10, FrequencySignalVisualization.refreshInterval(20));
+    void rawViewUsesTheSameTickCadenceRegardlessOfSignalCount() {
+        assertEquals(1, FrequencySignalVisualization.refreshInterval(0));
+        assertEquals(1, FrequencySignalVisualization.refreshInterval(1));
+        assertEquals(1, FrequencySignalVisualization.refreshInterval(4));
+        assertEquals(1, FrequencySignalVisualization.refreshInterval(5));
+        assertEquals(1, FrequencySignalVisualization.refreshInterval(20));
     }
 
     @Test

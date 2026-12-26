@@ -26,6 +26,10 @@ final class WaveDependencyBounds {
 
     long dependencyBytes() { return (long) (6 + (segments == null ? 0 : segments.length)) * Double.BYTES; }
 
+    boolean sameTrace(WaveDependencyBounds other) {
+        return this == other || other != null && minX == other.minX && minY == other.minY && minZ == other.minZ && maxX == other.maxX && maxY == other.maxY && maxZ == other.maxZ && Arrays.equals(segments, other.segments);
+    }
+
     boolean separated(WaveDependencyBounds other) {
         if (other == null || !supported() || !other.supported()) return false;
         if (maxX < other.minX || minX > other.maxX || maxY < other.minY || minY > other.maxY || maxZ < other.minZ || minZ > other.maxZ) return true;

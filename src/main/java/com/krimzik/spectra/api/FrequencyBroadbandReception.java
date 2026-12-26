@@ -43,6 +43,12 @@ final class FrequencyBroadbandReception {
             phases[count++] = phase;
         }
 
+        int activeCount() {
+            int active = 0;
+            for (int i = 0; i < count; i++) if (amplitudes[i] > 0.0) active++;
+            return active;
+        }
+
         private double phase(double frequency) {
             if (count == 1) return FrequencyMath.phaseAtTime(frequency, 0.0, phases[0], delays[0]);
             double real = 0.0, imaginary = 0.0;

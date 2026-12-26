@@ -990,6 +990,51 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
             assertEquals(2, callbacks.get());
             assertArrayEquals(sync, individual, 1e-12);
             assertArrayEquals(sync, batched, 1e-12);
+            var paths = new java.util.ArrayList<java.util.List<FrequencyEngine.VisualPath>>();
+            for (int i = 0; i < 2; i++) {
+                engine.receiveInRange(receiver, 8.0, (com.krimzik.spectra.api.consumers.FrequencyReceptionBatchConsumer.Raw) batch -> {
+                    assertEquals(1, batch.size());
+                    assertEquals(sync[0], batch.receivedAmplitude(0), 1e-12);
+                    assertEquals(sync[1], batch.receivedPhaseRadians(0), 1e-12);
+                    assertEquals(new Vec3(14.5, 8.5, 8.5), batch.capturedEmitterPosition(0));
+                    assertTrue(batch.rawPaths(0).stream().anyMatch(path -> (path.interactions() & FrequencyEngine.VisualPath.REFLECTION) != 0 && !path.points().isEmpty()));
+                    assertTrue(batch.rawEnginePathCount(0) > 1);
+                    assertTrue(batch.rawCaptureInfo(0).startsWith("captured"));
+                    paths.add(batch.rawPaths(0));
+                });
+                drain();
+            }
+            assertEquals(2, paths.size());
+            assertEquals(paths.getFirst().stream().map(FrequencyEngine.VisualPath::points).toList(), paths.getLast().stream().map(FrequencyEngine.VisualPath::points).toList());
+
+            var distant = mock(FrequencyEmitter.class);
+            var distantPosition = new Vec3(145.5, 140.5, 140.5);
+            when(distant.position()).thenReturn(distantPosition);
+            when(distant.signal()).thenReturn(wave);
+            when(distant.isEmitting()).thenReturn(true);
+            when(distant.motionSnapshot(level)).thenReturn(new com.krimzik.spectra.api.motion.FrequencyMotionSnapshot(distantPosition.x, distantPosition.y, distantPosition.z, 1.0, 0.0, -1.0));
+            engine.register(distant);
+            when(receiver.toleranceHz()).thenReturn(1.0);
+            var synchronousNear = new java.util.concurrent.atomic.AtomicReference<Double>();
+            engine.forEachReceivedInRange(receiver, 256.0, (emitter, signal, distance, amplitude, delay, phase) -> {
+                if (emitter != distant) synchronousNear.set(amplitude);
+            });
+            assertNotNull(synchronousNear.get());
+            assertEquals(sync[0], synchronousNear.get(), 1e-12);
+
+            var deliveredNear = new AtomicBoolean();
+            engine.receiveInRange(receiver, 256.0, (com.krimzik.spectra.api.consumers.FrequencyReceptionBatchConsumer.Raw) batch -> {
+                for (int i = 0; i < batch.size(); i++) {
+                    if (batch.emitter(i) == distant) continue;
+                    assertEquals(sync[0], batch.receivedAmplitude(i), 1e-12);
+                    assertTrue(batch.rawEnginePathCount(i) > 1);
+                    assertTrue(batch.rawCaptureInfo(i).startsWith("partitioned captured"));
+                    assertTrue(batch.rawPaths(i).stream().anyMatch(path -> (path.interactions() & FrequencyEngine.VisualPath.REFLECTION) != 0));
+                    deliveredNear.set(true);
+                }
+            });
+            drain();
+            assertTrue(deliveredNear.get());
         }
     }
 

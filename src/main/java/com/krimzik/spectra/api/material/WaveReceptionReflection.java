@@ -3,6 +3,7 @@ package com.krimzik.spectra.api.material;
 import org.jetbrains.annotations.ApiStatus;
 
 import com.krimzik.spectra.api.FrequencySignal;
+import com.krimzik.spectra.api.RawWaveTrace;
 import com.krimzik.spectra.api.FrequencySimulationTime;
 import com.krimzik.spectra.api.FrequencySpectralReception;
 import com.krimzik.spectra.api.FrequencyDopplerReception;
@@ -69,6 +70,8 @@ public final class WaveReceptionReflection {
         return WaveReflectionCoverage.select(inputs, level.getMinBuildHeight(), level.getMaxBuildHeight(), bounds -> loaded(level, bounds));
     }
 
+    public record CoverageRegion(WaveMaterialGeometryCache.Bounds bounds, List<Vec3> sources) {}
+
     public static final class CoverageSession {
         private final WaveReflectionCoverage.Session session;
 
@@ -78,6 +81,10 @@ public final class WaveReceptionReflection {
 
         public WaveMaterialGeometryCache.Bounds bounds(FrequencySableReceptionSnapshot.BatchInput input) {
             return session.select(input);
+        }
+
+        public List<CoverageRegion> split(FrequencySableReceptionSnapshot.BatchInput input, java.util.function.Predicate<WaveMaterialGeometryCache.Bounds> capturable) {
+            return session.split(input, capturable).stream().map(region -> new CoverageRegion(region.bounds(), region.sources())).toList();
         }
     }
 
@@ -465,6 +472,7 @@ public final class WaveReceptionReflection {
             var batch = DIFFRACTION_BATCH.get();
             if (batch.busy) return 0;
             batch.busy = true;
+            var rawGroup = RawWaveTrace.group();
             try {
                 var cache = MinecraftJointWavePath.jointCache(geometry, surfaces);
                 boolean includeCoupled = maxDiffractionEdges > 1;
@@ -475,13 +483,21 @@ public final class WaveReceptionReflection {
                     double amplitude = directAmplitudes[lane], delay = directDelays[lane];
                     if (!geometry.contains(receiver) || !Double.isFinite(amplitude) || amplitude < 0.0 || !Double.isFinite(delay) || delay < 0.0 || !Double.isFinite(signal.frequencyHz() * delay)) continue;
                     var selection = batch.selections[lane];
+                    var raw = rawGroup == null ? null : rawGroup.trace(lane);
+                    if (raw != null) { raw.beginSelection(); selection.observe(raw); }
                     selection.reset(maxPaths, signal.frequencyHz());
                     if (cache != null && cache.enabled()) {
                         var lookup = selection.diffractionLookup();
-                        var paths = cache.lookupDiffraction(lookup, MinecraftJointWavePath.jointScope(geometry), source, receiver, signal.frequencyHz(), signal.propagationSpeed(), signal.amplitude(), signal.phaseRadians(), true, maxPaths, maxBounces, mode);
+                        StationaryJointPathCache.Paths[] paths;
+                        try (var ignored = rawGroup == null ? null : rawGroup.lane(lane)) {
+                            paths = cache.lookupDiffraction(lookup, MinecraftJointWavePath.jointScope(geometry), source, receiver, signal.frequencyHz(), signal.propagationSpeed(), signal.amplitude(), signal.phaseRadians(), true, maxPaths, maxBounces, mode);
+                        }
                         if (paths != null) {
-                            paths[0].restoreDiffraction(signal.frequencyHz(), selection);
-                            selection.combine(signal.frequencyHz(), amplitude, delay, signal.phaseRadians(), results, lane);
+                            try (var ignored = rawGroup == null ? null : rawGroup.lane(lane)) {
+                                paths[0].restoreDiffraction(signal.frequencyHz(), selection);
+                                selection.combine(signal.frequencyHz(), amplitude, delay, signal.phaseRadians(), results, lane);
+                                if (raw != null) { raw.endSelection(); selection.publishRaw(); }
+                            }
                             continue;
                         }
                         batch.missed[lane] = lookup.takeMissedKey();
@@ -498,21 +514,31 @@ public final class WaveReceptionReflection {
                         if (selection == null || !geometry.current()) continue;
                         if (group != null) group.select(firstRow + lane);
                         var receiver = receivers[lane];
-                        if (!shared || !batch.complete[lane]) {
-                            if (shared) selection.reset(maxPaths, signal.frequencyHz());
-                            if (!JOINT_RECEPTION.get().visitSpectralCandidates(geometry, resolver, surfaces, source, receiver, signal.frequencyHz(), signal.propagationSpeed(), signal.amplitude(), signal.phaseRadians(), maxPaths, maxBounces, null, null, false, MinecraftJointWavePath.ALL_FREQUENCIES, selection::acceptSpectral)) {
-                                if (!geometry.current()) continue;
-                                selection.reset(maxPaths, signal.frequencyHz());
-                                selection.profileJointFallback = true;
-                                collectNonJointReflection(surfaces, source, receiver, null, null, signal, maxPaths, false, MinecraftJointWavePath.ALL_FREQUENCIES, selection);
+                        var raw = rawGroup == null ? null : rawGroup.trace(lane);
+                        try (var ignored = rawGroup == null ? null : rawGroup.lane(lane)) {
+                            if (!shared || !batch.complete[lane]) {
+                                if (shared) selection.reset(maxPaths, signal.frequencyHz());
+                                if (!JOINT_RECEPTION.get().visitSpectralCandidates(geometry, resolver, surfaces, source, receiver, signal.frequencyHz(), signal.propagationSpeed(), signal.amplitude(), signal.phaseRadians(), maxPaths, maxBounces, null, null, false, MinecraftJointWavePath.ALL_FREQUENCIES, selection::acceptSpectral)) {
+                                    if (!geometry.current()) continue;
+                                    selection.reset(maxPaths, signal.frequencyHz());
+                                    selection.profileJointFallback = true;
+                                    collectNonJointReflection(surfaces, source, receiver, null, null, signal, maxPaths, false, MinecraftJointWavePath.ALL_FREQUENCIES, selection);
+                                }
+                            }
+                            if (finishDiffractionComponents(source, receiver, null, null, signal, speeds.speed(FrequencyMaterialClassifier.AIR, signal.propagationSpeed()), MinecraftJointWavePath.ALL_FREQUENCIES, selection, false, true, includeCoupled, batch.workspace(), surfaces, geometry, cache, batch.missed[lane])) {
+                                selection.combine(signal.frequencyHz(), directAmplitudes[lane], directDelays[lane], signal.phaseRadians(), results, lane);
+                                if (raw != null) { raw.endSelection(); selection.publishRaw(); }
                             }
                         }
-                        if (finishDiffractionComponents(source, receiver, null, null, signal, speeds.speed(FrequencyMaterialClassifier.AIR, signal.propagationSpeed()), MinecraftJointWavePath.ALL_FREQUENCIES, selection, false, true, includeCoupled, batch.workspace(), surfaces, geometry, cache, batch.missed[lane])) selection.combine(signal.frequencyHz(), directAmplitudes[lane], directDelays[lane], signal.phaseRadians(), results, lane);
                     }
                 }
                 if (!geometry.current()) results.clear();
                 return reused;
             } finally {
+                if (rawGroup != null) for (int lane = 0; lane < receivers.length; lane++) {
+                    var raw = rawGroup.trace(lane);
+                    if (raw != null) { raw.endSelection(); batch.selections[lane].observe(null); }
+                }
                 batch.clear();
             }
         }
@@ -562,6 +588,8 @@ public final class WaveReceptionReflection {
         }
 
         private WavePathSolver.Result solve(WavePathSolver.PreparedSurfaces surfaces, WavePathGeometry.Point from, WavePathGeometry.Point to, FrequencySignal signal, double sourceAmplitude, double directAmplitude, double directDelay, int maxPaths, WavePathSolver.PathTransmission transmission, WavePathSolver.PathArrivalConsumer arrivals, boolean combine) {
+            var raw = RawWaveTrace.current();
+            if (raw != null && (arrivals == null || arrivals instanceof WavePathSolver.DepthArrivalConsumer)) arrivals = raw.observeReflection((WavePathSolver.DepthArrivalConsumer) arrivals, signal.frequencyHz());
             if (combine) return WavePathSolver.evaluatePreparedWithBounces(from, to, signal.frequencyHz(), signal.propagationSpeed(), sourceAmplitude, signal.phaseRadians(), maxPaths, maxBounces, surfaces, transmission, directAmplitude, directDelay, arrivals);
             WavePathSolver.visitPreparedWithBounces(from, to, signal.frequencyHz(), signal.propagationSpeed(), sourceAmplitude, signal.phaseRadians(), maxPaths, maxBounces, surfaces, transmission, directAmplitude, directDelay, arrivals);
             return null;
@@ -599,14 +627,20 @@ public final class WaveReceptionReflection {
         private WavePathSolver.Result evaluateStationaryDiffractionReception(Vec3 transmitter, Vec3 receiver, FrequencySignal signal, double sourceAmplitude, double directAmplitude, double directDelay, int maxPaths, boolean refraction, boolean production) {
             if (!Double.isFinite(sourceAmplitude) || sourceAmplitude < 0.0 || !Double.isFinite(directDelay) || directDelay < 0.0 || !Double.isFinite(directAmplitude) || directAmplitude < 0.0) throw new IllegalArgumentException("Invalid diffraction reception parameters");
             var carrier = sourceAmplitude == signal.amplitude() ? signal : new FrequencySignal(signal.frequencyHz(), sourceAmplitude, signal.phaseRadians(), signal.propagationSpeed(), signal.bandwidthHz());
+            var raw = RawWaveTrace.current();
+            boolean observed = raw != null && raw.beginSelection();
             var selection = DIFFRACTION_SELECTION.get();
             if (selection.busy) selection = new WaveArrivalSelection();
             selection.busy = true;
+            if (observed) selection.observe(raw);
             try {
                 if (!collectDiffractionComponents(transmitter, receiver, null, null, carrier, maxPaths, refraction, MinecraftJointWavePath.ALL_FREQUENCIES, selection, true, production, production && maxDiffractionEdges > 1)) return null;
-                return selection.combine(signal.frequencyHz(), directAmplitude, directDelay, signal.phaseRadians());
+                var result = selection.combine(signal.frequencyHz(), directAmplitude, directDelay, signal.phaseRadians());
+                if (observed) { raw.endSelection(); selection.publishRaw(); }
+                return result;
             } finally {
                 selection.busy = false;
+                if (observed) { selection.observe(null); raw.endSelection(); }
             }
         }
 
@@ -666,15 +700,20 @@ public final class WaveReceptionReflection {
         }
 
         private boolean forEachDiffractionComponent(Vec3 transmitter, Vec3 receiver, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, FrequencySignal carrier, int maxPaths, boolean refraction, java.util.function.DoublePredicate matches, SpectralComponent consumer, boolean production) {
+            var raw = RawWaveTrace.current();
+            boolean observed = raw != null && raw.beginSelection();
             var selection = DIFFRACTION_SELECTION.get();
             if (selection.busy) selection = new WaveArrivalSelection();
             selection.busy = true;
+            if (observed) selection.observe(raw);
             try {
                 if (!collectDiffractionComponents(transmitter, receiver, tx, rx, carrier, maxPaths, refraction, matches, selection, true, production, production && maxDiffractionEdges > 1)) return false;
                 selection.forEachSpectral(consumer);
+                if (observed) { raw.endSelection(); selection.publishRaw(); }
                 return true;
             } finally {
                 selection.busy = false;
+                if (observed) { selection.observe(null); raw.endSelection(); }
             }
         }
 
@@ -1205,8 +1244,11 @@ public final class WaveReceptionReflection {
                         @Override
                         public void acceptSingle(int index, double x, double y, double z, double amplitude, double delay, double phaseOffset) {
                             if (index < 0) return;
-                            if (component != null) component.accept(frequency, amplitude, delay, phaseOffset);
-                            else consumer.accept(List.of(new WavePathSolver.Bounce(index, new WavePathGeometry.Point(x, y, z))), frequency, amplitude, delay, phaseOffset);
+                            if (component != null) {
+                                var raw = RawWaveTrace.current();
+                                if (raw != null) raw.offer(new RawWaveTrace.Geometry(List.of(new Vec3(x, y, z)), com.krimzik.spectra.api.FrequencyEngine.VisualPath.REFLECTION), frequency, amplitude, delay, phaseOffset);
+                                component.accept(frequency, amplitude, delay, phaseOffset);
+                            } else consumer.accept(List.of(new WavePathSolver.Bounce(index, new WavePathGeometry.Point(x, y, z))), frequency, amplitude, delay, phaseOffset);
                         }
 
                         @Override
@@ -1226,8 +1268,11 @@ public final class WaveReceptionReflection {
                         @Override
                         public void acceptTagged(List<WavePathSolver.Bounce> bounces, double shifted, double amplitude, double delay, double phaseOffset) {
                             if (bounces.isEmpty()) return;
-                            if (component != null) component.accept(shifted, amplitude, delay, phaseOffset);
-                            else consumer.accept(bounces, shifted, amplitude, delay, phaseOffset);
+                            if (component != null) {
+                                var raw = RawWaveTrace.current();
+                                if (raw != null) raw.offer(RawWaveTrace.reflection(bounces), shifted, amplitude, delay, phaseOffset);
+                                component.accept(shifted, amplitude, delay, phaseOffset);
+                            } else consumer.accept(bounces, shifted, amplitude, delay, phaseOffset);
                         }
                     }, false);
         }

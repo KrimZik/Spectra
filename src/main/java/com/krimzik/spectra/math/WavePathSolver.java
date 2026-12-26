@@ -1163,7 +1163,7 @@ public final class WavePathSolver {
                 double offset = initialPhaseRadians + (workspace.bestCoefficient[i] < 0.0 ? Math.PI : 0.0);
                 double amplitude = workspace.bestAmplitude[i];
                 if (combine) accumulator.add(amplitude, frequencyHz, delay, offset);
-                if (workspace.depthArrivals != null) workspace.depthArrivals.acceptDepth(workspace.bestDepth[i], amplitude, delay, offset);
+                if (workspace.depthArrivals != null && workspace.selectedArrivals == null) workspace.depthArrivals.acceptDepth(workspace.bestDepth[i], amplitude, delay, offset);
                 else if (workspace.selectedArrivals != null) workspace.selectedArrivals.acceptSelected(workspace.bestDepth[i], workspace.bestSurfaceIndices, workspace.bestCoordinates, i * MAX_REFLECTION_BOUNCES, amplitude, delay, offset);
                 else if (arrivals != null) arrivals.acceptTagged(workspace.bestBounces[i], workspace.bestTags[i], amplitude, delay, offset);
             }

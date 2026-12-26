@@ -1,6 +1,15 @@
 package com.krimzik.spectra.api.material;
 
 import com.krimzik.spectra.math.StationaryReflectionCache;
+import com.krimzik.spectra.api.RawWaveTrace;
+import com.krimzik.spectra.api.RawWaveTrace.Arrival;
+import com.krimzik.spectra.api.RawWaveTrace.Geometry;
+
+import java.util.Arrays;
+import java.util.List;
+
+import static com.krimzik.spectra.api.FrequencyEngine.VisualPath.DIFFRACTION;
+import static com.krimzik.spectra.api.FrequencyEngine.VisualPath.REFLECTION;
 import com.krimzik.spectra.math.WaveMultipathMath;
 import com.krimzik.spectra.math.WavePathGeometry;
 import com.krimzik.spectra.math.WavePathSolver;
@@ -8,6 +17,33 @@ import com.krimzik.spectra.math.WavePathSolver;
 class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePathSolver.DepthArrivalConsumer, StationaryReflectionCache.Arrival {
     private final double[] values = new double[7 * 4];
     private double[] interactionFrequencies;
+    private RawWaveTrace raw;
+    private Arrival[] rawArrivals;
+
+    void observe(RawWaveTrace raw) {
+        this.raw = raw;
+        if (raw != null && rawArrivals == null) rawArrivals = new Arrival[7];
+        if (rawArrivals != null) Arrays.fill(rawArrivals, null);
+        if (raw == null && partialSelection != null) partialSelection.observe(null);
+    }
+
+    private void store(Geometry geometry, double frequency, double amplitude, double delay, double phase) {
+        int slot = insert(frequency, amplitude, delay, phase);
+        if (slot < 0) return;
+        System.arraycopy(rawArrivals, slot, rawArrivals, slot + 1, size() - slot - 1);
+        rawArrivals[slot] = geometry == null ? null : new Arrival(geometry, frequency, amplitude, delay, phase);
+    }
+
+    boolean observingRaw() { return raw != null; }
+
+    void publishRaw() {
+        if (raw == null) return;
+        for (int i = 0; i < size(); i++) {
+            var arrival = rawArrivals[i];
+            if (arrival != null) raw.offer(arrival.geometry(), arrival.frequency(), arrival.amplitude(), arrival.delay(), arrival.phase());
+        }
+    }
+
     private WaveDiffractionPairs.Workspace coupledWorkspace;
     private StationaryJointPathCache.SingleLookup diffractionLookup;
     private double[] stationaryValues;
@@ -21,6 +57,7 @@ class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePathSolv
 
     WaveArrivalSelection partialSelection() {
         if (partialSelection == null) partialSelection = new WaveArrivalSelection();
+        if (raw != null) partialSelection.observe(raw);
         partialSelection.reset(maxPaths(), frequency);
         return partialSelection;
     }
@@ -45,6 +82,11 @@ class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePathSolv
             stationaryValues[output++] = values[i];
             stationaryValues[output++] = values[i + 1];
             stationaryValues[output++] = values[i + 2];
+        }
+        if (raw != null) {
+            var geometry = new Geometry[output / 3];
+            for (int i = 0; i < geometry.length; i++) if (rawArrivals[i] != null) geometry[i] = rawArrivals[i].geometry();
+            return dependency == null ? StationaryJointPathCache.Paths.ofDiffraction(stationaryValues, output / 3, profileJointFallback, geometry) : StationaryJointPathCache.Paths.ofDependency(stationaryValues, output / 3, dependency, geometry);
         }
         return dependency == null ? StationaryJointPathCache.Paths.ofDiffraction(stationaryValues, output / 3, profileJointFallback) : new StationaryJointPathCache.Paths(stationaryValues, output / 3, dependency);
     }
@@ -75,6 +117,7 @@ class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePathSolv
         limit = (maxPaths - 1) * 4;
         this.frequency = frequency;
         count = 0;
+        if (raw != null) Arrays.fill(rawArrivals, null);
         profileJointFallback = profileDiffractionCacheHit = false;
         profilePartialDiffractionReplays = profilePartialConsidered = profilePartialEligible = profilePartialUnavailable = profilePartialLookups = profilePartialScopeRejected = profilePartialEndpointRejected = profilePartialCheapSkipped = profilePartialAdmissionDeferred = profilePartialDependencyRejected = 0;
     }
@@ -90,7 +133,8 @@ class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePathSolv
     }
 
     void acceptSpectral(double frequency, double amplitude, double delay, double phase) {
-        insert(frequency, amplitude, delay, phase);
+        if (raw == null) insert(frequency, amplitude, delay, phase);
+        else store(raw.take(frequency, amplitude, delay, phase), frequency, amplitude, delay, phase);
     }
 
     final int insert(double frequency, double amplitude, double delay, double phase) {
@@ -117,15 +161,22 @@ class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePathSolv
     final double carrierFrequency() { return frequency; }
 
     void acceptEdge(double frequency, double amplitude, double delay, double phase, WavePathGeometry.Point edge) {
-        acceptSpectral(frequency, amplitude, delay, phase);
+        if (raw == null) acceptSpectral(frequency, amplitude, delay, phase);
+        else if (amplitude > minimumAmplitude()) store(new Geometry(List.of(RawWaveTrace.vec(edge)), DIFFRACTION), frequency, amplitude, delay, phase);
     }
 
     void acceptPair(double frequency, double amplitude, double delay, double phase, WavePathGeometry.Point first, WavePathGeometry.Point second, WaveDiffractionPaths.Frame frame) {
-        acceptSpectral(frequency, amplitude, delay, phase);
+        if (raw == null) acceptSpectral(frequency, amplitude, delay, phase);
+        else if (amplitude > minimumAmplitude()) store(new Geometry(List.of(RawWaveTrace.vec(frame == null ? first : frame.worldPoint(first)), RawWaveTrace.vec(frame == null ? second : frame.worldPoint(second))), DIFFRACTION), frequency, amplitude, delay, phase);
     }
 
     void acceptMixed(double frequency, double amplitude, double delay, double phase, WavePathGeometry.Point bounce, WavePathGeometry.Point edge, boolean reverse) {
-        acceptSpectral(frequency, amplitude, delay, phase);
+        if (raw == null) acceptSpectral(frequency, amplitude, delay, phase);
+        else if (amplitude > minimumAmplitude()) {
+            var a = RawWaveTrace.vec(bounce);
+            var b = RawWaveTrace.vec(edge);
+            store(new Geometry(reverse ? List.of(b, a) : List.of(a, b), REFLECTION | DIFFRACTION), frequency, amplitude, delay, phase);
+        }
     }
 
     @Override
@@ -135,7 +186,8 @@ class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePathSolv
 
     @Override
     public void accept(WavePathGeometry.Point edge, double amplitude, double delay, double phase) {
-        accept(amplitude, delay, phase);
+        if (raw == null) accept(amplitude, delay, phase);
+        else acceptEdge(frequency, amplitude, delay, phase, edge);
     }
 
     void forEach(StationaryReflectionCache.Arrival consumer) {
@@ -155,8 +207,23 @@ class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePathSolv
         count = size * 4;
     }
 
+    void restoreRaw(Geometry[] geometry) {
+        if (raw == null || geometry == null) return;
+        for (int i = 0; i < size() && i < geometry.length; i++) {
+            int slot = i * 4;
+            if (geometry[i] != null) rawArrivals[i] = new Arrival(geometry[i], values[slot + 3], values[slot], values[slot + 1], values[slot + 2]);
+        }
+    }
+
     void replayInto(WaveArrivalSelection selection) {
-        for (int i = 0; i < count; i += 4) selection.acceptSpectral(values[i + 3], values[i], values[i + 1], values[i + 2]);
+        if (raw == null || selection.raw == null) {
+            for (int i = 0; i < count; i += 4) selection.acceptSpectral(values[i + 3], values[i], values[i + 1], values[i + 2]);
+        } else {
+            for (int i = 0; i < count; i += 4) {
+                var arrival = rawArrivals[i / 4];
+                selection.store(arrival == null ? null : arrival.geometry(), values[i + 3], values[i], values[i + 1], values[i + 2]);
+            }
+        }
     }
 
     void forEachSpectral(WaveReceptionReflection.Capture.SpectralComponent consumer) {

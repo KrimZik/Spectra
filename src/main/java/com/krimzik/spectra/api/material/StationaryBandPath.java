@@ -1,6 +1,7 @@
 package com.krimzik.spectra.api.material;
 
 import com.krimzik.spectra.api.FrequencySignal;
+import com.krimzik.spectra.api.RawWaveTrace;
 import com.krimzik.spectra.math.MaterialAttenuationMath;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
@@ -11,7 +12,7 @@ import java.util.HashMap;
 import java.util.function.IntToDoubleFunction;
 
 @ApiStatus.Internal
-public final class StationaryBandPath {
+public class StationaryBandPath {
     private static final ThreadLocal<LossProfile> PROFILES = ThreadLocal.withInitial(LossProfile::new);
     private final ResourceLocation[] materials;
     private final double[] losses;
@@ -23,6 +24,20 @@ public final class StationaryBandPath {
         this.amplitude = amplitude;
         this.delay = delay;
         this.phase = phase;
+    }
+
+    public RawWaveTrace.Geometry rawGeometry() { return null; }
+
+    private static final class ObservedBandPath extends StationaryBandPath {
+        private final RawWaveTrace.Geometry geometry;
+
+        private ObservedBandPath(StationaryBandPath path, RawWaveTrace.Geometry geometry) {
+            super(path.materials, path.losses, path.amplitude, path.delay, path.phase);
+            this.geometry = geometry;
+        }
+
+        @Override
+        public RawWaveTrace.Geometry rawGeometry() { return geometry; }
     }
 
     public double delay() { return delay; }
@@ -42,13 +57,17 @@ public final class StationaryBandPath {
     static StationaryBandPath prepare(MinecraftJointWavePath.Geometry geometry, Vec3 source, Vec3 receiver, MinecraftJointWavePath.Result result, FrequencySignal signal) {
         if (!result.valid() || !geometry.current()) return null;
         double amplitude = signal.amplitude() / Math.max(1.0, result.distance()) * Math.sqrt(result.transmittedEnergyFraction()) * result.reflectionMagnitude();
-        return prepare(geometry.snapshot, geometry, source, receiver, result.crossingCount(), result::x, result::y, result::z, result.attenuationDb(), amplitude, result.delaySeconds(), result.phaseOffset(signal.phaseRadians()), signal.frequencyHz());
+        var prepared = prepare(geometry.snapshot, geometry, source, receiver, result.crossingCount(), result::x, result::y, result::z, result.attenuationDb(), amplitude, result.delaySeconds(), result.phaseOffset(signal.phaseRadians()), signal.frequencyHz());
+        if (prepared != null && RawWaveTrace.present() != null) prepared = new ObservedBandPath(prepared, RawWaveTrace.geometry(result.crossingCount(), result::x, result::y, result::z, result::reflection));
+        return prepared;
     }
 
     static StationaryBandPath prepare(FrequencyMaterialWorldSnapshot snapshot, Vec3 source, Vec3 receiver, MinecraftRefractedWavePath.Result result, FrequencySignal signal) {
         if (!result.valid() || !snapshot.materialRulesCurrent()) return null;
         double amplitude = signal.amplitude() / Math.max(1.0, result.distance()) * Math.sqrt(result.transmittedEnergyFraction());
-        return prepare(snapshot, null, source, receiver, result.crossingCount(), result::x, result::y, result::z, result.attenuationDb(), amplitude, result.delaySeconds(), signal.phaseRadians(), signal.frequencyHz());
+        var prepared = prepare(snapshot, null, source, receiver, result.crossingCount(), result::x, result::y, result::z, result.attenuationDb(), amplitude, result.delaySeconds(), signal.phaseRadians(), signal.frequencyHz());
+        if (prepared != null && RawWaveTrace.present() != null) prepared = new ObservedBandPath(prepared, RawWaveTrace.geometry(result.crossingCount(), result::x, result::y, result::z, index -> false));
+        return prepared;
     }
 
     static StationaryBandPath prepareStraight(FrequencyMaterialWorldSnapshot snapshot, Vec3 source, Vec3 receiver, double distance, double frequency, double expectedFactor) {

@@ -1,5 +1,7 @@
 package com.krimzik.spectra.api.material;
 
+import com.krimzik.spectra.api.RawWaveTrace;
+
 import com.krimzik.spectra.math.WaveMultipathMath;
 import net.minecraft.world.phys.Vec3;
 
@@ -190,7 +192,7 @@ final class StationaryJointPathCache {
             synchronized (shard) {
                 if (!enabled || probe.generation() != generation) return null;
                 var paths = shard.probation.get(probe);
-                if (paths != null) {
+                if (paths != null && !requiresGeometry(paths)) {
                     hits.increment();
                     partialHits.increment();
                     return paths;
@@ -198,7 +200,7 @@ final class StationaryJointPathCache {
 
                 misses.increment();
                 partialMisses.increment();
-                if (admitPartial(shard, probe.hashCode())) lookup.missed = probe.copy();
+                if (paths != null || admitPartial(shard, probe.hashCode())) lookup.missed = probe.copy();
                 return null;
             }
         } finally {
@@ -271,6 +273,7 @@ final class StationaryJointPathCache {
                 }
             }
 
+            if (value != null && requiresGeometry(value)) value = null;
             if (value == null) {
                 misses.add(key.pairCount());
                 if (key.route == Route.DIFFRACTION) diffractionMisses.increment();
@@ -286,6 +289,15 @@ final class StationaryJointPathCache {
             }
             return value;
         }
+    }
+
+    private static boolean requiresGeometry(Paths[] paths) {
+        if (paths == SLAB_REJECTED) return false;
+        if (paths.length == 1) return !paths[0].observed() && RawWaveTrace.current() != null;
+        var group = RawWaveTrace.group();
+        if (group == null) return false;
+        for (int i = 0; i < paths.length; i++) if (group.trace(i) != null && !paths[i].observed()) return true;
+        return false;
     }
 
     static boolean slabRejected(Paths[] paths) { return paths == SLAB_REJECTED; }
@@ -338,7 +350,22 @@ final class StationaryJointPathCache {
 
         var shard = shard(key);
         synchronized (shard) {
-            if (!enabled || key.generation() != generation || shard.probation.containsKey(key) || shard.retained.containsKey(key)) return;
+            if (!enabled || key.generation() != generation) return;
+            if (shard.probation.containsKey(key) || shard.retained.containsKey(key)) {
+                if (RawWaveTrace.current() == null && RawWaveTrace.group() == null) return;
+                var existing = shard.retained.get(key);
+                boolean retained = existing != null;
+                if (!retained) existing = shard.probation.get(key);
+                Paths[] upgraded = null;
+                for (int i = 0; i < paths.length; i++) {
+                    if (existing[i].observed() || !(paths[i] instanceof ObservedPaths observed) || !Arrays.equals(existing[i].values, observed.values) || existing[i].jointFallback != paths[i].jointFallback) continue;
+                    if (existing[i].dependency != null && !existing[i].dependency.sameTrace(observed.dependency)) continue;
+                    if (upgraded == null) upgraded = existing.clone();
+                    upgraded[i] = new ObservedPaths(existing[i].values, existing[i].values.length / 3, existing[i].dependency, existing[i].jointFallback, observed.geometry);
+                }
+                if (upgraded != null) (retained ? shard.retained : shard.probation).put(key, upgraded);
+                return;
+            }
             if (dependencyBytes > MAX_DEPENDENCY_BYTES_PER_SHARD) return;
             while (shard.pairs + paths.length > capacityPerShard || shard.dependencyBytes + dependencyBytes > MAX_DEPENDENCY_BYTES_PER_SHARD) {
                 if (key.route == Route.PARTIAL_DIFFRACTION) {
@@ -434,14 +461,26 @@ final class StationaryJointPathCache {
         return "hits=" + hits.sum() + " misses=" + misses.sum() + " evictions=" + evictions.sum() + " retainedPairs=" + pairs + " capacity=" + capacityPerShard * SHARDS + " protectedPairs=" + protectedPairs + " promotions=" + promotions.sum() + " retainedArrivalBytes=" + arrivalBytes + " maxArrivalBytes=" + (long) capacityPerShard * SHARDS * MAX_ARRIVAL_VALUES * Double.BYTES + " slabRejectionHits=" + slabRejectionHits.sum() + " slabRejectionsRecorded=" + slabRejectionsRecorded.sum() + " diffractionHits=" + diffractionHits.sum() + " diffractionMisses=" + diffractionMisses.sum() + " diffractionStores=" + diffractionStores.sum() + " diffractionFallbackBypasses=" + diffractionFallbackBypasses.sum() + " diffractionFallbackDeferred=" + diffractionFallbackDeferred.sum() + " diffractionFallbackStores=" + diffractionFallbackStores.sum() + " diffractionFallbackHits=" + diffractionFallbackHits.sum() + " diffractionIncomplete=" + diffractionIncomplete.sum() + " diffractionUnrepresentable=" + diffractionUnrepresentable.sum() + " partialDiffractionRetained=" + partialPairs + " partialDependencyBytes=" + dependencyBytes + " maxPartialDependencyBytes=" + MAX_DEPENDENCY_BYTES_PER_SHARD * SHARDS + " partialDiffractionHits=" + partialHits.sum() + " partialDiffractionMisses=" + partialMisses.sum() + " partialDiffractionReplays=" + partialReplays.sum() + " partialDiffractionStores=" + partialStores.sum() + " movingTopologyHits=" + topologyHits.sum() + " movingTopologyMisses=" + topologyMisses.sum() + " movingTopologyEvictions=" + topologyEvictions.sum() + " movingSpectralReuses=" + spectralReuses.sum() + " movingShipSpectralReuses=" + shipSpectralReuses.sum() + " diffractionScanBypasses=" + diffractionScanBypasses;
     }
 
-    static final class Paths {
+    static class Paths {
         private static final Paths EMPTY = new Paths(new double[0], 0);
         private static final Paths EMPTY_FALLBACK = new Paths(new double[0], 0, null, true);
-        private final double[] values;
+        final double[] values;
         final WaveDependencyBounds dependency;
         private final boolean jointFallback;
 
         static Paths of(double[] values, int size) { return size == 0 ? EMPTY : new Paths(values, size); }
+
+        static Paths of(double[] values, int size, RawWaveTrace.Geometry[] geometry) {
+            return size == 0 || geometry == null ? of(values, size) : new ObservedPaths(values, size, null, false, geometry);
+        }
+
+        static Paths ofDiffraction(double[] values, int size, boolean fallback, RawWaveTrace.Geometry[] geometry) {
+            return size == 0 || geometry == null ? ofDiffraction(values, size, fallback) : new ObservedPaths(values, size, null, fallback, geometry);
+        }
+
+        static Paths ofDependency(double[] values, int size, WaveDependencyBounds dependency, RawWaveTrace.Geometry[] geometry) {
+            return geometry == null ? new Paths(values, size, dependency) : new ObservedPaths(values, size, dependency, false, geometry);
+        }
 
         static Paths ofDiffraction(double[] values, int size, boolean fallback) {
             return fallback ? size == 0 ? EMPTY_FALLBACK : new Paths(values, size, null, true) : of(values, size);
@@ -461,6 +500,8 @@ final class StationaryJointPathCache {
             this.jointFallback = jointFallback;
         }
 
+        boolean observed() { return values.length == 0; }
+
         void visit(double frequency, double phase, WaveReceptionReflection.Capture.SpectralComponent consumer) {
             for (int i = 0; i < values.length; i += 3) consumer.accept(frequency, values[i], values[i + 1], phase + values[i + 2]);
         }
@@ -479,4 +520,50 @@ final class StationaryJointPathCache {
             for (int i = 0; i < values.length; i += 3) accumulator.add(values[i], frequency, values[i + 1], phase + values[i + 2]);
         }
     }
+
+    private static final class ObservedPaths extends Paths {
+        private final RawWaveTrace.Geometry[] geometry;
+
+        private ObservedPaths(double[] values, int size, WaveDependencyBounds dependency, boolean fallback, RawWaveTrace.Geometry[] geometry) {
+            super(values, size, dependency, fallback);
+            this.geometry = geometry;
+        }
+
+        @Override
+        boolean observed() { return true; }
+
+        @Override
+        void visit(double frequency, double phase, WaveReceptionReflection.Capture.SpectralComponent consumer) {
+            var raw = RawWaveTrace.current();
+            if (raw == null) { super.visit(frequency, phase, consumer); return; }
+            for (int i = 0; i < values.length; i += 3) {
+                raw.offer(geometry[i / 3], frequency, values[i], values[i + 1], phase + values[i + 2]);
+                consumer.accept(frequency, values[i], values[i + 1], phase + values[i + 2]);
+            }
+        }
+
+        @Override
+        void restoreDiffraction(double frequency, WaveArrivalSelection selection) {
+            super.restoreDiffraction(frequency, selection);
+            if (values.length >= 9) selection.restoreRaw(geometry);
+        }
+
+        @Override
+        void replay(double frequency, WaveArrivalSelection selection) {
+            var raw = !selection.observingRaw() ? null : RawWaveTrace.current();
+            if (raw == null) { super.replay(frequency, selection); return; }
+            for (int i = 0; i < values.length; i += 3) {
+                raw.offer(geometry[i / 3], frequency, values[i], values[i + 1], values[i + 2]);
+                selection.acceptSpectral(frequency, values[i], values[i + 1], values[i + 2]);
+            }
+        }
+
+        @Override
+        void addTo(WaveMultipathMath.Accumulator accumulator, double frequency, double phase) {
+            var raw = RawWaveTrace.current();
+            if (raw != null) for (int i = 0; i < values.length; i += 3) raw.offer(geometry[i / 3], frequency, values[i], values[i + 1], phase + values[i + 2]);
+            super.addTo(accumulator, frequency, phase);
+        }
+    }
+
 }

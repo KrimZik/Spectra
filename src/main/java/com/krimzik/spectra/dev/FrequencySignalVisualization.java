@@ -3,6 +3,7 @@ package com.krimzik.spectra.dev;
 import com.krimzik.spectra.spectra;
 import com.krimzik.spectra.api.FrequencyApi;
 import com.krimzik.spectra.api.FrequencyEngine;
+import com.krimzik.spectra.api.consumers.FrequencyReceptionBatchConsumer;
 import com.krimzik.spectra.api.TRx.FrequencyEmitter;
 import com.krimzik.spectra.api.TRx.FrequencyEndpoint;
 import com.krimzik.spectra.api.TRx.MountedFrequencyEndpoint;
@@ -60,8 +61,8 @@ public final class FrequencySignalVisualization {
     private static final int TRACES_PER_REPLY = 16;
     public static final int RANGE = 256;
     public static final int MAX_PLAYER_DISTANCE = 256;
-    public static final int FAST_REFRESH_TICKS = 4;
-    public static final int CROWDED_REFRESH_TICKS = 10;
+    public static final int FAST_REFRESH_TICKS = 1;
+    public static final int CROWDED_REFRESH_TICKS = 1;
     public static final int RANGE_SEGMENTS = 48;
     public static final int RANGE_REFRESH_TICKS = 20;
     private static final int RANGE_RAYS_PER_TICK = 4;
@@ -116,7 +117,7 @@ public final class FrequencySignalVisualization {
     }
 
     public static int refreshInterval(int signals) {
-        return signals <= 4 ? FAST_REFRESH_TICKS : CROWDED_REFRESH_TICKS;
+        return FAST_REFRESH_TICKS;
     }
 
     public static BlockPos emitterPlotPos(Vec3 position) {
@@ -186,7 +187,7 @@ public final class FrequencySignalVisualization {
     }
 
     private static void registerPayloads(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("8");
+        var registrar = event.registrar("9");
         registrar.playToServer(StopQuery.TYPE, StopQuery.CODEC, (query, context) -> context.enqueueWork(() -> {
             if (context.player() instanceof ServerPlayer player) removeView(player.getUUID());
         }));
@@ -247,119 +248,37 @@ public final class FrequencySignalVisualization {
             view.invalidate("reception-timeout");
             return;
         }
-        if (view.dirty || view.pathRequestPending || view.pathScan != null || tick >= view.lastQuery && tick - view.lastQuery < FAST_REFRESH_TICKS) return;
+        if (view.dirty || view.pathRequestPending || tick >= view.lastQuery && tick - view.lastQuery < FAST_REFRESH_TICKS) return;
         view.lastQuery = tick;
         long revision = view.revision;
         FrequencyEngine engine = FrequencyApi.get(level);
         view.pathRequestPending = true;
         try {
-            engine.receiveInRange(receiver, RANGE, batch -> {
+            engine.receiveInRange(receiver, RANGE, (FrequencyReceptionBatchConsumer.Raw) batch -> {
                 if (VIEWS.get(player.getUUID()) != view || !view.accepts(revision) || view.rulesRevision != FrequencyMaterialRules.revision()) return;
                 view.pathRequestPending = false;
                 if (player.isRemoved() || player.serverLevel() != level || view.receiver() != receiver || !view.withinRange()) return;
 
-                var seeds = new ArrayList<PathSeed>();
-                for (int i = 0; i < batch.size() && seeds.size() < MAX_PACKET_TRACES; i++) {
-                    if (!FrequencyDevTransmitter.isDevEmitter(batch.emitter(i)) || !engine.isVisualEndpointRegistered(batch.emitter(i))) continue;
+                var traces = new ArrayList<Trace>();
+                for (int i = 0; i < batch.size() && traces.size() < MAX_PACKET_TRACES; i++) {
+                    var emitter = batch.emitter(i);
+                    if (!FrequencyDevTransmitter.isDevEmitter(emitter) || !engine.isVisualEndpointRegistered(emitter)) continue;
                     var signal = batch.signal(i);
                     var quality = batch.receptionQuality(i);
-                    var trace = new Trace(emitterPlotPos(batch.emitter(i).position()), signal.amplitude(), signal.frequencyHz(), signal.bandwidthHz(), batch.powerFraction(i), batch.receivedAmplitude(i), Math.sqrt(batch.distanceSquaredMeters(i)), quality.sinrDb(), status(batch, i, quality), null, batch.emitter(i) instanceof MountedFrequencyEndpoint, anchor(level, batch.emitter(i)));
-                    seeds.add(new PathSeed(trace, signal, batch.emitter(i)));
+                    var source = batch.capturedEmitterPosition(i);
+                    var path = source == null ? null : new PathView(source, batch.capturedReceiverPosition(), batch.receivedAmplitude(i), Double.isFinite(batch.receivedAmplitude(i)), batch.rawPaths(i), batch.rawEnginePathCount(i), batch.rawCaptureInfo(i));
+                    traces.add(new Trace(emitterPlotPos(emitter.position()), signal.amplitude(), signal.frequencyHz(), signal.bandwidthHz(), batch.powerFraction(i), batch.receivedAmplitude(i), Math.sqrt(batch.distanceSquaredMeters(i)), quality.sinrDb(), status(batch, i, quality), path, emitter instanceof MountedFrequencyEndpoint, anchor(level, emitter)));
                 }
-                view.pathScan = new PathScan(seeds, receiver, receiver.tunedFrequencyHz(), receiver.bandwidthHz(), receiver.filterSkirtHz(), batch.size(), ++view.pathGeneration);
+                long generation = ++view.pathGeneration;
+                var receiverAnchor = anchor(level, receiver);
+                if (traces.isEmpty()) PacketDistributor.sendToPlayer(player, new Reply(view.pos, OK, batch.size(), generation, 0, 0, List.of(), receiverAnchor));
+                for (int offset = 0; offset < traces.size(); offset += TRACES_PER_REPLY) {
+                    int end = Math.min(traces.size(), offset + TRACES_PER_REPLY);
+                    PacketDistributor.sendToPlayer(player, new Reply(view.pos, OK, batch.size(), generation, offset, traces.size(), traces.subList(offset, end), receiverAnchor));
+                }
             });
         } catch (RuntimeException exception) {
             view.pathRequestPending = false;
-        }
-    }
-
-    private record PathSeed(Trace trace, FrequencySignal signal, FrequencyEmitter emitter) {}
-
-    private static final class PathScan {
-        final List<PathSeed> seeds;
-        final ArrayList<Trace> traces;
-        final FrequencyReceiver receiver;
-        final double center, bandwidth, skirt;
-        final int matching;
-        final long generation;
-        final boolean[] ready;
-        int next, inFlight, completed, published;
-        volatile boolean obsolete;
-        long lastReply = Long.MIN_VALUE / 2;
-
-        PathScan(List<PathSeed> seeds, FrequencyReceiver receiver, double center, double bandwidth, double skirt, int matching, long generation) {
-            this.seeds = seeds;
-            this.receiver = receiver;
-            this.center = center;
-            this.bandwidth = bandwidth;
-            this.skirt = skirt;
-            this.matching = matching;
-            this.generation = generation;
-            ready = new boolean[seeds.size()];
-            traces = new ArrayList<>(seeds.size());
-            for (var seed : seeds) traces.add(seed.trace());
-        }
-
-        void accept(int index, FrequencyEngine.VisualReception visual) {
-            var trace = seeds.get(index).trace();
-            if (visual != null) {
-                var path = new PathView(visual.transmitter(), visual.receiver(), visual.combinedAmplitude(), visual.completeWithinSearch(), visual.paths());
-                traces.set(index, new Trace(trace.transmitter(), trace.sourceAmplitude(), trace.centerFrequencyHz(), trace.bandwidthHz(), visual.directPowerFraction(), trace.amplitude(), visual.transmitter().distanceTo(visual.receiver()), trace.sinrDb(), trace.status(), path, trace.mounted(), trace.anchor() == null ? null : trace.anchor().atWorld(visual.transmitter())));
-            }
-            ready[index] = true;
-            inFlight--;
-            completed++;
-        }
-    }
-
-    private static void tickPathScans(ServerLevel level, long started) {
-        for (var view : VIEWS.values()) {
-            var scan = view.pathScan;
-            if (view.level != level || view.dirty || scan == null) continue;
-            if (!view.withinRange() || view.receiver() != scan.receiver || scan.receiver.tunedFrequencyHz() != scan.center || scan.receiver.bandwidthHz() != scan.bandwidth || scan.receiver.filterSkirtHz() != scan.skirt) {
-                view.invalidate("receiver-change");
-                continue;
-            }
-
-            int limit = Math.max(1, Math.min(RANGE_IN_FLIGHT, FrequencyMaterialConfig.workerThreads() * 2));
-            while (scan.next < scan.seeds.size() && scan.inFlight < limit && System.nanoTime() - started < RANGE_BUDGET_NANOS) {
-                int index = scan.next;
-                var seed = scan.seeds.get(index);
-                scan.next++;
-                scan.inFlight++;
-                try {
-                    if (!FrequencyApi.get(level).isVisualEndpointRegistered(seed.emitter()) || !seed.emitter().isEmitting() || !seed.signal().equals(seed.emitter().signal())) {
-                        view.invalidate("transmitter-change");
-                        break;
-                    }
-                    boolean accepted = FrequencyApi.get(level).scheduleVisualReception(seed.signal(), seed.emitter().motionSnapshot(level), scan.receiver.motionSnapshot(level), scan.center, scan.bandwidth, scan.skirt, RANGE, () -> scan.obsolete, result -> {
-                        if (scan.obsolete) return;
-                        if (view.receiver() != scan.receiver || !FrequencyApi.get(level).isVisualEndpointRegistered(seed.emitter()) || !seed.emitter().isEmitting() || !seed.signal().equals(seed.emitter().signal())) view.invalidate("transmitter-change");
-                        else scan.accept(index, result);
-                    });
-                    if (!accepted) {
-                        scan.next--;
-                        scan.inFlight--;
-                        break;
-                    }
-                } catch (RuntimeException exception) {
-                    if (!scan.obsolete) scan.accept(index, null);
-                }
-                if (scan.obsolete) break;
-            }
-
-            if (scan.obsolete) continue;
-            boolean finished = scan.completed == scan.seeds.size();
-            if (finished || level.getGameTime() - scan.lastReply >= RANGE_REPLY_TICKS) {
-                int end = scan.published;
-                while (end < scan.ready.length && end - scan.published < TRACES_PER_REPLY && scan.ready[end]) end++;
-                if (end > scan.published || scan.ready.length == 0) {
-                    PacketDistributor.sendToPlayer(view.player, new Reply(view.pos, OK, scan.matching, scan.generation, scan.published, scan.ready.length, scan.traces.subList(scan.published, end), anchor(level, scan.receiver)));
-                    scan.published = end;
-                    scan.lastReply = level.getGameTime();
-                }
-            }
-            if (finished && scan.published == scan.ready.length) view.pathScan = null;
         }
     }
 
@@ -711,12 +630,9 @@ public final class FrequencySignalVisualization {
         long rangeGeneration;
         long pathGeneration;
         boolean pathRequestPending;
-        PathScan pathScan;
 
         void retirePaths() {
             pathRequestPending = false;
-            if (pathScan != null) pathScan.obsolete = true;
-            pathScan = null;
         }
 
         ViewWatch(ServerPlayer player, ServerLevel level, BlockPos pos, boolean range, double minimumAmplitude) {
@@ -808,7 +724,6 @@ public final class FrequencySignalVisualization {
         if (!(event.getLevel() instanceof ServerLevel level)) return;
         tickViews(level);
         long started = System.nanoTime();
-        tickPathScans(level, started);
         if (RANGE_SCANS.isEmpty()) return;
         var iterator = RANGE_SCANS.entrySet().iterator();
         while (iterator.hasNext()) {
@@ -1276,9 +1191,14 @@ public final class FrequencySignalVisualization {
         return batch.isReceivable(index) ? Status.RECEIVABLE : Status.INTERFERED;
     }
 
-    public record PathView(Vec3 transmitter, Vec3 receiver, double combinedAmplitude, boolean completeWithinSearch, List<FrequencyEngine.VisualPath> paths) {
+    public record PathView(Vec3 transmitter, Vec3 receiver, double combinedAmplitude, boolean completeWithinSearch, List<FrequencyEngine.VisualPath> paths, int enginePaths, String capture) {
+        public PathView(Vec3 transmitter, Vec3 receiver, double combinedAmplitude, boolean completeWithinSearch, List<FrequencyEngine.VisualPath> paths) {
+            this(transmitter, receiver, combinedAmplitude, completeWithinSearch, paths, -1, "not observed");
+        }
+
         public PathView {
-            if (paths.size() > 8) throw new IllegalArgumentException("Too many propagation arrivals");
+            if (paths.size() > 8 || enginePaths < -1 || enginePaths > 8) throw new IllegalArgumentException("Invalid propagation arrival count");
+            if (capture == null || capture.length() > 512) throw new IllegalArgumentException("Invalid propagation capture information");
             paths = List.copyOf(paths);
         }
     }
@@ -1327,6 +1247,8 @@ public final class FrequencySignalVisualization {
                     writePoint(buffer, view.receiver());
                     buffer.writeDouble(view.combinedAmplitude());
                     buffer.writeBoolean(view.completeWithinSearch());
+                    buffer.writeVarInt(view.enginePaths() + 1);
+                    buffer.writeUtf(view.capture(), 512);
                     buffer.writeVarInt(view.paths().size());
                     for (var arrival : view.paths()) {
                         buffer.writeVarInt(arrival.points().size());
@@ -1374,6 +1296,8 @@ public final class FrequencySignalVisualization {
                     Vec3 from = readPoint(buffer), to = readPoint(buffer);
                     double combined = buffer.readDouble();
                     boolean available = buffer.readBoolean();
+                    int enginePaths = buffer.readVarInt() - 1;
+                    String capture = buffer.readUtf(512);
                     int paths = buffer.readVarInt();
                     if (paths < 0 || paths > 8) throw new IllegalArgumentException("Invalid propagation path count");
                     var arrivals = new ArrayList<FrequencyEngine.VisualPath>(paths);
@@ -1384,7 +1308,7 @@ public final class FrequencySignalVisualization {
                         for (int k = 0; k < count; k++) points.add(readPoint(buffer));
                         arrivals.add(new FrequencyEngine.VisualPath(points, buffer.readDouble(), buffer.readDouble(), buffer.readDouble(), buffer.readDouble(), buffer.readUnsignedByte()));
                     }
-                    view = new PathView(from, to, combined, available, arrivals);
+                    view = new PathView(from, to, combined, available, arrivals, enginePaths, capture);
                 }
 
                 traces.add(new Trace(source, sourceAmplitude, centerFrequencyHz, bandwidthHz, inBandPowerFraction, amplitude, distance, sinr, statuses[state], view, mounted, anchor));

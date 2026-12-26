@@ -1,5 +1,7 @@
 package com.krimzik.spectra.math;
 
+import com.krimzik.spectra.api.RawWaveTrace;
+
 import org.jetbrains.annotations.ApiStatus;
 
 import java.util.Arrays;
@@ -164,12 +166,14 @@ public final class StationaryReflectionCache {
         return true;
     }
 
-    public static final class Paths {
-        private final double[] values;
+    public static class Paths {
+        final double[] values;
 
         private Paths(double[] values) { this.values = values; }
 
         public int size() { return values.length / 3; }
+
+        boolean observed() { return values.length == 0; }
 
         public void forEach(double speed, double phase, Arrival consumer) {
             for (int i = 0; i < values.length; i += 3)
@@ -184,6 +188,38 @@ public final class StationaryReflectionCache {
                 accumulator.add(values[i], frequency, values[i + 1] / speed, phase + values[i + 2]);
             var result = accumulator.result();
             return new WavePathSolver.Result(result.amplitude(), result.phaseRadians(), result.power(), result.paths());
+        }
+    }
+
+    private static final class ObservedPaths extends Paths {
+        private final RawWaveTrace.Geometry[] geometry;
+
+        private ObservedPaths(double[] values, RawWaveTrace.Geometry[] geometry) {
+            super(values);
+            this.geometry = geometry;
+        }
+
+        @Override
+        boolean observed() { return true; }
+
+        @Override
+        public void forEach(double speed, double phase, Arrival consumer) {
+            var raw = RawWaveTrace.current();
+            if (raw == null) {
+                super.forEach(speed, phase, consumer);
+                return;
+            }
+            for (int i = 0; i < values.length; i += 3) {
+                raw.offer(geometry[i / 3], raw.sampleHz(), values[i], values[i + 1] / speed, phase + values[i + 2]);
+                consumer.accept(values[i], values[i + 1] / speed, phase + values[i + 2]);
+            }
+        }
+
+        @Override
+        public WavePathSolver.Result combine(double frequency, double speed, double phase, double directAmplitude, double directDelay) {
+            var raw = RawWaveTrace.current();
+            if (raw != null) for (int i = 0; i < values.length; i += 3) raw.offer(geometry[i / 3], frequency, values[i], values[i + 1] / speed, phase + values[i + 2]);
+            return super.combine(frequency, speed, phase, directAmplitude, directDelay);
         }
     }
 
@@ -215,7 +251,7 @@ public final class StationaryReflectionCache {
             shard = shards[(hash ^ (hash >>> 16)) & (SHARDS - 1)];
             synchronized (shard) {
                 var found = shard.find(probe, promotions, true);
-                if (found != null) {
+                if (found != null && (found.observed() || RawWaveTrace.current() == null)) {
                     hits.increment();
                     return found;
                 }
@@ -265,52 +301,69 @@ public final class StationaryReflectionCache {
                 }
             }
         }
-        if (trace != null && trace.provesEmpty()) {
-            geometryEmptyHits.increment();
-        } else {
-            var medium = transmission.get();
-            if (trace == null) WavePathSolver.visitPreparedWithBounces(transmitter, receiver, 1.0, 1.0, amplitude, 0.0, maxPaths, maxBounces, surfaces, medium, 0.0, 0.0, arrivals);
-            else {
-                WavePathSolver.visitWithGeometryTrace(transmitter, receiver, amplitude, maxPaths, maxBounces, surfaces, medium, arrivals, trace, recording);
-                if (recording) {
-                    var frozen = trace.freeze();
-                    boolean compact = frozen.proofOnly();
-                    synchronized (geometryShard) {
-                        if (capturedGeneration == generation.get()) {
-                            if (compact && frozen.skipTrace()) {
-                                geometryShard.rememberUnresolved(geometryKey, surfaces);
-                            } else {
-                                var entries = compact ? geometryShard.emptyGeometries : geometryShard.geometries;
-                                var counter = compact ? emptyGeometryCount : geometryCount;
-                                int limit = compact ? MAX_EMPTY_GEOMETRY_ENTRIES : MAX_GEOMETRY_ENTRIES;
-                                if (!entries.containsKey(geometryKey)) {
-                                    boolean admitted = reserve(counter, limit);
-                                    if (!admitted && replaceGeometry && !entries.isEmpty()) {
-                                        var oldest = entries.keySet().iterator();
-                                        oldest.next(); oldest.remove();
-                                        admitted = true;
-                                    }
-                                    if (admitted) {
-                                        entries.put(geometryKey, frozen);
-                                        geometryRecorded.increment();
-                                        if (frozen.provesEmpty()) geometryEmptyRecorded.increment();
+        var raw = RawWaveTrace.current();
+        boolean observed = raw != null && raw.beginCacheGeometry();
+        if (observed) arrivals = raw.observeReflection(arrivals, 1.0);
+        RawWaveTrace.Geometry[] capturedGeometry = null;
+        try {
+            if (trace != null && trace.provesEmpty()) {
+                geometryEmptyHits.increment();
+            } else {
+                var medium = transmission.get();
+                if (trace == null) WavePathSolver.visitPreparedWithBounces(transmitter, receiver, 1.0, 1.0, amplitude, 0.0, maxPaths, maxBounces, surfaces, medium, 0.0, 0.0, arrivals);
+                else {
+                    WavePathSolver.visitWithGeometryTrace(transmitter, receiver, amplitude, maxPaths, maxBounces, surfaces, medium, arrivals, trace, recording);
+                    if (recording) {
+                        var frozen = trace.freeze();
+                        boolean compact = frozen.proofOnly();
+                        synchronized (geometryShard) {
+                            if (capturedGeneration == generation.get()) {
+                                if (compact && frozen.skipTrace()) {
+                                    geometryShard.rememberUnresolved(geometryKey, surfaces);
+                                } else {
+                                    var entries = compact ? geometryShard.emptyGeometries : geometryShard.geometries;
+                                    var counter = compact ? emptyGeometryCount : geometryCount;
+                                    int limit = compact ? MAX_EMPTY_GEOMETRY_ENTRIES : MAX_GEOMETRY_ENTRIES;
+                                    if (!entries.containsKey(geometryKey)) {
+                                        boolean admitted = reserve(counter, limit);
+                                        if (!admitted && replaceGeometry && !entries.isEmpty()) {
+                                            var oldest = entries.keySet().iterator();
+                                            oldest.next(); oldest.remove();
+                                            admitted = true;
+                                        }
+                                        if (admitted) {
+                                            entries.put(geometryKey, frozen);
+                                            geometryRecorded.increment();
+                                            if (frozen.provesEmpty()) geometryEmptyRecorded.increment();
+                                        }
                                     }
                                 }
                             }
                         }
+                    } else {
+                        geometryRejected.add(trace.rejectedCount());
+                        geometryReused.add(trace.reusedCount());
                     }
-                } else {
-                    geometryRejected.add(trace.rejectedCount());
-                    geometryReused.add(trace.reusedCount());
                 }
             }
-        }
 
-        var computed = count[0] == 0 ? EMPTY_PATHS : new Paths(count[0] == values.length ? values : Arrays.copyOf(values, count[0]));
+        } finally {
+            if (observed) {
+                capturedGeometry = raw.endCacheGeometry();
+            }
+        }
+        var selected = count[0] == 0 || count[0] == values.length ? values : Arrays.copyOf(values, count[0]);
+        var computed = count[0] == 0 ? EMPTY_PATHS : capturedGeometry != null ? new ObservedPaths(selected, capturedGeometry.length == count[0] / 3 ? capturedGeometry : new RawWaveTrace.Geometry[count[0] / 3]) : new Paths(selected);
         synchronized (shard) {
             if (capturedGeneration != generation.get()) return computed;
             var found = shard.find(key, promotions, false);
-            if (found != null) return found;
+            if (found != null) {
+                if (!found.observed() && computed.observed() && Arrays.equals(found.values, computed.values)) {
+                    shard.retained.put(key, computed);
+                    return computed;
+                }
+                return found;
+            }
             if (!reserve()) {
                 if (!shard.repeatedMiss(hash)) {
                     bypasses.increment();

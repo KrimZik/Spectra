@@ -10,6 +10,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class FrequencyBroadbandReceptionTest {
     @Test
+    void pathCountExcludesZeroAmplitudeArrivals() {
+        var paths = new FrequencyBroadbandReception.Paths();
+        paths.add(0.0, 0.01, 0.0);
+        paths.add(0.5, 0.02, 0.1);
+        paths.add(0.2, 0.03, 0.2);
+        assertEquals(2, paths.activeCount());
+    }
+
+    @Test
     void integrationWorkspacePreservesNestedSamplingAndRecoversAfterFailure() {
         var signal = new FrequencySignal(1000.0, 1.0, 0.0, 300.0, 200.0);
         var knots = new double[]{940.0, 1000.0, 1060.0};

@@ -1,5 +1,7 @@
 package com.krimzik.spectra.api.material;
 
+import com.krimzik.spectra.api.RawWaveTrace;
+
 import com.krimzik.spectra.api.motion.StructureMotionField;
 import com.krimzik.spectra.math.FrequencyMath;
 import com.krimzik.spectra.math.FrequencyDoppler;
@@ -661,10 +663,15 @@ public final class MinecraftJointWavePath implements FrequencyMaterialAttenuatio
             }
 
             if (!geometry.current() || reuseDirect && rejectedCandidate) return null;
+            var raw = RawWaveTrace.current();
+            if (raw != null && reuseDirect) for (int i = 0; i < acceptedCount; i++) {
+                var path = accepted[i];
+                raw.offer(RawWaveTrace.geometry(path.crossingCount(), path::x, path::y, path::z, path::reflection), frequency, path.amplitude(sourceAmplitude), path.delaySeconds(), path.phaseOffset(phase));
+            }
             if (key != null) {
                 double[] values = new double[acceptedCount * 3];
                 for (int i = 0; i < acceptedCount; i++) recordArrival(values, i, accepted[i], sourceAmplitude);
-                cache.put(key, new StationaryJointPathCache.Paths[]{StationaryJointPathCache.Paths.of(values, acceptedCount)});
+                cache.put(key, new StationaryJointPathCache.Paths[]{StationaryJointPathCache.Paths.of(values, acceptedCount, rawGeometry(accepted, acceptedCount))});
             }
             return WavePathSolver.finishReception(arrivals);
         } finally {
@@ -723,10 +730,12 @@ public final class MinecraftJointWavePath implements FrequencyMaterialAttenuatio
                 if (key != null) {
                     double[] values = new double[selected.count * 3];
                     for (int i = 0; i < selected.count; i++) recordArrival(values, i, selected.results[i], sourceAmplitude);
-                    cache.put(key, new StationaryJointPathCache.Paths[]{StationaryJointPathCache.Paths.of(values, selected.count)});
+                    cache.put(key, new StationaryJointPathCache.Paths[]{StationaryJointPathCache.Paths.of(values, selected.count, rawGeometry(selected.results, selected.count))});
                 }
                 for (int i = 0; i < selected.count; i++) {
                     var result = selected.results[i];
+                    var raw = RawWaveTrace.current();
+                    if (raw != null) raw.offer(RawWaveTrace.geometry(result.crossingCount(), result::x, result::y, result::z, result::reflection), frequency, result.amplitude(sourceAmplitude), result.delaySeconds(), result.phaseOffset(phase));
                     consumer.accept(frequency, result.amplitude(sourceAmplitude), result.delaySeconds(), result.phaseOffset(phase));
                 }
                 return true;
@@ -813,20 +822,34 @@ public final class MinecraftJointWavePath implements FrequencyMaterialAttenuatio
             if (key != null) {
                 double[] values = new double[selected.count * 3];
                 for (int i = 0; i < selected.count; i++) recordArrival(values, i, selected.results[i], sourceAmplitude);
-                cache.put(key, new StationaryJointPathCache.Paths[]{StationaryJointPathCache.Paths.of(values, selected.count)});
+                cache.put(key, new StationaryJointPathCache.Paths[]{StationaryJointPathCache.Paths.of(values, selected.count, rawGeometry(selected.results, selected.count))});
             }
             for (int i = 0; i < selected.count; i++) {
                 var result = selected.results[i];
                 double shifted = moving ? result.receivedFrequencyHz() : frequency;
                 if (matches.test(shifted)) {
                     if (physical != null) physical.accept(result);
-                    else consumer.accept(shifted, result.amplitude(sourceAmplitude), result.delaySeconds(), result.phaseOffset(phase));
+                    else {
+                        var raw = RawWaveTrace.current();
+                        if (raw != null) raw.offer(RawWaveTrace.geometry(result.crossingCount(), result::x, result::y, result::z, result::reflection), shifted, result.amplitude(sourceAmplitude), result.delaySeconds(), result.phaseOffset(phase));
+                        consumer.accept(shifted, result.amplitude(sourceAmplitude), result.delaySeconds(), result.phaseOffset(phase));
+                    }
                 }
             }
             return true;
         } finally {
             if (scratch != null) scratch.clear();
         }
+    }
+
+    private static RawWaveTrace.Geometry[] rawGeometry(Result[] paths, int count) {
+        if (RawWaveTrace.current() == null) return null;
+        var geometry = new RawWaveTrace.Geometry[count];
+        for (int i = 0; i < count; i++) {
+            var path = paths[i];
+            geometry[i] = RawWaveTrace.geometry(path.crossingCount(), path::x, path::y, path::z, path::reflection);
+        }
+        return geometry;
     }
 
     private static void visitReflectionSeeds(WavePathSolver.PreparedSurfaces surfaces, Vec3 source, Vec3 receiver, double frequency, double referenceSpeed, double sourceAmplitude, double phase, int maxPaths, int maxBounces, WavePathSolver.PathArrivalConsumer consumer) {
@@ -1231,6 +1254,8 @@ public final class MinecraftJointWavePath implements FrequencyMaterialAttenuatio
         else outputs.clear();
         if (surfaces == null || surfaces.surfaceCount() == 0 || !geometry.ships.isEmpty() || !geometry.current() || !geometry.contains(source)) return 0;
         if (!(frequency > 0.0 && Double.isFinite(frequency) && referenceSpeed > 0.0 && Double.isFinite(referenceSpeed) && sourceAmplitude > 0.0 && Double.isFinite(sourceAmplitude) && Double.isFinite(phase)) || maxPaths < 2 || maxPaths > 8 || maxBounces < 1 || maxBounces > WavePathSolver.MAX_REFLECTION_BOUNCES) throw new IllegalArgumentException("Invalid joint path parameters");
+        var rawGroup = RawWaveTrace.group();
+        RawWaveTrace.Geometry[][] rawGeometry = rawGroup == null ? null : new RawWaveTrace.Geometry[receivers.length][];
         var timing = WavePathSolver.currentSearchProfile();
         long receptionAllocated = timing == null ? -1L : timing.beginJointReceptionAllocation();
         if (receptionBatch == null) receptionBatch = new ReceptionBatchWorkspace();
@@ -1249,7 +1274,9 @@ public final class MinecraftJointWavePath implements FrequencyMaterialAttenuatio
             try {
                 for (int i = 0; i < receivers.length; i++) {
                     batch.sums[i].add(directAmplitudes[i], frequency, directDelays[i], phase);
-                    cached[i].addTo(batch.sums[i], frequency, phase);
+                    try (var ignored = rawGroup == null ? null : rawGroup.lane(i)) {
+                        cached[i].addTo(batch.sums[i], frequency, phase);
+                    }
                     WavePathSolver.finishReception(batch.sums[i], outputs, i);
                 }
                 if (!geometry.current()) outputs.clear();
@@ -1275,13 +1302,18 @@ public final class MinecraftJointWavePath implements FrequencyMaterialAttenuatio
                         continue;
                     }
                     if (cache == null) continue;
-                    var paths = cache.lookupSingle(singleLookup, scope, source, receivers[i], frequency, referenceSpeed, sourceAmplitude, true, maxPaths, maxBounces, StationaryJointPathCache.Route.SPECTRAL);
+                    StationaryJointPathCache.Paths[] paths;
+                    try (var ignored = rawGroup == null ? null : rawGroup.lane(i)) {
+                        paths = cache.lookupSingle(singleLookup, scope, source, receivers[i], frequency, referenceSpeed, sourceAmplitude, true, maxPaths, maxBounces, StationaryJointPathCache.Route.SPECTRAL);
+                    }
                     batch.spectralKeys[i] = singleLookup.takeMissedKey();
                     if (paths != null) {
                         batch.rejected[i] = true;
                         unresolved--;
                         if (!StationaryJointPathCache.slabRejected(paths)) {
-                            paths[0].visit(frequency, phase, selections[i]::acceptSpectral);
+                            try (var ignored = rawGroup == null ? null : rawGroup.lane(i)) {
+                                paths[0].visit(frequency, phase, selections[i]::acceptSpectral);
+                            }
                             complete[i] = true;
                         }
                     }
@@ -1340,9 +1372,18 @@ public final class MinecraftJointWavePath implements FrequencyMaterialAttenuatio
                     }
 
                     if (!duplicate) {
+                        var raw = rawGroup == null ? null : rawGroup.trace(i);
+                        RawWaveTrace.Geometry captured = raw == null ? null : RawWaveTrace.geometry(candidate.crossingCount(), candidate::x, candidate::y, candidate::z, candidate::reflection);
+                        if (raw != null) raw.offer(captured, frequency, candidate.amplitude(sourceAmplitude), candidate.delaySeconds(), candidate.phaseOffset(phase));
                         if (spectral) selections[i].acceptSpectral(frequency, candidate.amplitude(sourceAmplitude), candidate.delaySeconds(), candidate.phaseOffset(phase));
                         else candidate.addTo(batch.sums[i], sourceAmplitude, frequency, phase);
-                        if (key != null || spectral && batch.spectralKeys[i] != null) recordArrival(batch.cachedArrivals[i], batch.cachedCounts[i]++, candidate, sourceAmplitude);
+                        if (key != null || spectral && batch.spectralKeys[i] != null) {
+                            if (raw != null) {
+                                if (rawGeometry[i] == null) rawGeometry[i] = new RawWaveTrace.Geometry[maxPaths - 1];
+                                rawGeometry[i][batch.cachedCounts[i]] = captured;
+                            }
+                            recordArrival(batch.cachedArrivals[i], batch.cachedCounts[i]++, candidate, sourceAmplitude);
+                        }
                     }
                     if (profile != null) profile.accumulationNanos += System.nanoTime() - accumulationStarted;
                 }
@@ -1357,7 +1398,7 @@ public final class MinecraftJointWavePath implements FrequencyMaterialAttenuatio
                 if (spectral) {
                     complete[i] = true;
                     var spectralKey = batch.spectralKeys[i];
-                    if (spectralKey != null) cache.put(spectralKey, new StationaryJointPathCache.Paths[]{StationaryJointPathCache.Paths.of(batch.cachedArrivals[i], batch.cachedCounts[i])});
+                    if (spectralKey != null) cache.put(spectralKey, new StationaryJointPathCache.Paths[]{StationaryJointPathCache.Paths.of(batch.cachedArrivals[i], batch.cachedCounts[i], rawGeometry == null ? null : rawGeometry[i])});
                 } else WavePathSolver.finishReception(batch.sums[i], outputs, i);
             }
             if (key != null) {
@@ -1370,7 +1411,7 @@ public final class MinecraftJointWavePath implements FrequencyMaterialAttenuatio
                     }
                 }
                 if (allLanesComplete) {
-                    for (int i = 0; i < receivers.length; i++) paths[i] = StationaryJointPathCache.Paths.of(batch.cachedArrivals[i], batch.cachedCounts[i]);
+                    for (int i = 0; i < receivers.length; i++) paths[i] = StationaryJointPathCache.Paths.of(batch.cachedArrivals[i], batch.cachedCounts[i], rawGeometry == null ? null : rawGeometry[i]);
                     cache.put(key, paths);
                 }
             }

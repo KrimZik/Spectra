@@ -14,6 +14,7 @@ public final class FrequencyReceptionBatch {
         FrequencyEmitter emitter();
         FrequencySignal signal();
         double distanceSquared();
+        default Vec3 position() { return null; }
     }
 
     private final FrequencyReceiver receiver;
@@ -29,6 +30,7 @@ public final class FrequencyReceptionBatch {
     private final double[] travelTimes;
     private final double[] receivedPhases;
     private final FrequencySpectralReception.Wave[] receivedWaves;
+    private final RawWaveTrace.Snapshot[] rawPaths;
     private final int[] visibleSlots;
     private final int offset;
     private final FrequencyReceptionQuality quality;
@@ -46,6 +48,11 @@ public final class FrequencyReceptionBatch {
     }
 
     FrequencyReceptionBatch(FrequencyReceiver receiver, long capturedTick, Vec3 receiverPosition, double frequencyHz, double bandwidthHz, double skirtHz, FrequencyReceptionRequirements requirements, List<? extends Candidate> candidates, double[] amplitudes, double[] travelTimes, double[] receivedPhases, FrequencySpectralReception.Wave[] receivedWaves, int offset) {
+        this(receiver, capturedTick, receiverPosition, frequencyHz, bandwidthHz, skirtHz, requirements, candidates, amplitudes, travelTimes, receivedPhases, receivedWaves, offset, null);
+    }
+
+    FrequencyReceptionBatch(FrequencyReceiver receiver, long capturedTick, Vec3 receiverPosition, double frequencyHz, double bandwidthHz, double skirtHz, FrequencyReceptionRequirements requirements, List<? extends Candidate> candidates, double[] amplitudes, double[] travelTimes, double[] receivedPhases, FrequencySpectralReception.Wave[] receivedWaves, int offset, RawWaveTrace.Snapshot[] rawPaths) {
+        this.rawPaths = rawPaths;
         this.receiver = Objects.requireNonNull(receiver);
         this.capturedTick = capturedTick;
         this.capturedReceiverPosition = Objects.requireNonNull(receiverPosition);
@@ -140,6 +147,29 @@ public final class FrequencyReceptionBatch {
 
     public FrequencySignal signal(int index) {
         return candidates.get(candidateIndex(index)).signal();
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public Vec3 capturedEmitterPosition(int index) { return candidates.get(candidateIndex(index)).position(); }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public List<FrequencyEngine.VisualPath> rawPaths(int index) {
+        var raw = rawPaths == null ? null : rawPaths[slot(index)];
+        return raw == null ? List.of() : raw.paths();
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public int rawEnginePathCount(int index) {
+        var wave = wave(index);
+        if (wave != null) return wave.components().size();
+        var raw = rawPaths == null ? null : rawPaths[slot(index)];
+        return raw == null ? -1 : raw.enginePaths();
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public String rawCaptureInfo(int index) {
+        var raw = rawPaths == null ? null : rawPaths[slot(index)];
+        return raw == null ? "not observed" : raw.capture();
     }
 
     public double distanceSquaredMeters(int index) {

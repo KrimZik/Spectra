@@ -187,7 +187,7 @@ public final class SpectraSignalClient {
 
         message((snapshot.receiverAnchor() != null && snapshot.receiverAnchor().mounted() ? "Mounted receiver" : "Receiver " + (snapshot.receiverAnchor() == null ? snapshot.receiverPos() : snapshot.receiverAnchor().block()).toShortString()) + ", matching signals " + snapshot.matchingSignals() + ", visible transmitters " + snapshot.traces().size() + ".");
         for (Trace trace : snapshot.traces()) {
-            message(String.format(Locale.ROOT, "TX %s: %s | %.1f m | %.3f MHz / %.0f Hz band | direct in-band %.1f%% | received %.5g | SINR %.2f dB%s", (trace.mounted() ? "mounted " : "") + trace.transmitter().toShortString(), trace.status(), trace.distanceMeters(), trace.centerFrequencyHz() * 1.0e-6, trace.bandwidthHz(), trace.inBandPowerFraction() * 100.0, trace.amplitude(), trace.sinrDb(), trace.pathView() != null && trace.pathView().completeWithinSearch() ? "" : " | geometry unavailable or refreshing"));
+            message(String.format(Locale.ROOT, "TX %s: %s | %.1f m | %.3f MHz / %.0f Hz band | direct in-band %.1f%% | received %.5g | SINR %.2f dB%s", (trace.mounted() ? "mounted " : "") + trace.transmitter().toShortString(), trace.status(), trace.distanceMeters(), trace.centerFrequencyHz() * 1.0e-6, trace.bandwidthHz(), trace.inBandPowerFraction() * 100.0, trace.amplitude(), trace.sinrDb(), trace.pathView() != null && trace.pathView().completeWithinSearch() && !trace.pathView().paths().isEmpty() ? "" : " | geometry unavailable"));
         }
 
         if (snapshot.traces().size() == 1) {
@@ -203,16 +203,18 @@ public final class SpectraSignalClient {
             return 0;
         }
 
-        Trace trace = snapshot.traces().getFirst();
-        var view = trace.pathView();
-        if (view == null || !view.completeWithinSearch()) {
-            message("Propagation geometry unavailable or refreshing.");
-            return 0;
-        }
+        for (Trace trace : snapshot.traces()) {
+            var view = trace.pathView();
+            if (view == null || !view.completeWithinSearch()) {
+                message("TX " + trace.transmitter().toShortString() + ": propagation geometry unavailable or refreshing.");
+                continue;
+            }
 
-        message(String.format(Locale.ROOT, "Current path sample: combined %.5g | %d arrivals%s", view.combinedAmplitude(), view.paths().size(), trace.bandwidthHz() > 0.0 ? " | center-frequency geometry; combined band-integrated" : ""));
-        for (var arrival : view.paths()) {
-            message(String.format(Locale.ROOT, "Path %s: amplitude %.5g | %.6f MHz | delay %.5g s | phase %.3f rad", pathLabel(arrival.interactions()), arrival.amplitude(), arrival.frequencyHz() * 1.0e-6, arrival.delaySeconds(), arrival.phaseRadians()));
+            message(String.format(Locale.ROOT, "TX %s | engine result %.5g | %s engine paths | %d recorded paths%s", trace.transmitter().toShortString(), view.combinedAmplitude(), view.enginePaths() < 0 ? "unknown" : Integer.toString(view.enginePaths()), view.paths().size(), trace.bandwidthHz() > 0.0 ? " | center-frequency geometry; combined band-integrated" : ""));
+            message("Capture: " + view.capture());
+            for (var arrival : view.paths()) {
+                message(String.format(Locale.ROOT, "Path %s: amplitude %.5g | %.6f MHz | delay %.5g s | phase %.3f rad", pathLabel(arrival.interactions()), arrival.amplitude(), arrival.frequencyHz() * 1.0e-6, arrival.delaySeconds(), arrival.phaseRadians()));
+            }
         }
         return 1;
     }
@@ -396,7 +398,6 @@ public final class SpectraSignalClient {
         VertexConsumer consumer = buffers.getBuffer(RenderType.lines());
         pose.pushPose();
         pose.translate(-camera.x, -camera.y, -camera.z);
-        float time = (mc.level.getGameTime() + partialTick) / 20.0f;
         double strongest = 0.0;
         for (Trace trace : snapshot.traces()) {
             var view = trace.pathView();
@@ -408,47 +409,25 @@ public final class SpectraSignalClient {
         for (Trace trace : snapshot.traces()) {
             Endpoint transmitterEndpoint = trace.anchor() == null ? endpoint(mc.level, trace.transmitter(), partialTick) : endpoint(mc.level, trace.anchor(), partialTick);
             if (transmitterEndpoint != null) renderMarker(pose, consumer, transmitterEndpoint, color(trace.status()));
-            renderPaths(pose, consumer, trace, transmitterEndpoint, receiverEndpoint, strongest, time);
+            renderPaths(pose, consumer, trace, strongest);
         }
 
         pose.popPose();
         buffers.endBatch(RenderType.lines());
     }
 
-    private static void renderPaths(PoseStack pose, VertexConsumer consumer, Trace trace, Endpoint transmitter, Endpoint receiver, double strongest, float time) {
+    private static void renderPaths(PoseStack pose, VertexConsumer consumer, Trace trace, double strongest) {
         var view = trace.pathView();
         if (view == null || !view.completeWithinSearch()) return;
         for (var arrival : view.paths()) {
-            Vec3 from = transmitter == null ? view.transmitter() : transmitter.world(), to = receiver == null ? view.receiver() : receiver.world();
             float strength = FrequencySignalVisualization.relativeStrength(arrival.amplitude(), strongest);
             float[] color = {Math.min(1.0f, 2.0f * (1.0f - strength)), Math.min(1.0f, 2.0f * strength), 0.15f};
-            double total = 0.0;
-            Vec3 previous = from;
+            Vec3 previous = view.transmitter();
             for (Vec3 point : arrival.points()) {
                 line(pose, consumer, previous, point, color, 1.0f, 1.0f);
-                total += previous.distanceTo(point);
                 previous = point;
             }
-            line(pose, consumer, previous, to, color, 1.0f, 1.0f);
-            total += previous.distanceTo(to);
-            if (total > 0.0) {
-                double distance = ((time * 0.55) % 1.0 + 1.0) % 1.0 * total;
-                Vec3 point = to;
-                previous = from;
-                for (int i = 0; i <= arrival.points().size(); i++) {
-                    Vec3 next = i == arrival.points().size() ? to : arrival.points().get(i);
-                    double length = previous.distanceTo(next);
-                    if (length > 0.0 && distance <= length) {
-                        point = previous.lerp(next, distance / length);
-                        break;
-                    }
-
-                    distance -= length;
-                    previous = next;
-                }
-                double size = 0.065;
-                LevelRenderer.renderLineBox(pose, consumer, new AABB(point.x - size, point.y - size, point.z - size, point.x + size, point.y + size, point.z + size), color[0], color[1], color[2], 1.0f);
-            }
+            line(pose, consumer, previous, view.receiver(), color, 1.0f, 1.0f);
         }
     }
 
