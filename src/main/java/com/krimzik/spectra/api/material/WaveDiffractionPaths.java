@@ -449,8 +449,7 @@ final class WaveDiffractionPaths {
             double received = unattenuated * FrequencyMaterialAttenuation.waveAmplitudeFactor(loss);
             double delay = motion == null ? distance / speed : motion.delay, offset = phase + (coefficient < 0.0 ? Math.PI : 0.0) + WavePathGeometry.knifeEdgeShadowPhaseOffsetRadians(parameter);
             if (!(received > selection.minimumAmplitude() && Double.isFinite(received) && Double.isFinite(frequency * delay) && Double.isFinite(offset))) continue;
-            if (motion == null) selection.accept(received, delay, offset);
-            else selection.acceptSpectral(motion.shifted, received, delay, offset);
+            selection.acceptMixed(motion == null ? selection.carrierFrequency() : motion.shifted, received, delay, offset, bounce, bend, reverse);
             workspace.offered++;
         }
     }
@@ -546,7 +545,7 @@ final class WaveDiffractionPaths {
                 if (spectral == null) arrivals.accept(worldBend, received, FrequencyPropagation.travelTimeSeconds(distance, speed), offset);
                 else {
                     double delay = velocity == null ? movingDelay(speed, spectral.source(), worldBend, first, second) : movingEdgeDelay(speed, spectral.source(), spectral.receiver(), worldBend, velocity);
-                    if (Double.isFinite(frequency * delay)) spectral.selection().acceptSpectral(shifted, received, delay, offset);
+                    if (Double.isFinite(frequency * delay)) spectral.selection().acceptEdge(shifted, received, delay, offset, worldBend);
                 }
             }
         }
@@ -630,7 +629,7 @@ final class WaveDiffractionPaths {
             if (received > cutoff) {
                 double offset = phase + WavePathGeometry.knifeEdgeShadowPhaseOffsetRadians(parameter);
                 double delay = movingDelay(speed, spectral.source(), bend, first, second);
-                if (Double.isFinite(frequency * delay)) spectral.selection().acceptSpectral(shifted, received, delay, offset);
+                if (Double.isFinite(frequency * delay)) spectral.selection().acceptEdge(shifted, received, delay, offset, bend);
             }
         }
     }

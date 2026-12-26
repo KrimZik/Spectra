@@ -10,6 +10,7 @@ import dev.ryanhcode.sable.companion.math.Pose3d;
 import com.krimzik.spectra.api.FrequencyEngine;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import org.mockito.MockedStatic;
@@ -29,6 +30,45 @@ class FrequencySignalVisualizationTest {
         var path = new FrequencyEngine.VisualPath(List.of(new Vec3(1, 2, 3), new Vec3(2, 2, 4)), 0.2, 915_000_000.0, 0.01, 0.5);
         var view = new FrequencySignalVisualization.PathView(Vec3.ZERO, new Vec3(5, 2, 8), 0.2, true, List.of(path));
         return new FrequencySignalVisualization.Trace(pos, 1.0, 915_000_000.0, 20_000.0, 0.5, 0.2, 5.0, 15.0, FrequencySignalVisualization.Status.RECEIVABLE, view);
+    }
+
+    @Test
+    void mountedAimAndRegisteredSceneFreshness() {
+        var eye = Vec3.ZERO;
+        var look = new Vec3(1, 0, 0);
+        assertEquals(5.0, FrequencySignalVisualization.mountedTargetDistance(eye, look, new Vec3(5, 0.5, 0)));
+        assertEquals(Double.POSITIVE_INFINITY, FrequencySignalVisualization.mountedTargetDistance(eye, look, new Vec3(5, 1, 0)));
+        assertEquals(Double.POSITIVE_INFINITY, FrequencySignalVisualization.mountedTargetDistance(eye, look, new Vec3(9, 0, 0)));
+        assertEquals(Double.POSITIVE_INFINITY, FrequencySignalVisualization.mountedTargetDistance(eye, look, new Vec3(-1, 0, 0)));
+        var scene = new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, true, 1, 4, List.of(), 1L, true, 2);
+        assertEquals("registered-structure-change", scene.changeReason(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, true, 1, 4, List.of(), 2L, true, 2), 0.01));
+        assertEquals("propagation-settings", scene.changeReason(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, true, 1, 4, List.of(), 1L, false, 2), 0.01));
+        assertEquals("propagation-settings", scene.changeReason(new FrequencySignalVisualization.RangeScene(Vec3.ZERO, true, true, true, 1, 4, List.of(), 1L, true, 1), 0.01));
+    }
+
+    @Test
+    void movingRegisteredRangeRetainsSamplesUntilRefreshed() {
+        var level = mock(ServerLevel.class);
+        var origin = new Vec3(4, 64, 8);
+        var initial = new FrequencySignalVisualization.RangeScene(origin, true, true, true, 1, 4, List.of(), 1L, true, 2);
+        var signal = new FrequencySignal(915_000_127.0, 1.0, 0.0, 299_792_458.0);
+        var scan = new FrequencySignalVisualization.RangeScan(null, level, BlockPos.ZERO, signal, 0.01, origin, null, true, initial);
+        var first = scan.queue.claim();
+        assertNotNull(first);
+        assertTrue(scan.queue.finish(first));
+        scan.acceptSample(first.index, FrequencySignalVisualization.SAMPLE_ABOVE);
+        var inFlight = scan.queue.claim();
+        var moved = origin.add(2, 0, 3);
+        var updated = new FrequencySignalVisualization.RangeScene(moved, true, true, true, 1, 4, List.of(), 2L, true, 2);
+        assertTrue(FrequencySignalVisualization.rollingRangeChange(initial.changeReason(updated, 0.01)));
+        assertTrue(scan.refreshScene(updated, 0.01, initial.changeReason(updated, 0.01)) > 0);
+        assertEquals(moved, scan.origin);
+        assertEquals(moved.add(1, 0, 0), scan.targets[0]);
+        assertEquals(FrequencySignalVisualization.SAMPLE_ABOVE | FrequencySignalVisualization.SAMPLE_REFRESHING, scan.displaySamples()[0]);
+        assertTrue(scan.queue.finish(inFlight));
+        assertTrue(scan.queue.refreshing(inFlight.index));
+        assertFalse(scan.finished());
+        assertFalse(FrequencySignalVisualization.rollingRangeChange("propagation-settings"));
     }
 
     @Test

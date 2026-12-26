@@ -57,6 +57,10 @@ public final class FrequencyDevReceiver {
         return candidate instanceof TestBlockEntity;
     }
 
+    static boolean isDevEndpoint(FrequencyReceiver receiver) {
+        return receiver.sourceEndpoint() instanceof ProbeReceiver;
+    }
+
     static FrequencyReceiver receiverAt(ServerLevel level, BlockPos pos) {
         if (!level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) {
             return null;

@@ -376,19 +376,23 @@ final class FrequencyBroadbandReception {
     }
 
     static MovingResult evaluateMovingVariable(FrequencySignal signal, double frequency, double bandwidth, double skirt, double[] materialBreakpoints, MovingPathSampler sampler) {
+        return evaluateMovingVariable(signal, frequency, bandwidth, skirt, materialBreakpoints, sampler, false);
+    }
+
+    static MovingResult evaluateMovingVariable(FrequencySignal signal, double frequency, double bandwidth, double skirt, double[] materialBreakpoints, MovingPathSampler sampler, boolean unfiltered) {
         if (!(signal.bandwidthHz() > 0.0)) throw new IllegalArgumentException("Expected a broadband signal");
         double carrier = signal.frequencyHz(), half = signal.bandwidthHz() * 0.5;
         var center = new MovingPaths();
         sampler.sample(carrier, center);
         if (!center.valid || center.count == 0) return new MovingResult(true, Double.NaN, Double.NaN, center);
-        var integrator = new VariableMovingIntegrator(signal, frequency, bandwidth, skirt, sampler);
+        var integrator = new VariableMovingIntegrator(signal, frequency, bandwidth, skirt, sampler, unfiltered);
         int knots = materialBreakpoints == null ? 0 : materialBreakpoints.length, movingKnots = center.materialBreakpoints == null ? 0 : center.materialBreakpoints.length;
         double[] limits = new double[9 + knots + movingKnots + center.count * 4];
         int size = 0;
         for (int i = 0; i <= 8; i++) limits[size++] = half * (i * 0.25 - 1.0);
         if (materialBreakpoints != null) for (double point : materialBreakpoints) if (point - carrier > -half && point - carrier < half) limits[size++] = point - carrier;
         if (center.materialBreakpoints != null) for (double point : center.materialBreakpoints) if (point - carrier > -half && point - carrier < half) limits[size++] = point - carrier;
-        for (int i = 0; i < center.count; i++) {
+        for (int i = 0; !unfiltered && i < center.count; i++) {
             double scale = center.frequencies[i] / carrier;
             double offset = frequency / scale - carrier, flat = bandwidth * 0.5 / scale, ramp = skirt / scale;
             double a = offset - flat - ramp, b = offset - flat, c = offset + flat, d = offset + flat + ramp;
@@ -416,6 +420,7 @@ final class FrequencyBroadbandReception {
     private static final class VariableMovingIntegrator {
         private final double carrier, width, frequency, bandwidth, skirt;
         private final MovingPathSampler sampler;
+        private final boolean unfiltered;
         private final MovingPaths sample = new MovingPaths();
         private final Paths group = new Paths();
         private final double[] limits = new double[4];
@@ -424,13 +429,14 @@ final class FrequencyBroadbandReception {
         private long topology;
         private boolean matched, invalid;
 
-        private VariableMovingIntegrator(FrequencySignal signal, double frequency, double bandwidth, double skirt, MovingPathSampler sampler) {
+        private VariableMovingIntegrator(FrequencySignal signal, double frequency, double bandwidth, double skirt, MovingPathSampler sampler, boolean unfiltered) {
             carrier = signal.frequencyHz();
             width = signal.bandwidthHz();
             this.frequency = frequency;
             this.bandwidth = bandwidth;
             this.skirt = skirt;
             this.sampler = sampler;
+            this.unfiltered = unfiltered;
         }
 
         private boolean sampleAt(double emitted) {
@@ -472,7 +478,7 @@ final class FrequencyBroadbandReception {
                     remaining &= ~(1 << i);
                     group.add(sample.amplitudes[i], sample.delays[i], sample.phases[i]);
                 }
-                double filterCenter = frequency / scale, filterWidth = bandwidth / scale, filterSkirt = skirt / scale;
+                double filterCenter = unfiltered ? carrier : frequency / scale, filterWidth = unfiltered ? width : bandwidth / scale, filterSkirt = unfiltered ? 0.0 : skirt / scale;
                 if (!(filterCenter > 0.0 && Double.isFinite(filterCenter) && Double.isFinite(filterWidth) && Double.isFinite(filterSkirt))) return Double.NaN;
                 double offset = filterCenter - carrier, flat = filterWidth * 0.5;
                 double low = Math.max(a, offset - flat - filterSkirt), high = Math.min(b, offset + flat + filterSkirt);

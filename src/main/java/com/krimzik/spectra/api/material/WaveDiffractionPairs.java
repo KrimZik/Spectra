@@ -668,7 +668,7 @@ final class WaveDiffractionPairs {
             if (!(Math.abs(correction) <= MAX_PARAXIAL_PHASE_CORRECTION)) return;
             double delay = FrequencyPropagation.travelTimeSeconds(distance, speed), offset = phase + Math.atan2(field[1], field[0]) + correction;
             if (!(received > selection.minimumAmplitude() && Double.isFinite(received) && Double.isFinite(frequency * delay) && Double.isFinite(offset))) return;
-            selection.accept(received, delay, offset);
+            selection.acceptPair(selection.carrierFrequency(), received, delay, offset, firstPoint, secondPoint, frame);
             workspace.offered++;
         }
 
@@ -736,8 +736,7 @@ final class WaveDiffractionPairs {
             double received = unattenuated * MaterialAttenuationMath.amplitudeFactor(loss);
             double time = moving ? motion.delay : FrequencyPropagation.travelTimeSeconds(distance, speed), offset = phase + Math.atan2(field[1], field[0]) + correction;
             if (!(received > selection.minimumAmplitude() && Double.isFinite(received) && Double.isFinite(frequency * time) && Double.isFinite(offset))) return;
-            if (moving) selection.acceptSpectral(motion.shifted, received, time, offset);
-            else selection.accept(received, time, offset);
+            selection.acceptPair(moving ? motion.shifted : selection.carrierFrequency(), received, time, offset, wa, wb, null);
             workspace.offered++;
         }
     }

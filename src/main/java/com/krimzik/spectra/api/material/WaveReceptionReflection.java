@@ -648,6 +648,19 @@ public final class WaveReceptionReflection {
             return forEachDiffractionComponent(new Vec3(transmitter.x(), transmitter.y(), transmitter.z()), new Vec3(receiver.x(), receiver.y(), receiver.z()), transmitter, receiver, carrier, maxPaths, refraction, matches, consumer, true);
         }
 
+        @FunctionalInterface
+        public interface VisualComponent {
+            void accept(List<Vec3> points, int interactions, double frequency, double amplitude, double delay, double phaseOffset);
+        }
+
+        public boolean forEachVisualDiffractionComponent(FrequencyMotionSnapshot transmitter, FrequencyMotionSnapshot receiver, FrequencySignal carrier, int maxPaths, boolean refraction, java.util.function.DoublePredicate matches, VisualComponent consumer) {
+            if (!diffraction || motionTick < 0 || transmitter == null || receiver == null || maxPaths <= 1 || carrier.bandwidthHz() != 0.0) return false;
+            var selection = new VisualWaveArrivalSelection();
+            if (!collectDiffractionComponents(new Vec3(transmitter.x(), transmitter.y(), transmitter.z()), new Vec3(receiver.x(), receiver.y(), receiver.z()), transmitter, receiver, carrier, maxPaths, refraction, matches, selection, true, true, maxDiffractionEdges > 1)) return false;
+            selection.forEachVisual(consumer);
+            return true;
+        }
+
         private boolean forEachDiffractionComponent(Vec3 transmitter, Vec3 receiver, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, FrequencySignal carrier, int maxPaths, boolean refraction, java.util.function.DoublePredicate matches, SpectralComponent consumer) {
             return forEachDiffractionComponent(transmitter, receiver, tx, rx, carrier, maxPaths, refraction, matches, consumer, false);
         }
@@ -679,7 +692,7 @@ public final class WaveReceptionReflection {
             if (surfaces == null) return false;
             var geometry = jointGeometry();
             if (!geometry.current() || !geometry.contains(transmitter) || !geometry.contains(receiver)) return false;
-            StationaryJointPathCache cache = !moving && includeDiffraction && allowJointFallback && !FrequencyMaterialRules.collectingMovingBand() ? MinecraftJointWavePath.jointCache(geometry, surfaces) : null;
+            StationaryJointPathCache cache = !(selection instanceof VisualWaveArrivalSelection) && !moving && includeDiffraction && allowJointFallback && !FrequencyMaterialRules.collectingMovingBand() ? MinecraftJointWavePath.jointCache(geometry, surfaces) : null;
             StationaryJointPathCache.Key missed = null;
             if (cache != null && cache.enabled()) {
                 var lookup = selection.diffractionLookup();
@@ -695,7 +708,7 @@ public final class WaveReceptionReflection {
             var speeds = FrequencyMaterialRules.captureRefractionSpeeds();
             boolean joint = refraction && speeds.configured() && mayRefract();
             if (surfaces.surfaceCount() > 0) {
-                if (joint && !JOINT_RECEPTION.get().visitSpectralCandidates(geometry, resolver, surfaces, transmitter, receiver, carrier.frequencyHz(), carrier.propagationSpeed(), carrier.amplitude(), carrier.phaseRadians(), maxPaths, maxBounces, tx, rx, moving, matches, selection::acceptSpectral)) {
+                if (joint && !(selection instanceof VisualWaveArrivalSelection visual ? JOINT_RECEPTION.get().visitPhysicalSpectralCandidates(geometry, resolver, surfaces, transmitter, receiver, carrier.frequencyHz(), carrier.propagationSpeed(), carrier.amplitude(), carrier.phaseRadians(), maxPaths, maxBounces, tx, rx, moving, matches, result -> visual.acceptJoint(result, moving ? result.receivedFrequencyHz() : carrier.frequencyHz(), result.amplitude(carrier.amplitude()), result.delaySeconds(), result.phaseOffset(carrier.phaseRadians()))) : JOINT_RECEPTION.get().visitSpectralCandidates(geometry, resolver, surfaces, transmitter, receiver, carrier.frequencyHz(), carrier.propagationSpeed(), carrier.amplitude(), carrier.phaseRadians(), maxPaths, maxBounces, tx, rx, moving, matches, selection::acceptSpectral))) {
                     if (!allowJointFallback || !geometry.current()) return false;
                     selection.reset(maxPaths, carrier.frequencyHz());
                     selection.profileJointFallback = true;
@@ -711,7 +724,9 @@ public final class WaveReceptionReflection {
         }
 
         private void collectNonJointReflection(WavePathSolver.PreparedSurfaces surfaces, Vec3 transmitter, Vec3 receiver, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, FrequencySignal carrier, int maxPaths, boolean moving, java.util.function.DoublePredicate matches, WaveArrivalSelection selection) {
-            if (moving) {
+            if (selection instanceof VisualWaveArrivalSelection visual) {
+                forEachSpectralReflection(surfaces, tx, rx, carrier, maxPaths, matches, visual::acceptReflection);
+            } else if (moving) {
                 forEachSpectralComponent(surfaces, tx, rx, carrier, maxPaths, matches, selection::acceptSpectral);
             } else if (!ships.isEmpty()) {
                 if (tx != null) forEachStationarySpectralComponent(surfaces, tx, rx, carrier, maxPaths, selection::acceptSpectral);
@@ -1009,7 +1024,7 @@ public final class WaveReceptionReflection {
                 int obstruction = legs.obstruction(from, to);
                 if (obstruction <= 0) return obstruction == 0 && geometry.current();
                 var frames = mixed == null || ships.isEmpty() ? null : crossFrameEdges();
-                boolean partialEligible = mixed != null && !stationaryShips && tx != null && rx != null && !FrequencySpectralReception.moving(tx) && !FrequencySpectralReception.moving(rx) && tx.x() == from.x() && tx.y() == from.y() && tx.z() == from.z() && rx.x() == to.x() && rx.y() == to.y() && rx.z() == to.z() && !FrequencyMaterialRules.collectingMovingBand() && !FrequencyMaterialAttenuation.profilingSnapshotPath() && matches.test(signal.frequencyHz());
+                boolean partialEligible = !(consumer instanceof VisualWaveArrivalSelection) && mixed != null && !stationaryShips && tx != null && rx != null && !FrequencySpectralReception.moving(tx) && !FrequencySpectralReception.moving(rx) && tx.x() == from.x() && tx.y() == from.y() && tx.z() == from.z() && rx.x() == to.x() && rx.y() == to.y() && rx.z() == to.z() && !FrequencyMaterialRules.collectingMovingBand() && !FrequencyMaterialAttenuation.profilingSnapshotPath() && matches.test(signal.frequencyHz());
                 PartialDiffraction partial = partialEligible ? partialDiffraction(geometry) : null;
                 if (mixed != null && !stationaryShips && consumer instanceof WaveArrivalSelection selection && selection.profilingPartialDiffraction) {
                     selection.profilePartialConsidered++;

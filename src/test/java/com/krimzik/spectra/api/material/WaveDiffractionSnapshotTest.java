@@ -1,6 +1,7 @@
 package com.krimzik.spectra.api.material;
 
 import com.krimzik.spectra.api.FrequencySignal;
+import com.krimzik.spectra.api.FrequencyEngine.VisualPath;
 import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
 import com.krimzik.spectra.math.WavePathGeometry;
 import com.krimzik.spectra.math.WaveMultipathMath;
@@ -79,6 +80,40 @@ class WaveDiffractionSnapshotTest {
         points.clear();
         assertTrue(capture.visitStationaryDiffractionCandidates(SOURCE, new Vec3(3.25, 70.5, 2.5), signal, (point, amplitude, delay, phase) -> points.add(point)));
         assertTrue(points.isEmpty());
+    }
+
+    @Test
+    void selectedVisualDiffractionMatchesReceptionArrivals() {
+        try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS)) {
+            config.when(FrequencyMaterialConfig::diffractionEnabled).thenReturn(true);
+            config.when(FrequencyMaterialConfig::maxDiffractionEdges).thenReturn(2);
+            var capture = capture(false, 0);
+            var signal = new FrequencySignal(FREQUENCY, 1.0, 0.3, SPEED);
+            var tx = new FrequencyMotionSnapshot(SOURCE.x, SOURCE.y, SOURCE.z, 0, 0, 0);
+            var rx = new FrequencyMotionSnapshot(RECEIVER.x, RECEIVER.y, RECEIVER.z, 0, 0, 0);
+            record Component(double frequency, double amplitude, double delay, double phase) {}
+            for (int limit : new int[]{2, 4, 8}) {
+                var normal = new ArrayList<Component>();
+                var visual = new ArrayList<Component>();
+                var interactions = new ArrayList<Integer>();
+                assertTrue(capture.forEachReceptionDiffractionComponent(tx, rx, signal, limit, false, ignored -> true, (f, a, d, phase) -> normal.add(new Component(f, a, d, phase))));
+                assertTrue(capture.forEachVisualDiffractionComponent(tx, rx, signal, limit, false, ignored -> true, (points, kinds, f, a, d, phase) -> {
+                    assertFalse(points.isEmpty());
+                    assertNotEquals(0, kinds);
+                    visual.add(new Component(f, a, d, phase));
+                    interactions.add(kinds);
+                }));
+                assertFalse(normal.isEmpty());
+                assertEquals(normal.size(), visual.size());
+                for (int i = 0; i < normal.size(); i++) {
+                    assertEquals(normal.get(i).frequency(), visual.get(i).frequency(), 1.0e-5);
+                    assertEquals(normal.get(i).amplitude(), visual.get(i).amplitude(), 1.0e-10);
+                    assertEquals(normal.get(i).delay(), visual.get(i).delay(), 1.0e-15);
+                    assertEquals(normal.get(i).phase(), visual.get(i).phase(), 1.0e-8);
+                }
+                if (limit == 8) assertTrue(interactions.stream().anyMatch(kinds -> (kinds & VisualPath.DIFFRACTION) != 0));
+            }
+        }
     }
 
     @Test

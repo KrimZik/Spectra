@@ -4,6 +4,8 @@ import com.krimzik.spectra.spectra;
 import com.krimzik.spectra.api.FrequencyApi;
 import com.krimzik.spectra.api.FrequencyEngine;
 import com.krimzik.spectra.api.TRx.FrequencyEmitter;
+import com.krimzik.spectra.api.TRx.FrequencyEndpoint;
+import com.krimzik.spectra.api.TRx.MountedFrequencyEndpoint;
 import com.krimzik.spectra.api.FrequencySpectralReception;
 import com.krimzik.spectra.api.FrequencySignal;
 import com.krimzik.spectra.api.material.FrequencySignalStrengthCurve;
@@ -123,8 +125,41 @@ public final class FrequencySignalVisualization {
         return FrequencySpace.distanceSquaredMeters(level, viewer, Vec3.atCenterOf(receiverPos)) <= (double) MAX_PLAYER_DISTANCE * MAX_PLAYER_DISTANCE;
     }
 
+    static double mountedTargetDistance(Vec3 eye, Vec3 look, Vec3 position) {
+        var delta = position.subtract(eye);
+        double along = delta.dot(look);
+        if (along < 0.0 || along > 8.0) return Double.POSITIVE_INFINITY;
+        double offset = Math.max(0.0, delta.lengthSqr() - along * along);
+        return offset <= 0.875 * 0.875 ? along : Double.POSITIVE_INFINITY;
+    }
+
+    private static FrequencyEndpoint selectMounted(ServerPlayer player, ServerLevel level, boolean receiver) {
+        var eyeLocal = player.getEyePosition();
+        var eye = FrequencySpace.worldPosition(level, eyeLocal);
+        var direction = player.getLookAngle();
+        var containing = SableCompanion.INSTANCE.getContaining(level, eyeLocal);
+        var look = containing == null ? direction.normalize() : containing.logicalPose().transformPosition(eyeLocal.add(direction)).subtract(eye).normalize();
+        FrequencyEndpoint[] selected = {null};
+        double[] nearest = {Double.POSITIVE_INFINITY};
+        FrequencyApi.get(level).forEachVisualMountedEndpoint(receiver, endpoint -> {
+            if (receiver ? !(endpoint instanceof FrequencyReceiver rx && FrequencyDevReceiver.isDevEndpoint(rx)) : !(endpoint instanceof FrequencyEmitter tx && FrequencyDevTransmitter.isDevEmitter(tx) && tx.isEmitting())) return;
+            var motion = endpoint.motionSnapshot(level);
+            double distance = mountedTargetDistance(eye, look, new Vec3(motion.x(), motion.y(), motion.z()));
+            if (distance < nearest[0]) {
+                selected[0] = endpoint;
+                nearest[0] = distance;
+            }
+        });
+        return selected[0];
+    }
+
+    private static Vec3 endpointWorld(ServerLevel level, FrequencyEndpoint endpoint) {
+        var motion = endpoint.motionSnapshot(level);
+        return new Vec3(motion.x(), motion.y(), motion.z());
+    }
+
     private static void registerPayloads(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("6");
+        var registrar = event.registrar("7");
         registrar.playToServer(StopQuery.TYPE, StopQuery.CODEC, (query, context) -> context.enqueueWork(() -> {
             if (context.player() instanceof ServerPlayer player) removeView(player.getUUID());
         }));
@@ -166,18 +201,20 @@ public final class FrequencySignalVisualization {
             sendError(player, pos, NOT_ALLOWED, 0);
             return;
         }
-        if (!withinViewerRange(level, player.position(), pos)) {
-            sendError(player, pos, TOO_FAR, 0);
-            return;
-        }
-
-        FrequencyReceiver receiver = loaded(level, pos) ? FrequencyDevReceiver.receiverAt(level, pos) : null;
+        ViewWatch view = watch(player, level, pos, false, 0.0, query.mounted());
+        if (view.mounted && view.endpoint == null) view.endpoint = selectMounted(player, level, true);
+        FrequencyReceiver receiver = view.receiver();
         if (receiver == null) {
             sendError(player, pos, INVALID_RECEIVER, 0);
+            removeView(player.getUUID());
+            return;
+        }
+        if (!view.withinRange()) {
+            sendError(player, pos, TOO_FAR, 0);
+            removeView(player.getUUID());
             return;
         }
 
-        ViewWatch view = watch(player, level, pos, false, 0.0);
         if (view.pathRequestPending && tick - view.lastQuery >= VIEW_TIMEOUT_TICKS) {
             view.invalidate("reception-timeout");
             return;
@@ -191,14 +228,14 @@ public final class FrequencySignalVisualization {
             engine.receiveInRange(receiver, RANGE, batch -> {
                 if (VIEWS.get(player.getUUID()) != view || !view.accepts(revision) || view.rulesRevision != FrequencyMaterialRules.revision()) return;
                 view.pathRequestPending = false;
-                if (player.isRemoved() || player.serverLevel() != level || !loaded(level, pos) || FrequencyDevReceiver.receiverAt(level, pos) != receiver || !withinViewerRange(level, player.position(), pos)) return;
+                if (player.isRemoved() || player.serverLevel() != level || view.receiver() != receiver || !view.withinRange()) return;
 
                 var seeds = new ArrayList<PathSeed>();
                 for (int i = 0; i < batch.size() && seeds.size() < MAX_PACKET_TRACES; i++) {
                     if (!FrequencyDevTransmitter.isDevEmitter(batch.emitter(i))) continue;
                     var signal = batch.signal(i);
                     var quality = batch.receptionQuality(i);
-                    var trace = new Trace(emitterPlotPos(batch.emitter(i).position()), signal.amplitude(), signal.frequencyHz(), signal.bandwidthHz(), batch.powerFraction(i), batch.receivedAmplitude(i), Math.sqrt(batch.distanceSquaredMeters(i)), quality.sinrDb(), status(batch, i, quality), null);
+                    var trace = new Trace(emitterPlotPos(batch.emitter(i).position()), signal.amplitude(), signal.frequencyHz(), signal.bandwidthHz(), batch.powerFraction(i), batch.receivedAmplitude(i), Math.sqrt(batch.distanceSquaredMeters(i)), quality.sinrDb(), status(batch, i, quality), null, batch.emitter(i) instanceof MountedFrequencyEndpoint);
                     seeds.add(new PathSeed(trace, signal, batch.emitter(i)));
                 }
                 view.pathScan = new PathScan(seeds, receiver, receiver.tunedFrequencyHz(), receiver.bandwidthHz(), receiver.filterSkirtHz(), batch.size(), ++view.pathGeneration);
@@ -239,7 +276,7 @@ public final class FrequencySignalVisualization {
             var trace = seeds.get(index).trace();
             if (visual != null) {
                 var path = new PathView(visual.transmitter(), visual.receiver(), visual.combinedAmplitude(), visual.completeWithinSearch(), visual.paths());
-                traces.set(index, new Trace(trace.transmitter(), trace.sourceAmplitude(), trace.centerFrequencyHz(), trace.bandwidthHz(), visual.directPowerFraction(), trace.amplitude(), visual.transmitter().distanceTo(visual.receiver()), trace.sinrDb(), trace.status(), path));
+                traces.set(index, new Trace(trace.transmitter(), trace.sourceAmplitude(), trace.centerFrequencyHz(), trace.bandwidthHz(), visual.directPowerFraction(), trace.amplitude(), visual.transmitter().distanceTo(visual.receiver()), trace.sinrDb(), trace.status(), path, trace.mounted()));
             }
             ready[index] = true;
             inFlight--;
@@ -251,7 +288,7 @@ public final class FrequencySignalVisualization {
         for (var view : VIEWS.values()) {
             var scan = view.pathScan;
             if (view.level != level || view.dirty || scan == null) continue;
-            if (!withinViewerRange(level, view.player.position(), view.pos) || !loaded(level, view.pos) || FrequencyDevReceiver.receiverAt(level, view.pos) != scan.receiver || scan.receiver.tunedFrequencyHz() != scan.center || scan.receiver.bandwidthHz() != scan.bandwidth || scan.receiver.filterSkirtHz() != scan.skirt) {
+            if (!view.withinRange() || view.receiver() != scan.receiver || scan.receiver.tunedFrequencyHz() != scan.center || scan.receiver.bandwidthHz() != scan.bandwidth || scan.receiver.filterSkirtHz() != scan.skirt) {
                 view.invalidate("receiver-change");
                 continue;
             }
@@ -263,12 +300,12 @@ public final class FrequencySignalVisualization {
                 scan.next++;
                 scan.inFlight++;
                 try {
-                    if (!loaded(level, seed.trace().transmitter()) || !seed.signal().equals(FrequencyDevTransmitter.signalAt(level, seed.trace().transmitter()))) {
+                    if (!FrequencyApi.get(level).isVisualEndpointRegistered(seed.emitter()) || !seed.emitter().isEmitting() || !seed.signal().equals(seed.emitter().signal())) {
                         scan.accept(index, null);
                         continue;
                     }
                     boolean accepted = FrequencyApi.get(level).scheduleVisualReception(seed.signal(), seed.emitter().motionSnapshot(level), scan.receiver.motionSnapshot(level), scan.center, scan.bandwidth, scan.skirt, RANGE, () -> scan.obsolete, result -> {
-                        if (!scan.obsolete) scan.accept(index, result);
+                        if (!scan.obsolete) scan.accept(index, view.receiver() == scan.receiver && FrequencyApi.get(level).isVisualEndpointRegistered(seed.emitter()) && seed.emitter().isEmitting() && seed.signal().equals(seed.emitter().signal()) ? result : null);
                     });
                     if (!accepted) {
                         scan.next--;
@@ -285,7 +322,7 @@ public final class FrequencySignalVisualization {
                 int end = scan.published;
                 while (end < scan.ready.length && end - scan.published < TRACES_PER_REPLY && scan.ready[end]) end++;
                 if (end > scan.published || scan.ready.length == 0) {
-                    PacketDistributor.sendToPlayer(view.player, new Reply(view.pos, OK, scan.matching, scan.generation, scan.published, scan.ready.length, scan.traces.subList(scan.published, end)));
+                    PacketDistributor.sendToPlayer(view.player, new Reply(view.pos, OK, scan.matching, scan.generation, scan.published, scan.ready.length, scan.traces.subList(scan.published, end), view.mounted ? endpointWorld(level, scan.receiver) : null));
                     scan.published = end;
                     scan.lastReply = level.getGameTime();
                 }
@@ -300,7 +337,7 @@ public final class FrequencySignalVisualization {
         }
         ServerLevel level = player.serverLevel();
         BlockPos pos = query.transmitterPos();
-        if (!player.hasPermissions(2) || !withinViewerRange(level, player.position(), pos)) {
+        if (!player.hasPermissions(2)) {
             PacketDistributor.sendToPlayer(player, new RangeReply(pos, NOT_ALLOWED, new float[0], Vec3.ZERO, 0.0, new byte[0], true));
             return;
         }
@@ -309,13 +346,15 @@ public final class FrequencySignalVisualization {
             return;
         }
 
-        FrequencySignal signal = loaded(level, pos) ? FrequencyDevTransmitter.signalAt(level, pos) : null;
-        if (signal == null) {
-            PacketDistributor.sendToPlayer(player, new RangeReply(pos, INVALID_RECEIVER, new float[0], Vec3.ZERO, 0.0, new byte[0], true));
+        ViewWatch view = watch(player, level, pos, true, query.minimumAmplitude(), query.mounted());
+        if (view.mounted && view.endpoint == null) view.endpoint = selectMounted(player, level, false);
+        FrequencySignal signal = view.rangeSignal();
+        if (signal == null || !view.withinRange()) {
+            PacketDistributor.sendToPlayer(player, new RangeReply(pos, signal == null ? INVALID_RECEIVER : TOO_FAR, new float[0], Vec3.ZERO, 0.0, new byte[0], true));
+            removeView(player.getUUID());
             return;
         }
 
-        ViewWatch view = watch(player, level, pos, true, query.minimumAmplitude());
         if (view.dirty) return;
         if (view.signal != null && !view.signal.equals(signal)) {
             view.signal = signal;
@@ -325,7 +364,7 @@ public final class FrequencySignalVisualization {
 
         view.signal = signal;
         RangeScan existing = RANGE_SCANS.get(player.getUUID());
-        Vec3 origin = FrequencySpace.worldPosition(level, Vec3.atCenterOf(pos));
+        Vec3 origin = view.center();
         RangeScene scene = captureRangeScene(level, origin);
         if (existing != null) {
             String change = existing.scene.changeReason(scene, rangePoseTolerance(signal));
@@ -333,8 +372,8 @@ public final class FrequencySignalVisualization {
                 if (view.completedRange != null && !existing.regionPending) PacketDistributor.sendToPlayer(player, view.completedRange);
                 return;
             }
-            if (existing.multipath && (change.equals("ship-motion") || change.equals("ship-set-change"))) {
-                int changed = existing.refreshShips(scene, rangePoseTolerance(signal));
+            if (existing.multipath && rollingRangeChange(change)) {
+                int changed = existing.refreshScene(scene, rangePoseTolerance(signal), change);
                 if (changed != 0) rangeChanged(view, existing, change, changed);
                 else if (view.completedRange != null) {
                     view.completedScene = existing.scene;
@@ -358,17 +397,18 @@ public final class FrequencySignalVisualization {
         view.origin = origin;
         view.rangeGeneration++;
         LOGGER.info("[SPECTRA-RANGE] START generation={} pos={} reason={} ships={}", view.rangeGeneration, pos.toShortString(), reason, scene.ships().size());
-        boolean multipath = scene.refraction() || scene.reflection() && scene.paths() > 1 || signal.bandwidthHz() > 0.0 && scene.materials() && FrequencyMaterialRules.hasFrequencyProfiles();
+        boolean multipath = view.mounted || scene.registeredRevision() != 0L || scene.refraction() || scene.reflection() && scene.paths() > 1 || signal.bandwidthHz() > 0.0 && scene.materials() && FrequencyMaterialRules.hasFrequencyProfiles();
         RANGE_SCANS.put(player.getUUID(), new RangeScan(player, level, pos, signal, query.minimumAmplitude(), origin, multipath ? null : new FrequencySignalPathDetail(level, origin, RANGE), multipath, scene));
     }
 
-    private static ViewWatch watch(ServerPlayer player, ServerLevel level, BlockPos pos, boolean range, double minimumAmplitude) {
+    private static ViewWatch watch(ServerPlayer player, ServerLevel level, BlockPos pos, boolean range, double minimumAmplitude, boolean mounted) {
         UUID id = player.getUUID();
         ViewWatch view = VIEWS.get(id);
-        if (view == null || view.player != player || view.level != level || !view.pos.equals(pos) || view.range != range || view.minimumAmplitude != minimumAmplitude) {
+        if (view == null || view.player != player || view.level != level || !view.pos.equals(pos) || view.range != range || view.minimumAmplitude != minimumAmplitude || view.mounted != mounted) {
             removeScan(id);
             if (view != null) view.retirePaths();
             view = new ViewWatch(player, level, pos, range, minimumAmplitude);
+            view.mounted = mounted;
             VIEWS.put(id, view);
         }
         view.lastSeen = level.getGameTime();
@@ -387,10 +427,14 @@ public final class FrequencySignalVisualization {
         return scan;
     }
 
+    static boolean rollingRangeChange(String change) {
+        return "ship-motion".equals(change) || "ship-set-change".equals(change) || "transmitter-motion".equals(change) || "registered-structure-change".equals(change);
+    }
+
     private static void rangeChanged(ViewWatch view, RangeScan scan, String reason, int changed) {
         view.completedRange = null;
         view.completedScene = null;
-        if (reason.equals("ship-motion")) {
+        if (reason.equals("ship-motion") || reason.equals("transmitter-motion") || reason.equals("registered-structure-change")) {
             scan.motionInvalidations += changed;
         } else {
             scan.lastReply = Long.MIN_VALUE / 2;
@@ -417,7 +461,7 @@ public final class FrequencySignalVisualization {
         boolean materialChanged = !samePropagationMaterial(previous, state);
         for (ViewWatch view : VIEWS.values()) {
             if (view.level != level || view.dirty || view.range && !materialChanged && !view.pos.equals(pos)) continue;
-            Vec3 center = FrequencySpace.worldPosition(level, Vec3.atCenterOf(view.pos));
+            Vec3 center = view.center();
             if (plot) {
                 invalidatePlot(level, view, center, "ship-block-change", pos.getX(), pos.getZ(), pos.getX(), pos.getZ());
                 continue;
@@ -475,7 +519,7 @@ public final class FrequencySignalVisualization {
             boolean plot = SableCompanion.INSTANCE.isInPlotGrid(level, new BlockPos(x + 8, level.getMinBuildHeight(), z + 8));
             for (ViewWatch view : VIEWS.values()) {
                 if (view.level != level || !view.range || view.dirty) continue;
-                Vec3 center = FrequencySpace.worldPosition(level, Vec3.atCenterOf(view.pos));
+                Vec3 center = view.center();
                 String reason = event instanceof ChunkEvent.Load ? "chunk-load" : "chunk-unload";
                 if (plot) {
                     invalidatePlot(level, view, center, "plot-" + reason, x, z, x + 15, z + 15);
@@ -503,7 +547,9 @@ public final class FrequencySignalVisualization {
             }
         }
 
-        return new RangeScene(origin, FrequencyMaterialAttenuation.enabled(), FrequencyMaterialConfig.reflectionEnabled(), FrequencyMaterialConfig.refractionEnabled(), FrequencyMaterialConfig.maxReflectionBounces(), FrequencyMaterialConfig.maxPropagationPaths(), List.copyOf(ships));
+        var providers = FrequencyApi.get(level).structureProviders();
+        long registered = providers.hasStructuresNear(origin, VIEW_CHANGE_RADIUS) ? providers.captureRevision() : 0L;
+        return new RangeScene(origin, FrequencyMaterialAttenuation.enabled(), FrequencyMaterialConfig.reflectionEnabled(), FrequencyMaterialConfig.refractionEnabled(), FrequencyMaterialConfig.maxReflectionBounces(), FrequencyMaterialConfig.maxPropagationPaths(), List.copyOf(ships), registered, FrequencyMaterialConfig.diffractionEnabled(), FrequencyMaterialConfig.maxDiffractionEdges());
     }
 
     static List<Vec3> plotCorners(Pose3d pose, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
@@ -529,9 +575,14 @@ public final class FrequencySignalVisualization {
         }
     }
 
-    record RangeScene(Vec3 origin, boolean materials, boolean reflection, boolean refraction, int bounces, int paths, List<ShipPose> ships) {
+    record RangeScene(Vec3 origin, boolean materials, boolean reflection, boolean refraction, int bounces, int paths, List<ShipPose> ships, long registeredRevision, boolean diffraction, int diffractionEdges) {
+        RangeScene(Vec3 origin, boolean materials, boolean reflection, boolean refraction, int bounces, int paths, List<ShipPose> ships) {
+            this(origin, materials, reflection, refraction, bounces, paths, ships, 0L, false, 1);
+        }
+
         String changeReason(RangeScene other, double tolerance) {
-            if (materials != other.materials || reflection != other.reflection || refraction != other.refraction || bounces != other.bounces || paths != other.paths) return "propagation-settings";
+            if (materials != other.materials || reflection != other.reflection || refraction != other.refraction || bounces != other.bounces || paths != other.paths || diffraction != other.diffraction || diffractionEdges != other.diffractionEdges) return "propagation-settings";
+            if (registeredRevision != other.registeredRevision) return "registered-structure-change";
             if (!(origin.distanceToSqr(other.origin) <= tolerance * tolerance)) return "transmitter-motion";
             if (ships.size() != other.ships.size()) return "ship-set-change";
             for (ShipPose ship : ships) {
@@ -573,7 +624,7 @@ public final class FrequencySignalVisualization {
                 view.invalidate("material-rules");
             }
             if (view.range && view.signal != null) {
-                FrequencySignal signal = loaded(level, view.pos) ? FrequencyDevTransmitter.signalAt(level, view.pos) : null;
+                FrequencySignal signal = view.rangeSignal();
                 if (!view.signal.equals(signal)) {
                     view.signal = signal;
                     view.invalidate("signal-change");
@@ -603,6 +654,8 @@ public final class FrequencySignalVisualization {
         long rulesRevision = FrequencyMaterialRules.revision();
         long revision;
         boolean dirty;
+        boolean mounted;
+        FrequencyEndpoint endpoint;
         FrequencySignal signal;
         Vec3 origin;
         RangeReply completedRange;
@@ -625,6 +678,32 @@ public final class FrequencySignalVisualization {
             this.pos = pos;
             this.range = range;
             this.minimumAmplitude = minimumAmplitude;
+        }
+
+        boolean liveMounted() {
+            return endpoint != null && FrequencyApi.get(level).isVisualEndpointRegistered(endpoint);
+        }
+
+        FrequencyReceiver receiver() {
+            return mounted ? liveMounted() && endpoint instanceof FrequencyReceiver rx ? rx : null : loaded(level, pos) ? FrequencyDevReceiver.receiverAt(level, pos) : null;
+        }
+
+        FrequencySignal rangeSignal() {
+            return mounted ? liveMounted() && endpoint instanceof FrequencyEmitter tx && tx.isEmitting() ? tx.signal() : null : loaded(level, pos) ? FrequencyDevTransmitter.signalAt(level, pos) : null;
+        }
+
+        com.krimzik.spectra.api.motion.FrequencyMotionSnapshot rangeMotion() {
+            return mounted ? endpoint.motionSnapshot(level) : FrequencyDevTransmitter.motionAt(level, pos);
+        }
+
+        Vec3 center() {
+            if (!mounted) return FrequencySpace.worldPosition(level, Vec3.atCenterOf(pos));
+            if (liveMounted()) return endpointWorld(level, endpoint);
+            return origin == null ? FrequencySpace.worldPosition(level, player.position()) : origin;
+        }
+
+        boolean withinRange() {
+            return !mounted ? withinViewerRange(level, player.position(), pos) : liveMounted() && FrequencySpace.worldPosition(level, player.position()).distanceToSqr(center()) <= (double) MAX_PLAYER_DISTANCE * MAX_PLAYER_DISTANCE;
         }
 
         RangeReply reusableRange(RangeScene scene) {
@@ -660,25 +739,25 @@ public final class FrequencySignalVisualization {
         while (iterator.hasNext()) {
             RangeScan scan = iterator.next().getValue();
             if (scan.level != level) continue;
-            if (scan.player.serverLevel() != level || scan.player.isRemoved() || !withinViewerRange(level, scan.player.position(), scan.pos) || !scan.player.hasPermissions(2) || !loaded(level, scan.pos) || !scan.signal.equals(FrequencyDevTransmitter.signalAt(level, scan.pos))) {
+            ViewWatch view = VIEWS.get(scan.player.getUUID());
+            if (view == null || scan.player.serverLevel() != level || scan.player.isRemoved() || !view.withinRange() || !scan.player.hasPermissions(2) || !scan.signal.equals(view.rangeSignal())) {
                 scan.retire();
                 iterator.remove();
                 continue;
             }
 
-            ViewWatch view = VIEWS.get(scan.player.getUUID());
-            if (view == null || view.dirty) continue;
+            if (view.dirty) continue;
             if (scan.regionPending) {
                 int changed = scan.flushRegion();
                 if (changed != 0) rangeChanged(view, scan, scan.regionReason, changed);
             }
             if (scan.multipath) {
-                Vec3 origin = FrequencySpace.worldPosition(level, Vec3.atCenterOf(scan.pos));
+                Vec3 origin = view.center();
                 RangeScene current = captureRangeScene(level, origin);
                 String change = scan.scene.changeReason(current, rangePoseTolerance(scan.signal));
                 if (change != null) {
-                    if (change.equals("ship-motion") || change.equals("ship-set-change")) {
-                        int changed = scan.refreshShips(current, rangePoseTolerance(scan.signal));
+                    if (rollingRangeChange(change)) {
+                        int changed = scan.refreshScene(current, rangePoseTolerance(scan.signal), change);
                         if (changed != 0) rangeChanged(view, scan, change, changed);
                     } else {
                         LOGGER.info("[SPECTRA-RANGE] CANCEL generation={} pos={} reason={} progress={}/{}", view.rangeGeneration, scan.pos.toShortString(), change, scan.completed(), scan.count());
@@ -697,7 +776,7 @@ public final class FrequencySignalVisualization {
                     if (ticket == null) break;
                     int index = ticket.index;
                     try {
-                        var motion = FrequencySpectralReception.at(scan.origin, FrequencyDevTransmitter.motionAt(level, scan.pos));
+                        var motion = FrequencySpectralReception.at(scan.origin, view.rangeMotion());
                         boolean accepted = FrequencyApi.get(level).scheduleVisualRangeSample(scan.signal, motion, scan.targets[index], RANGE, () -> ticket.obsolete, amplitude -> {
                             if (scan.queue.finish(ticket)) scan.acceptSample(index, classifySample(Double.isFinite(amplitude), amplitude, scan.minimumAmplitude));
                         });
@@ -758,13 +837,13 @@ public final class FrequencySignalVisualization {
         return amplitude >= minimumAmplitude ? SAMPLE_ABOVE : SAMPLE_BELOW;
     }
 
-    private static final class RangeScan {
+    static final class RangeScan {
         final ServerPlayer player;
         final ServerLevel level;
         final BlockPos pos;
         final FrequencySignal signal;
         final double minimumAmplitude;
-        final Vec3 origin;
+        Vec3 origin;
         final FrequencySignalPathDetail detail;
         final boolean multipath;
         RangeScene scene;
@@ -797,12 +876,16 @@ public final class FrequencySignalVisualization {
             this.samples = new byte[multipath ? RANGE_SEGMENTS * RANGE_SAMPLES : 0];
             this.queue = multipath ? new RangeSampleQueue(samples.length) : null;
             this.targets = new Vec3[count()];
+            updateTargets();
+            java.util.Arrays.fill(distances, -1.0f);
+        }
+
+        private void updateTargets() {
             for (int index = 0; index < targets.length; index++) {
                 double angle = (index % RANGE_SEGMENTS) * (Math.PI * 2.0 / RANGE_SEGMENTS);
                 double distance = multipath ? rangeSampleDistance(index / RANGE_SEGMENTS) : RANGE;
                 targets[index] = origin.add(Math.cos(angle) * distance, 0.0, Math.sin(angle) * distance);
             }
-            java.util.Arrays.fill(distances, -1.0f);
         }
 
         int count() { return multipath ? samples.length : RANGE_SEGMENTS; }
@@ -894,7 +977,20 @@ public final class FrequencySignalVisualization {
             return refreshRegion(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ(), motion);
         }
 
-        int refreshShips(RangeScene updated, double tolerance) {
+        int refreshScene(RangeScene updated, double tolerance, String reason) {
+            if (!reason.equals("registered-structure-change") && !reason.equals("transmitter-motion")) return refreshShips(updated, tolerance);
+            boolean moved = origin.distanceToSqr(updated.origin()) > tolerance * tolerance;
+            if (moved) {
+                origin = updated.origin();
+                updateTargets();
+            }
+            int changed = 0;
+            for (int i = 0; i < targets.length; i++) if (queue.refresh(i)) changed++;
+            scene = new RangeScene(origin, updated.materials(), updated.reflection(), updated.refraction(), updated.bounces(), updated.paths(), updated.ships(), updated.registeredRevision(), updated.diffraction(), updated.diffractionEdges());
+            return changed;
+        }
+
+        private int refreshShips(RangeScene updated, double tolerance) {
             int changed = 0;
             for (ShipPose old : scene.ships()) {
                 ShipPose match = null;
@@ -918,7 +1014,7 @@ public final class FrequencySignalVisualization {
                 }
                 if (!found) changed += refreshShip(current, false);
             }
-            scene = new RangeScene(origin, updated.materials(), updated.reflection(), updated.refraction(), updated.bounces(), updated.paths(), updated.ships());
+            scene = new RangeScene(origin, updated.materials(), updated.reflection(), updated.refraction(), updated.bounces(), updated.paths(), updated.ships(), updated.registeredRevision(), updated.diffraction(), updated.diffractionEdges());
             return changed;
         }
     }
@@ -957,12 +1053,14 @@ public final class FrequencySignalVisualization {
         public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }
 
-    public record RangeQuery(BlockPos transmitterPos, double minimumAmplitude) implements CustomPacketPayload {
+    public record RangeQuery(BlockPos transmitterPos, double minimumAmplitude, boolean mounted) implements CustomPacketPayload {
+        public RangeQuery(BlockPos transmitterPos, double minimumAmplitude) { this(transmitterPos, minimumAmplitude, false); }
         public static final Type<RangeQuery> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(spectra.MODID, "signal_range_query"));
         public static final StreamCodec<RegistryFriendlyByteBuf, RangeQuery> CODEC = StreamCodec.of((buffer, query) -> {
             buffer.writeBlockPos(query.transmitterPos());
             buffer.writeDouble(query.minimumAmplitude());
-        }, buffer -> new RangeQuery(buffer.readBlockPos(), buffer.readDouble()));
+            buffer.writeBoolean(query.mounted());
+        }, buffer -> new RangeQuery(buffer.readBlockPos(), buffer.readDouble(), buffer.readBoolean()));
 
         @Override
         public Type<? extends CustomPacketPayload> type() {
@@ -1034,9 +1132,13 @@ public final class FrequencySignalVisualization {
         PacketDistributor.sendToPlayer(player, new Reply(pos, error, matching, 0L, 0, 0, List.of()));
     }
 
-    public record Query(BlockPos receiverPos) implements CustomPacketPayload {
+    public record Query(BlockPos receiverPos, boolean mounted) implements CustomPacketPayload {
+        public Query(BlockPos receiverPos) { this(receiverPos, false); }
         public static final Type<Query> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(spectra.MODID, "signal_view_query"));
-        public static final StreamCodec<RegistryFriendlyByteBuf, Query> CODEC = StreamCodec.of((buffer, query) -> buffer.writeBlockPos(query.receiverPos), buffer -> new Query(buffer.readBlockPos()));
+        public static final StreamCodec<RegistryFriendlyByteBuf, Query> CODEC = StreamCodec.of((buffer, query) -> {
+            buffer.writeBlockPos(query.receiverPos);
+            buffer.writeBoolean(query.mounted);
+        }, buffer -> new Query(buffer.readBlockPos(), buffer.readBoolean()));
 
         @Override
         public Type<? extends CustomPacketPayload> type() {
@@ -1071,9 +1173,16 @@ public final class FrequencySignalVisualization {
         }
     }
 
-    public record Trace(BlockPos transmitter, double sourceAmplitude, double centerFrequencyHz, double bandwidthHz, double inBandPowerFraction, double amplitude, double distanceMeters, double sinrDb, Status status, PathView pathView) {}
+    public record Trace(BlockPos transmitter, double sourceAmplitude, double centerFrequencyHz, double bandwidthHz, double inBandPowerFraction, double amplitude, double distanceMeters, double sinrDb, Status status, PathView pathView, boolean mounted) {
+        public Trace(BlockPos transmitter, double sourceAmplitude, double centerFrequencyHz, double bandwidthHz, double inBandPowerFraction, double amplitude, double distanceMeters, double sinrDb, Status status, PathView pathView) {
+            this(transmitter, sourceAmplitude, centerFrequencyHz, bandwidthHz, inBandPowerFraction, amplitude, distanceMeters, sinrDb, status, pathView, false);
+        }
+    }
 
-    public record Reply(BlockPos receiverPos, byte error, int matchingSignals, long generation, int offset, int totalTraces, List<Trace> traces) implements CustomPacketPayload {
+    public record Reply(BlockPos receiverPos, byte error, int matchingSignals, long generation, int offset, int totalTraces, List<Trace> traces, Vec3 mountedReceiver) implements CustomPacketPayload {
+        public Reply(BlockPos receiverPos, byte error, int matchingSignals, long generation, int offset, int totalTraces, List<Trace> traces) {
+            this(receiverPos, error, matchingSignals, generation, offset, totalTraces, traces, null);
+        }
         public static final Type<Reply> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath(spectra.MODID, "signal_view_reply"));
         public static final StreamCodec<RegistryFriendlyByteBuf, Reply> CODEC = StreamCodec.of((buffer, reply) -> {
             if (reply.traces.size() > TRACES_PER_REPLY) throw new IllegalArgumentException("Too many traces in one packet");
@@ -1084,6 +1193,8 @@ public final class FrequencySignalVisualization {
             buffer.writeVarInt(reply.offset);
             buffer.writeVarInt(reply.totalTraces);
             buffer.writeVarInt(reply.traces.size());
+            buffer.writeBoolean(reply.mountedReceiver != null);
+            if (reply.mountedReceiver != null) writePoint(buffer, reply.mountedReceiver);
             for (Trace trace : reply.traces) {
                 buffer.writeBlockPos(trace.transmitter);
                 buffer.writeDouble(trace.sourceAmplitude);
@@ -1094,6 +1205,7 @@ public final class FrequencySignalVisualization {
                 buffer.writeDouble(trace.distanceMeters);
                 buffer.writeDouble(trace.sinrDb);
                 buffer.writeByte(trace.status.ordinal());
+                buffer.writeBoolean(trace.mounted());
                 buffer.writeBoolean(trace.pathView() != null);
                 if (trace.pathView() != null) {
                     PathView view = trace.pathView();
@@ -1109,6 +1221,7 @@ public final class FrequencySignalVisualization {
                         buffer.writeDouble(arrival.frequencyHz());
                         buffer.writeDouble(arrival.delaySeconds());
                         buffer.writeDouble(arrival.phaseRadians());
+                        buffer.writeByte(arrival.interactions());
                     }
                 }
             }
@@ -1123,6 +1236,7 @@ public final class FrequencySignalVisualization {
                 throw new IllegalArgumentException("Invalid signal visualization size: " + size);
             }
 
+            Vec3 mountedReceiver = buffer.readBoolean() ? readPoint(buffer) : null;
             List<Trace> traces = new ArrayList<>(size);
             for (int i = 0; i < size; i++) {
                 BlockPos source = buffer.readBlockPos();
@@ -1139,6 +1253,7 @@ public final class FrequencySignalVisualization {
                     throw new IllegalArgumentException("Invalid reception status: " + state);
                 }
 
+                boolean mounted = buffer.readBoolean();
                 PathView view = null;
                 if (buffer.readBoolean()) {
                     Vec3 from = readPoint(buffer), to = readPoint(buffer);
@@ -1152,14 +1267,14 @@ public final class FrequencySignalVisualization {
                         if (count < 0 || count > FrequencyEngine.VisualPath.MAX_POINTS) throw new IllegalArgumentException("Invalid propagation point count");
                         var points = new ArrayList<Vec3>(count);
                         for (int k = 0; k < count; k++) points.add(readPoint(buffer));
-                        arrivals.add(new FrequencyEngine.VisualPath(points, buffer.readDouble(), buffer.readDouble(), buffer.readDouble(), buffer.readDouble()));
+                        arrivals.add(new FrequencyEngine.VisualPath(points, buffer.readDouble(), buffer.readDouble(), buffer.readDouble(), buffer.readDouble(), buffer.readUnsignedByte()));
                     }
                     view = new PathView(from, to, combined, available, arrivals);
                 }
 
-                traces.add(new Trace(source, sourceAmplitude, centerFrequencyHz, bandwidthHz, inBandPowerFraction, amplitude, distance, sinr, statuses[state], view));
+                traces.add(new Trace(source, sourceAmplitude, centerFrequencyHz, bandwidthHz, inBandPowerFraction, amplitude, distance, sinr, statuses[state], view, mounted));
             }
-            return new Reply(pos, error, total, generation, offset, totalTraces, traces);
+            return new Reply(pos, error, total, generation, offset, totalTraces, traces, mountedReceiver);
         });
 
         public Reply {

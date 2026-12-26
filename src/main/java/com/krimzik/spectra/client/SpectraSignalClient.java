@@ -1,6 +1,7 @@
 package com.krimzik.spectra.client;
 
 import com.krimzik.spectra.dev.FrequencySignalVisualization.Status;
+import com.krimzik.spectra.api.FrequencyEngine.VisualPath;
 import dev.ryanhcode.sable.companion.ClientSubLevelAccess;
 import dev.ryanhcode.sable.companion.SableCompanion;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
@@ -35,6 +36,8 @@ import java.util.Locale;
 public final class SpectraSignalClient {
     private static boolean enabled;
     private static boolean rangeMode;
+    private static boolean mountedMode;
+    private static int mountedSelection;
     private static BlockPos rangeTransmitter;
     private static RangeReply rangeSnapshot;
     private static RangeReply completedRangeSnapshot;
@@ -68,11 +71,11 @@ public final class SpectraSignalClient {
 
     private static int start() {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.level == null || mc.player == null || !(mc.hitResult instanceof BlockHitResult hit) || mc.hitResult.getType() != HitResult.Type.BLOCK || !FrequencyDevReceiver.isDevReceiver(mc.level.getBlockEntity(hit.getBlockPos()))) {
-            message("Look at a Spectra receiver block and use /spectra_signals on.");
-            return 0;
-        }
+        if (mc.level == null || mc.player == null) return 0;
+        if (!(mc.hitResult instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK || !FrequencyDevReceiver.isDevReceiver(mc.level.getBlockEntity(hit.getBlockPos()))) return startMounted(false, FrequencySignalVisualization.RANGE_DEFAULT_MIN_AMPLITUDE);
+        if (enabled && mc.getConnection() != null) PacketDistributor.sendToServer(new FrequencySignalVisualization.StopQuery());
 
+        mountedMode = false;
         rangeMode = false;
         rangeSnapshot = null;
         completedRangeSnapshot = null;
@@ -90,14 +93,14 @@ public final class SpectraSignalClient {
 
     private static int startRange(double minimumAmplitude) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.level == null || mc.player == null || !(mc.hitResult instanceof BlockHitResult hit) || mc.hitResult.getType() != HitResult.Type.BLOCK || !FrequencyDevTransmitter.isDevTransmitter(mc.level.getBlockEntity(hit.getBlockPos()))) {
-            message("Look at a Spectra transmitter block and use /spectra_signals range [minimumAmplitude].");
-            return 0;
-        }
+        if (mc.level == null || mc.player == null) return 0;
+        if (!(mc.hitResult instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK || !FrequencyDevTransmitter.isDevTransmitter(mc.level.getBlockEntity(hit.getBlockPos()))) return startMounted(true, minimumAmplitude);
+        if (enabled && mc.getConnection() != null) PacketDistributor.sendToServer(new FrequencySignalVisualization.StopQuery());
 
         selectedLevel = mc.level;
         receiver = null;
         snapshot = null;
+        mountedMode = false;
         rangeMode = true;
         enabled = true;
         rangeTransmitter = hit.getBlockPos().immutable();
@@ -111,6 +114,29 @@ public final class SpectraSignalClient {
         return 1;
     }
 
+    private static int startMounted(boolean range, double minimumAmplitude) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null || mc.player == null) return 0;
+        if (enabled && mc.getConnection() != null) PacketDistributor.sendToServer(new FrequencySignalVisualization.StopQuery());
+        mountedSelection = mountedSelection == 30_000_000 ? 1 : mountedSelection + 1;
+        var key = new BlockPos(mountedSelection, 0, 0);
+        mountedMode = true;
+        rangeMode = range;
+        receiver = range ? null : key;
+        rangeTransmitter = range ? key : null;
+        rangeSnapshot = completedRangeSnapshot = null;
+        snapshot = null;
+        minimumRangeAmplitude = minimumAmplitude;
+        selectedLevel = mc.level;
+        enabled = true;
+        responseAge = 0;
+        refreshTicks = (range ? FrequencySignalVisualization.RANGE_REFRESH_TICKS : FrequencySignalVisualization.FAST_REFRESH_TICKS) - 1;
+        lastStatusHash = Integer.MIN_VALUE;
+        if (range) PacketDistributor.sendToServer(new FrequencySignalVisualization.RangeQuery(key, minimumAmplitude, true));
+        else PacketDistributor.sendToServer(new FrequencySignalVisualization.Query(key, true));
+        return 1;
+    }
+
     private static int stop() {
         if (enabled && Minecraft.getInstance().getConnection() != null) PacketDistributor.sendToServer(new FrequencySignalVisualization.StopQuery());
         enabled = false;
@@ -118,6 +144,7 @@ public final class SpectraSignalClient {
         receiver = null;
         snapshot = null;
         rangeMode = false;
+        mountedMode = false;
         rangeTransmitter = null;
         rangeSnapshot = null;
         completedRangeSnapshot = null;
@@ -155,9 +182,9 @@ public final class SpectraSignalClient {
             return 0;
         }
 
-        message("Receiver " + snapshot.receiverPos().toShortString() + ", matching signals " + snapshot.matchingSignals() + ", visible transmitters " + snapshot.traces().size() + ".");
+        message((mountedMode ? "Mounted receiver" : "Receiver " + snapshot.receiverPos().toShortString()) + ", matching signals " + snapshot.matchingSignals() + ", visible transmitters " + snapshot.traces().size() + ".");
         for (Trace trace : snapshot.traces()) {
-            message(String.format(Locale.ROOT, "TX %s: %s | %.1f m | %.3f MHz / %.0f Hz band | direct in-band %.1f%% | received %.5g | SINR %.2f dB%s", trace.transmitter().toShortString(), trace.status(), trace.distanceMeters(), trace.centerFrequencyHz() * 1.0e-6, trace.bandwidthHz(), trace.inBandPowerFraction() * 100.0, trace.amplitude(), trace.sinrDb(), trace.pathView() != null && trace.pathView().completeWithinSearch() ? "" : " | geometry unavailable or refreshing"));
+            message(String.format(Locale.ROOT, "TX %s: %s | %.1f m | %.3f MHz / %.0f Hz band | direct in-band %.1f%% | received %.5g | SINR %.2f dB%s", (trace.mounted() ? "mounted " : "") + trace.transmitter().toShortString(), trace.status(), trace.distanceMeters(), trace.centerFrequencyHz() * 1.0e-6, trace.bandwidthHz(), trace.inBandPowerFraction() * 100.0, trace.amplitude(), trace.sinrDb(), trace.pathView() != null && trace.pathView().completeWithinSearch() ? "" : " | geometry unavailable or refreshing"));
         }
 
         if (snapshot.traces().size() == 1) {
@@ -180,9 +207,9 @@ public final class SpectraSignalClient {
             return 0;
         }
 
-        message(String.format(Locale.ROOT, "Current path sample: combined %.5g | %d arrivals", view.combinedAmplitude(), view.paths().size()));
+        message(String.format(Locale.ROOT, "Current path sample: combined %.5g | %d arrivals%s", view.combinedAmplitude(), view.paths().size(), trace.bandwidthHz() > 0.0 ? " | center-frequency geometry; combined band-integrated" : ""));
         for (var arrival : view.paths()) {
-            message(String.format(Locale.ROOT, "Path: amplitude %.5g | %.6f MHz | delay %.5g s | phase %.3f rad", arrival.amplitude(), arrival.frequencyHz() * 1.0e-6, arrival.delaySeconds(), arrival.phaseRadians()));
+            message(String.format(Locale.ROOT, "Path %s: amplitude %.5g | %.6f MHz | delay %.5g s | phase %.3f rad", pathLabel(arrival.interactions()), arrival.amplitude(), arrival.frequencyHz() * 1.0e-6, arrival.delaySeconds(), arrival.phaseRadians()));
         }
         return 1;
     }
@@ -217,12 +244,12 @@ public final class SpectraSignalClient {
             return;
         }
 
-        if (receiver == null || !mc.level.getChunkSource().hasChunk(receiver.getX() >> 4, receiver.getZ() >> 4) || !FrequencyDevReceiver.isDevReceiver(mc.level.getBlockEntity(receiver))) {
+        if (receiver == null || !mountedMode && (!mc.level.getChunkSource().hasChunk(receiver.getX() >> 4, receiver.getZ() >> 4) || !FrequencyDevReceiver.isDevReceiver(mc.level.getBlockEntity(receiver)))) {
             stop();
             return;
         }
 
-        if (!FrequencySignalVisualization.withinViewerRange(mc.level, mc.player.position(), receiver)) {
+        if (!mountedMode && !FrequencySignalVisualization.withinViewerRange(mc.level, mc.player.position(), receiver)) {
             stop();
             return;
         }
@@ -241,11 +268,11 @@ public final class SpectraSignalClient {
         }
 
         refreshTicks = FrequencySignalVisualization.refreshInterval(snapshot == null ? 1 : snapshot.traces().size()) - 1;
-        PacketDistributor.sendToServer(new FrequencySignalVisualization.Query(receiver));
+        PacketDistributor.sendToServer(new FrequencySignalVisualization.Query(receiver, mountedMode));
     }
 
     private static void tickRange(Minecraft mc) {
-        if (rangeTransmitter == null || !mc.level.getChunkSource().hasChunk(rangeTransmitter.getX() >> 4, rangeTransmitter.getZ() >> 4) || !FrequencyDevTransmitter.isDevTransmitter(mc.level.getBlockEntity(rangeTransmitter)) || !FrequencySignalVisualization.withinViewerRange(mc.level, mc.player.position(), rangeTransmitter)) {
+        if (rangeTransmitter == null || !mountedMode && (!mc.level.getChunkSource().hasChunk(rangeTransmitter.getX() >> 4, rangeTransmitter.getZ() >> 4) || !FrequencyDevTransmitter.isDevTransmitter(mc.level.getBlockEntity(rangeTransmitter)) || !FrequencySignalVisualization.withinViewerRange(mc.level, mc.player.position(), rangeTransmitter))) {
             stop();
             return;
         }
@@ -261,7 +288,7 @@ public final class SpectraSignalClient {
         }
 
         refreshTicks = FrequencySignalVisualization.RANGE_REFRESH_TICKS - 1;
-        PacketDistributor.sendToServer(new FrequencySignalVisualization.RangeQuery(rangeTransmitter, minimumRangeAmplitude));
+        PacketDistributor.sendToServer(new FrequencySignalVisualization.RangeQuery(rangeTransmitter, minimumRangeAmplitude, mountedMode));
     }
 
     public static void receiveRange(RangeReply reply) {
@@ -277,6 +304,9 @@ public final class SpectraSignalClient {
             return;
         }
         if (reply.error() != FrequencySignalVisualization.OK) {
+            if (reply.error() == FrequencySignalVisualization.NOT_ALLOWED) message("Only server operators can use the signal visualizer.");
+            else if (reply.error() == FrequencySignalVisualization.TOO_FAR) message("Move closer to the transmitter.");
+            else if (mountedMode) message("Look at a Spectra transmitter block and use /spectra_signals range [minimumAmplitude].");
             stop();
             return;
         }
@@ -304,7 +334,7 @@ public final class SpectraSignalClient {
             } else if (reply.error() == FrequencySignalVisualization.TOO_FAR) {
                 message("Move closer to the receiver.");
             } else {
-                message("Receiver is no longer available.");
+                message(mountedMode && lastStatusHash == Integer.MIN_VALUE ? "Look at a Spectra receiver block and use /spectra_signals on." : "Receiver is no longer available.");
             }
 
             enabled = false;
@@ -318,14 +348,14 @@ public final class SpectraSignalClient {
             if (snapshot == null || snapshot.generation() != reply.generation() || snapshot.totalTraces() != reply.totalTraces() || snapshot.traces().size() != reply.offset()) return;
             var merged = new java.util.ArrayList<>(snapshot.traces());
             merged.addAll(reply.traces());
-            snapshot = new Reply(reply.receiverPos(), reply.error(), reply.matchingSignals(), reply.generation(), 0, reply.totalTraces(), merged);
+            snapshot = new Reply(reply.receiverPos(), reply.error(), reply.matchingSignals(), reply.generation(), 0, reply.totalTraces(), merged, reply.mountedReceiver());
         }
         if (snapshot.traces().size() != snapshot.totalTraces()) return;
         reply = snapshot;
         int hash = reply.traces().size();
         for (Trace trace : reply.traces()) {
             hash = 31 * hash + trace.status().ordinal();
-            hash = 31 * hash + trace.transmitter().hashCode();
+            if (!trace.mounted()) hash = 31 * hash + trace.transmitter().hashCode();
         }
 
         if (hash != lastStatusHash) {
@@ -357,7 +387,7 @@ public final class SpectraSignalClient {
         }
 
         float partialTick = event.getPartialTick().getGameTimeDeltaPartialTick(false);
-        Endpoint receiverEndpoint = endpoint(mc.level, snapshot.receiverPos(), partialTick);
+        Endpoint receiverEndpoint = mountedMode ? worldEndpoint(snapshot.mountedReceiver()) : endpoint(mc.level, snapshot.receiverPos(), partialTick);
         if (receiverEndpoint == null) {
             return;
         }
@@ -377,9 +407,8 @@ public final class SpectraSignalClient {
 
         renderMarker(pose, consumer, receiverEndpoint, new float[]{0.2f, 0.7f, 1.0f});
         for (Trace trace : snapshot.traces()) {
-            Endpoint transmitterEndpoint = endpoint(mc.level, trace.transmitter(), partialTick);
-            if (transmitterEndpoint == null) continue;
-            renderMarker(pose, consumer, transmitterEndpoint, color(trace.status()));
+            Endpoint transmitterEndpoint = trace.mounted() ? worldEndpoint(trace.pathView() == null ? null : trace.pathView().transmitter()) : endpoint(mc.level, trace.transmitter(), partialTick);
+            if (transmitterEndpoint != null) renderMarker(pose, consumer, transmitterEndpoint, color(trace.status()));
             renderPaths(pose, consumer, trace, strongest, time);
         }
 
@@ -433,7 +462,7 @@ public final class SpectraSignalClient {
 
         PoseStack pose = event.getPoseStack();
         if (pose == null) return;
-        Endpoint source = endpoint(mc.level, rangeTransmitter, event.getPartialTick().getGameTimeDeltaPartialTick(false));
+        Endpoint source = mountedMode ? worldEndpoint(visible.origin()) : endpoint(mc.level, rangeTransmitter, event.getPartialTick().getGameTimeDeltaPartialTick(false));
         if (source == null) return;
         float[] color = new float[]{0.2f, 0.7f, 1.0f};
         var buffers = mc.renderBuffers().bufferSource();
@@ -489,7 +518,20 @@ public final class SpectraSignalClient {
         }
     }
 
+    private static String pathLabel(int interactions) {
+        if (interactions == 0) return "direct";
+        var label = new java.util.StringJoiner("+");
+        if ((interactions & VisualPath.REFLECTION) != 0) label.add("reflection");
+        if ((interactions & VisualPath.REFRACTION) != 0) label.add("refraction");
+        if ((interactions & VisualPath.DIFFRACTION) != 0) label.add("diffraction");
+        return label.toString();
+    }
+
     private record Endpoint(BlockPos block, Vec3 world, Pose3dc pose) {}
+
+    private static Endpoint worldEndpoint(Vec3 world) {
+        return world == null ? null : new Endpoint(BlockPos.containing(world), world, null);
+    }
 
     private static Endpoint endpoint(ClientLevel level, BlockPos pos, float partialTick) {
         var sublevel = SableCompanion.INSTANCE.getContaining(level, pos);

@@ -2770,11 +2770,17 @@ public final class FrequencyEngine {
     }
 
     @org.jetbrains.annotations.ApiStatus.Internal
-    public record VisualPath(List<Vec3> points, double amplitude, double frequencyHz, double delaySeconds, double phaseRadians) {
+    public record VisualPath(List<Vec3> points, double amplitude, double frequencyHz, double delaySeconds, double phaseRadians, int interactions) {
         public static final int MAX_POINTS = 256;
+        public static final int REFLECTION = 1, REFRACTION = 2, DIFFRACTION = 4;
+
+        public VisualPath(List<Vec3> points, double amplitude, double frequencyHz, double delaySeconds, double phaseRadians) {
+            this(points, amplitude, frequencyHz, delaySeconds, phaseRadians, points.isEmpty() ? 0 : REFLECTION);
+        }
 
         public VisualPath {
             points = List.copyOf(points);
+            if ((interactions & ~(REFLECTION | REFRACTION | DIFFRACTION)) != 0 || points.isEmpty() != (interactions == 0)) throw new IllegalArgumentException("Invalid propagation interactions");
             if (points.size() > MAX_POINTS) throw new IllegalArgumentException("Too many propagation points");
             for (Vec3 point : points) if (!Double.isFinite(point.x) || !Double.isFinite(point.y) || !Double.isFinite(point.z)) throw new IllegalArgumentException("Invalid propagation point");
             if (!Double.isFinite(amplitude) || amplitude < 0.0 || !Double.isFinite(frequencyHz) || frequencyHz <= 0.0 || !Double.isFinite(delaySeconds) || delaySeconds < 0.0 || !Double.isFinite(phaseRadians)) throw new IllegalArgumentException("Invalid visual arrival");
@@ -2791,7 +2797,7 @@ public final class FrequencyEngine {
 
     private record VisualScene(FrequencySableReceptionSnapshot snapshot, WaveReceptionReflection.Capture capture, FrequencyMaterialRules.FrequencyProfileSnapshot profiles, boolean reflection, boolean refraction, int maxPaths, long tick) {}
 
-    private record VisualArrival(List<Vec3> points, double frequency, double amplitude, double delay, double offset) {}
+    private record VisualArrival(List<Vec3> points, int interactions, double frequency, double amplitude, double delay, double offset) {}
 
     private VisualScene captureVisualScene(Vec3 from, Vec3 to, double searchRange, boolean movingEndpoints) {
         boolean reflection = FrequencyMaterialConfig.reflectionEnabled();
@@ -2828,12 +2834,19 @@ public final class FrequencyEngine {
         return points;
     }
 
-    private List<VisualArrival> visualArrivals(VisualScene scene, FrequencySignal signal, FrequencySignal carrier, Vec3 from, Vec3 to, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, double searchRange, double center, double bandwidth, double skirt, boolean unfiltered, boolean geometry, WavePathSolver.PreparedSurfaces surfaces) {
+    private static int visualInteractions(MinecraftJointWavePath.Result result) {
+        int interactions = 0;
+        for (int i = 0; i < result.crossingCount(); i++) interactions |= result.reflection(i) ? VisualPath.REFLECTION : VisualPath.REFRACTION;
+        return interactions;
+    }
+
+    private List<VisualArrival> visualArrivals(VisualScene scene, FrequencySignal signal, FrequencySignal carrier, Vec3 from, Vec3 to, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, double searchRange, double center, double bandwidth, double skirt, boolean unfiltered, boolean geometry, boolean diffraction, WavePathSolver.PreparedSurfaces surfaces) {
         double distance = from.distanceTo(to);
         double amplitude = FrequencyPropagation.amplitudeAtDistance(signal.amplitude(), distance);
         double delay = FrequencyPropagation.travelTimeSeconds(distance, signal.propagationSpeed());
         double shifted = FrequencySpectralReception.shiftedFrequency(carrier, tx, rx);
         List<Vec3> points = List.of();
+        int interactions = 0;
         boolean moving = FrequencySpectralReception.moving(tx) || FrequencySpectralReception.moving(rx) || scene.capture() != null && !scene.capture().supportsStationaryRefraction();
         boolean refracted = false;
         if (scene.refraction() && scene.snapshot() != null && !scene.snapshot().hasCapturedShips() && !moving && (!scene.snapshot().hasRegisteredStructureCapture() || scene.capture() == null || !scene.capture().hasCapturedShips())) {
@@ -2845,6 +2858,7 @@ public final class FrequencyEngine {
                     var crossings = new ArrayList<Vec3>(result.crossingCount());
                     for (int i = 0; i < result.crossingCount(); i++) crossings.add(new Vec3(result.x(i), result.y(i), result.z(i)));
                     points = crossings;
+                    if (!points.isEmpty()) interactions = VisualPath.REFRACTION;
                 }
                 refracted = true;
             }
@@ -2855,20 +2869,28 @@ public final class FrequencyEngine {
                 delay = result.delaySeconds();
                 if (moving) shifted = result.receivedFrequencyHz();
                 points = visualPoints(result, geometry);
+                if (geometry) interactions = visualInteractions(result);
                 refracted = true;
             }
         }
 
         if (!refracted && scene.snapshot() != null && amplitude != 0.0) amplitude *= scene.snapshot().factor(0, carrier.frequencyHz(), scene.reflection(), receptionWave, distance);
         var arrivals = new ArrayList<VisualArrival>(scene.maxPaths());
-        arrivals.add(new VisualArrival(points, shifted, amplitude, delay, signal.phaseRadians()));
+        arrivals.add(new VisualArrival(points, interactions, shifted, amplitude, delay, signal.phaseRadians()));
         if (!Double.isFinite(amplitude) || !scene.reflection() || scene.capture() == null || surfaces == null || scene.maxPaths() <= 1 || signal.amplitude() == 0.0) return arrivals;
         java.util.function.DoublePredicate matches = hz -> unfiltered || FrequencySpectralReception.powerFraction(signal, signal.frequencyHz() * (hz / carrier.frequencyHz()), center, bandwidth, skirt) > 0.0;
-        if (scene.refraction() && scene.capture().forEachJointVisualPath(surfaces, tx, rx, carrier, scene.maxPaths(), matches, result -> arrivals.add(new VisualArrival(visualPoints(result, geometry), moving ? result.receivedFrequencyHz() : carrier.frequencyHz(), result.amplitude(signal.amplitude()), result.delaySeconds(), result.phaseOffset(signal.phaseRadians()))))) return arrivals;
+        if (diffraction) {
+            boolean complete = geometry ? scene.capture().forEachVisualDiffractionComponent(tx, rx, carrier, scene.maxPaths(), scene.refraction(), matches, (path, kinds, hz, received, pathDelay, offset) -> arrivals.add(new VisualArrival(path, kinds, hz, received, pathDelay, offset))) : scene.capture().forEachReceptionDiffractionComponent(tx, rx, carrier, scene.maxPaths(), scene.refraction(), matches, (hz, received, pathDelay, offset) -> arrivals.add(new VisualArrival(List.of(), 0, hz, received, pathDelay, offset)));
+            if (complete) return arrivals;
+        }
+        if (scene.refraction()) {
+            boolean complete = geometry ? scene.capture().forEachJointVisualPath(surfaces, tx, rx, carrier, scene.maxPaths(), matches, result -> arrivals.add(new VisualArrival(visualPoints(result, true), visualInteractions(result), moving ? result.receivedFrequencyHz() : carrier.frequencyHz(), result.amplitude(signal.amplitude()), result.delaySeconds(), result.phaseOffset(signal.phaseRadians())))) : scene.capture().forEachJointSpectralComponent(surfaces, tx, rx, carrier, scene.maxPaths(), matches, (hz, received, pathDelay, offset) -> arrivals.add(new VisualArrival(List.of(), 0, hz, received, pathDelay, offset)));
+            if (complete) return arrivals;
+        }
         if (geometry) {
-            scene.capture().forEachSpectralReflection(surfaces, tx, rx, carrier, scene.maxPaths(), matches, (bounces, hz, received, pathDelay, offset) -> arrivals.add(new VisualArrival(bounces.stream().map(bounce -> new Vec3(bounce.point().x(), bounce.point().y(), bounce.point().z())).toList(), hz, received, pathDelay, offset)));
+            scene.capture().forEachSpectralReflection(surfaces, tx, rx, carrier, scene.maxPaths(), matches, (bounces, hz, received, pathDelay, offset) -> arrivals.add(new VisualArrival(bounces.stream().map(bounce -> new Vec3(bounce.point().x(), bounce.point().y(), bounce.point().z())).toList(), VisualPath.REFLECTION, hz, received, pathDelay, offset)));
         } else {
-            scene.capture().forEachSpectralComponent(surfaces, tx, rx, carrier, scene.maxPaths(), matches, (hz, received, pathDelay, offset) -> arrivals.add(new VisualArrival(List.of(), hz, received, pathDelay, offset)));
+            scene.capture().forEachSpectralComponent(surfaces, tx, rx, carrier, scene.maxPaths(), matches, (hz, received, pathDelay, offset) -> arrivals.add(new VisualArrival(List.of(), 0, hz, received, pathDelay, offset)));
         }
         return arrivals;
     }
@@ -2882,9 +2904,10 @@ public final class FrequencyEngine {
             var surfaces = scene.capture() == null ? null : scene.capture().preparedSurfaces();
             if (scene.reflection() && scene.maxPaths() > 1 && surfaces == null) return unavailable;
             var paths = new ArrayList<VisualPath>();
+            boolean diffraction = scene.reflection() && scene.capture() != null && surfaces != null && scene.maxPaths() > 1 && (signal.bandwidthHz() == 0.0 ? scene.capture().diffractionEnabled() : scene.capture().mayHaveMovingDiffraction(from, to, tx, signal.frequencyHz()));
             double combined, directGain;
             if (signal.bandwidthHz() == 0.0) {
-                var arrivals = visualArrivals(scene, signal, signal, from, to, tx, rx, searchRange, center, bandwidth, skirt, unfiltered, geometry, surfaces);
+                var arrivals = visualArrivals(scene, signal, signal, from, to, tx, rx, searchRange, center, bandwidth, skirt, unfiltered, geometry, diffraction, surfaces);
                 var accumulator = new WaveMultipathMath.Accumulator();
                 directGain = unfiltered ? 1.0 : FrequencySpectralReception.powerFraction(signal, arrivals.getFirst().frequency(), center, bandwidth, skirt);
                 for (var arrival : arrivals) {
@@ -2898,9 +2921,8 @@ public final class FrequencyEngine {
             } else {
                 boolean profiles = scene.snapshot() != null && scene.snapshot().materialsEnabled() && FrequencyMaterialRules.hasFrequencyProfiles();
                 double[] breakpoints = profiles ? FrequencyMaterialRules.frequencyBandBreakpoints(signal.lowFrequencyHz(), signal.highFrequencyHz()) : null;
-                double[] individualPower = geometry ? new double[8] : null;
                 var carrierPaths = new ArrayList<VisualArrival>(8);
-                var result = FrequencyBroadbandReception.evaluateMoving(signal, center, bandwidth, skirt, breakpoints, (hz, sampled) -> {
+                FrequencyBroadbandReception.MovingPathSampler sampler = (hz, sampled) -> {
                     if (obsolete.getAsBoolean()) {
                         sampled.add(Double.NaN, 0.0, 0.0, 0.0);
                         return;
@@ -2908,29 +2930,22 @@ public final class FrequencyEngine {
 
                     try (var band = profiles && hz == signal.frequencyHz() ? FrequencyMaterialRules.beginMovingBand(signal.lowFrequencyHz(), signal.highFrequencyHz()) : null) {
                         var carrier = new FrequencySignal(hz, signal.amplitude(), signal.phaseRadians(), signal.propagationSpeed());
-                        var arrivals = visualArrivals(scene, signal, carrier, from, to, tx, rx, searchRange, center, bandwidth, skirt, unfiltered, geometry, surfaces);
-                        if (geometry) {
-                            if (carrierPaths.isEmpty()) carrierPaths.addAll(arrivals);
-                            else if (arrivals.size() != carrierPaths.size()) {
-                                sampled.add(Double.NaN, 0.0, 0.0, 0.0);
-                                return;
-                            } else {
-                                for (int i = 0; i < arrivals.size(); i++) {
-                                    if (!arrivals.get(i).points().equals(carrierPaths.get(i).points())) {
-                                        sampled.add(Double.NaN, 0.0, 0.0, 0.0);
-                                        return;
-                                    }
-                                }
-                            }
-                        }
+                        boolean showGeometry = geometry && hz == signal.frequencyHz() && carrierPaths.isEmpty();
+                        var arrivals = visualArrivals(scene, signal, carrier, from, to, tx, rx, searchRange, center, bandwidth, skirt, unfiltered, showGeometry, diffraction, surfaces);
+                        if (showGeometry) carrierPaths.addAll(arrivals);
                         for (var arrival : arrivals) sampled.add(arrival.frequency(), arrival.amplitude(), arrival.delay(), arrival.offset());
                         if (band != null) sampled.materialBreakpoints(band.breakpoints());
                     }
-                }, unfiltered, individualPower);
+                };
+                var result = diffraction ? FrequencyBroadbandReception.evaluateMovingVariable(signal, center, bandwidth, skirt, breakpoints, sampler, unfiltered) : FrequencyBroadbandReception.evaluateMoving(signal, center, bandwidth, skirt, breakpoints, sampler, unfiltered, null);
                 combined = result.amplitude();
                 if (!Double.isFinite(combined)) return unavailable;
                 directGain = unfiltered ? 1.0 : result.center().count() == 0 ? 0.0 : FrequencySpectralReception.powerFraction(signal, result.center().frequency(0), center, bandwidth, skirt);
-                if (geometry) for (int i = 0; i < carrierPaths.size(); i++) if (individualPower[i] > 0.0) paths.add(visualPath(scene, signal, carrierPaths.get(i), Math.sqrt(individualPower[i])));
+                for (var arrival : carrierPaths) {
+                    double gain = unfiltered ? 1.0 : FrequencySpectralReception.powerFraction(signal, arrival.frequency(), center, bandwidth, skirt);
+                    double filtered = arrival.amplitude() * Math.sqrt(gain);
+                    if (filtered > 0.0) paths.add(visualPath(scene, signal, arrival, filtered));
+                }
             }
 
             return new VisualReception(from, to, directGain, combined, Double.isFinite(combined), paths);
@@ -2942,7 +2957,7 @@ public final class FrequencyEngine {
     private static VisualPath visualPath(VisualScene scene, FrequencySignal signal, VisualArrival arrival, double amplitude) {
         double phase = FrequencyMath.phaseAtTime(signal.frequencyHz(), 0.0, arrival.offset(), arrival.delay());
         phase = FrequencyMath.phaseAtTick(signal.frequencyHz(), scene.tick(), phase);
-        return new VisualPath(arrival.points(), amplitude, arrival.frequency(), arrival.delay(), phase);
+        return new VisualPath(arrival.points(), amplitude, arrival.frequency(), arrival.delay(), phase, arrival.interactions());
     }
 
     @org.jetbrains.annotations.ApiStatus.Internal
@@ -3279,6 +3294,20 @@ public final class FrequencyEngine {
         });
 
         return sum[0];
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public boolean isVisualEndpointRegistered(FrequencyEndpoint endpoint) {
+        checkRunning();
+        if (endpoint instanceof MountedFrequencyEndpoint mounted && (mounted.mountedState().owner().isRemoved() || mounted.mountedState().owner().level() != level)) return false;
+        return endpoint instanceof FrequencyEmitter tx && emitters.containsKey(tx) || endpoint instanceof FrequencyReceiver rx && receivers.containsKey(rx);
+    }
+
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public void forEachVisualMountedEndpoint(boolean receiver, java.util.function.Consumer<FrequencyEndpoint> consumer) {
+        checkRunning();
+        Iterable<? extends FrequencyEndpoint> endpoints = receiver ? receivers.keySet() : emitters.keySet();
+        for (var endpoint : endpoints) if (endpoint instanceof MountedFrequencyEndpoint mounted && !mounted.mountedState().owner().isRemoved() && mounted.mountedState().owner().level() == level) consumer.accept(endpoint);
     }
 
     public int emitterCount() {

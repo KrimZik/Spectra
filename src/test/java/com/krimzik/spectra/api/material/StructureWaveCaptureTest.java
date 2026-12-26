@@ -24,6 +24,8 @@ import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 
 class StructureWaveCaptureTest {
     private static final WaveMaterialGeometryCache.Bounds BOUNDS = new WaveMaterialGeometryCache.Bounds(0, 65, 0, 15, 78, 15);
@@ -202,6 +204,30 @@ class StructureWaveCaptureTest {
         assertTrue(nativeMoving.forEachDiffractionSpectralComponent(motion(a), motion(b), SIGNAL, 8, false, f -> true, (f, amp, delay, phase) -> oldSpectral.add(new Spectral(f, amp, delay, phase))));
         assertTrue(moving.forEachDiffractionSpectralComponent(motion(a), motion(b), SIGNAL, 8, false, f -> true, (f, amp, delay, phase) -> newSpectral.add(new Spectral(f, amp, delay, phase))));
         compareSpectral(oldSpectral, newSpectral);
+    }
+
+    @Test
+    void movingRegisteredGeometryVisualArrivalsMatchReception() {
+        try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS)) {
+            config.when(FrequencyMaterialConfig::diffractionEnabled).thenReturn(true);
+            config.when(FrequencyMaterialConfig::maxDiffractionEdges).thenReturn(2);
+            var scene = scene(true, false);
+            var frame = frame(0.31, 1, 1, PIVOT);
+            var a = vec(frame.toParent(new Point(6.5, 70.5, 3.25)));
+            var b = vec(frame.toParent(new Point(3.25, 70.5, 6.5)));
+            for (var field : List.of(STILL, MOVING)) {
+                var capture = structureCapture(scene, new Object(), frame, field);
+                var normal = new ArrayList<Spectral>();
+                var visual = new ArrayList<Spectral>();
+                assertTrue(capture.forEachReceptionDiffractionComponent(motion(a), motion(b), SIGNAL, 8, false, f -> true, (f, amp, d, p) -> normal.add(new Spectral(f, amp, d, p))));
+                assertTrue(capture.forEachVisualDiffractionComponent(motion(a), motion(b), SIGNAL, 8, false, f -> true, (points, kinds, f, amp, d, p) -> {
+                    assertFalse(points.isEmpty());
+                    assertNotEquals(0, kinds);
+                    visual.add(new Spectral(f, amp, d, p));
+                }));
+                compareSpectral(normal, visual);
+            }
+        }
     }
 
     @Test

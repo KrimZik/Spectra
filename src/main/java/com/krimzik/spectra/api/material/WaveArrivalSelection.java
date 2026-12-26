@@ -5,7 +5,7 @@ import com.krimzik.spectra.math.WaveMultipathMath;
 import com.krimzik.spectra.math.WavePathGeometry;
 import com.krimzik.spectra.math.WavePathSolver;
 
-final class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePathSolver.DepthArrivalConsumer, StationaryReflectionCache.Arrival {
+class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePathSolver.DepthArrivalConsumer, StationaryReflectionCache.Arrival {
     private final double[] values = new double[7 * 4];
     private double[] interactionFrequencies;
     private WaveDiffractionPairs.Workspace coupledWorkspace;
@@ -90,7 +90,11 @@ final class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePa
     }
 
     void acceptSpectral(double frequency, double amplitude, double delay, double phase) {
-        if (!(amplitude > minimumAmplitude())) return;
+        insert(frequency, amplitude, delay, phase);
+    }
+
+    final int insert(double frequency, double amplitude, double delay, double phase) {
+        if (!(amplitude > minimumAmplitude())) return -1;
         int slot = Math.min(count, limit - 4);
         while (slot > 0 && amplitude > values[slot - 4]) {
             values[slot] = values[slot - 4];
@@ -105,6 +109,23 @@ final class WaveArrivalSelection implements WaveDiffractionPaths.Arrival, WavePa
         values[slot + 2] = phase;
         values[slot + 3] = frequency;
         count = Math.min(count + 4, limit);
+        return slot / 4;
+    }
+
+    final int size() { return count / 4; }
+
+    final double carrierFrequency() { return frequency; }
+
+    void acceptEdge(double frequency, double amplitude, double delay, double phase, WavePathGeometry.Point edge) {
+        acceptSpectral(frequency, amplitude, delay, phase);
+    }
+
+    void acceptPair(double frequency, double amplitude, double delay, double phase, WavePathGeometry.Point first, WavePathGeometry.Point second, WaveDiffractionPaths.Frame frame) {
+        acceptSpectral(frequency, amplitude, delay, phase);
+    }
+
+    void acceptMixed(double frequency, double amplitude, double delay, double phase, WavePathGeometry.Point bounce, WavePathGeometry.Point edge, boolean reverse) {
+        acceptSpectral(frequency, amplitude, delay, phase);
     }
 
     @Override
