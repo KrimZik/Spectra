@@ -2,6 +2,7 @@ package com.krimzik.spectra.api;
 
 import com.krimzik.spectra.api.TRx.FrequencyEmitter;
 import com.krimzik.spectra.api.TRx.FrequencyReceiver;
+import com.krimzik.spectra.api.consumers.FrequencyReceptionBatchConsumer;
 import com.krimzik.spectra.api.material.FrequencyMaterialAttenuation;
 import com.krimzik.spectra.api.material.FrequencyMaterialConfig;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
@@ -934,13 +935,17 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         var access = (com.krimzik.spectra.api.material.FrequencyMaterialSectionAccess) section;
         var material = mock(com.krimzik.spectra.api.material.FrequencyMaterialSectionSnapshot.class);
         when(material.cell(anyInt(), anyInt(), anyInt())).thenReturn(new com.krimzik.spectra.api.material.FrequencyMaterialSectionSnapshot.Cell(0.0, com.krimzik.spectra.api.material.FrequencyMaterialClassifier.METAL, -1));
+        when(section.getBlockState(anyInt(), anyInt(), anyInt())).thenReturn(net.minecraft.world.level.block.Blocks.IRON_BLOCK.defaultBlockState());
         when(access.spectra$materialSnapshot(server)).thenReturn(material);
         when(access.spectra$materialSnapshotCurrent(eq(server), any())).thenReturn(true);
         metalSections[0] = section;
         when(air.getSections()).thenReturn(airSections);
         when(metal.getSections()).thenReturn(metalSections);
         when(air.getBlockState(any(BlockPos.class))).thenReturn(net.minecraft.world.level.block.Blocks.AIR.defaultBlockState());
-        when(metal.getBlockState(any(BlockPos.class))).thenReturn(net.minecraft.world.level.block.Blocks.IRON_BLOCK.defaultBlockState());
+        when(metal.getBlockState(any(BlockPos.class))).thenAnswer(call -> {
+            BlockPos pos = call.getArgument(0);
+            return pos.getY() >= 0 && pos.getY() < 16 ? net.minecraft.world.level.block.Blocks.IRON_BLOCK.defaultBlockState() : net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+        });
         when(chunks.getChunkNow(anyInt(), anyInt())).thenAnswer(call -> (int) call.getArgument(0) == 1 ? metal : air);
         FrequencySignal wave = new FrequencySignal(100.0, 1.0, 0.4, 100.0);
         registerInterferenceEmitter(engine, new Vec3(14.5, 8.5, 8.5), wave);
@@ -1131,6 +1136,65 @@ class FrequencyEngineParallelReceptionTest extends FrequencyEngineFixture {
         long sharedPaths = Long.parseLong(frame[3]);
         assertTrue(sharedReceivers > 0, summary);
         assertEquals(sharedReceivers * 1024L, sharedPaths, summary);
+    }
+
+    @Test
+    void rawReceptionNotifiesRetriesAndTerminalDiscardWithoutWaitingForViewTimeout() throws Exception {
+        requireWorkers();
+        registerEmitters(1024);
+        TestReceiver receiver = new TestReceiver(440.0, 0.0);
+        engine.registerReceiver(receiver);
+        var callbacks = new AtomicInteger();
+        var availability = new java.util.ArrayList<Boolean>();
+        var pending = new java.util.ArrayList<Boolean>();
+        var consumer = new FrequencyReceptionBatchConsumer.Raw() {
+            @Override
+            public void accept(FrequencyReceptionBatch batch) {
+                callbacks.incrementAndGet();
+            }
+
+            @Override
+            public void unavailable(boolean retrying) {
+                availability.add(retrying);
+                pending.add(engine.isReceptionPending(receiver, this));
+            }
+        };
+
+        try (MockedStatic<FrequencyMaterialConfig> config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS)) {
+            config.when(FrequencyMaterialConfig::reflectionEnabled).thenReturn(true);
+            config.when(FrequencyMaterialConfig::maxReflectionBounces).thenReturn(3);
+            config.when(FrequencyMaterialConfig::maxPropagationPaths).thenReturn(8);
+            engine.receiveInRange(receiver, 1.0, consumer);
+            assertTrue(engine.isReceptionPending(receiver, consumer));
+            int invalidated = 0;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (engine.pendingReceptionBatchCount() != 0 && System.nanoTime() < deadline) {
+                simulatedGameTick.incrementAndGet();
+                engine.processCompletedReceptionBatches();
+                if (engine.submittedReceptionBatchCount() > invalidated) {
+                    invalidated = engine.submittedReceptionBatchCount();
+                    engine.onChunkUnload(Long.MIN_VALUE);
+                }
+                Thread.sleep(1);
+            }
+
+            assertEquals(0, engine.pendingReceptionBatchCount(), engine.receptionDebugState());
+            assertEquals(3, invalidated);
+            assertEquals(java.util.List.of(true, true, false), availability);
+            assertEquals(java.util.List.of(true, true, false), pending);
+            assertFalse(engine.isReceptionPending(receiver, consumer));
+            assertEquals(1, engine.exhaustedReflectionRequests());
+            assertEquals(0, callbacks.get());
+            assertEquals(0.0, engine.receptionTimings().synchronousMs());
+
+            config.when(FrequencyMaterialConfig::reflectionEnabled).thenReturn(false);
+            engine.receiveInRange(receiver, 1.0, consumer);
+            assertTrue(engine.isReceptionPending(receiver, consumer));
+            drain();
+            assertEquals(1, callbacks.get());
+            assertFalse(engine.isReceptionPending(receiver, consumer));
+            assertEquals(java.util.List.of(true, true, false), availability);
+        }
     }
 
     @Test

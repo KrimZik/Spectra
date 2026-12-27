@@ -248,18 +248,23 @@ public final class FrequencySignalVisualization {
         }
 
         if (view.pathRequestPending && tick - view.lastQuery >= VIEW_TIMEOUT_TICKS) {
-            view.restartPaths();
+            boolean pending = view.pathConsumer != null && FrequencyApi.get(level).isReceptionPending(receiver, view.pathConsumer);
+            view.checkPathWatchdog(tick, pending);
             return;
         }
         if (view.dirty || view.pathRequestPending || tick >= view.lastQuery && tick - view.lastQuery < FAST_REFRESH_TICKS) return;
         view.lastQuery = tick;
         long revision = view.revision;
         FrequencyEngine engine = FrequencyApi.get(level);
-        view.pathRequestPending = true;
-        try {
-            engine.receiveInRange(receiver, RANGE, (FrequencyReceptionBatchConsumer.Raw) batch -> {
-                if (VIEWS.get(player.getUUID()) != view || !view.accepts(revision) || view.rulesRevision != FrequencyMaterialRules.revision()) return;
-                view.pathRequestPending = false;
+        var consumer = new FrequencyReceptionBatchConsumer.Raw() {
+            private boolean active() {
+                return VIEWS.get(player.getUUID()) == view && view.accepts(revision) && view.pathConsumer == this && view.rulesRevision == FrequencyMaterialRules.revision();
+            }
+
+            @Override
+            public void accept(FrequencyReceptionBatch batch) {
+                if (!active()) return;
+                view.finishPaths();
                 if (player.isRemoved() || player.serverLevel() != level || view.receiver() != receiver || !view.withinRange()) return;
 
                 var traces = new ArrayList<WatchedTrace>();
@@ -274,9 +279,18 @@ public final class FrequencySignalVisualization {
                     traces.add(new WatchedTrace(trace, emitter, signal, batch.rawGeometryDependency(i)));
                 }
                 view.publishPaths(traces, batch.size(), anchor(level, receiver), batch.capturedReceiverPosition());
-            });
+            }
+
+            @Override
+            public void unavailable(boolean retrying) {
+                if (active()) view.receptionUnavailable(retrying);
+            }
+        };
+        view.beginPaths(consumer);
+        try {
+            engine.receiveInRange(receiver, RANGE, consumer);
         } catch (RuntimeException exception) {
-            view.pathRequestPending = false;
+            if (view.pathConsumer == consumer) view.receptionUnavailable(false);
         }
     }
 
@@ -632,6 +646,13 @@ public final class FrequencySignalVisualization {
     }
 
     record WatchedTrace(Trace trace, FrequencyEmitter emitter, FrequencySignal signal, RawWaveTrace.Dependency dependency) {
+        boolean motionChanged(Vec3 receiverPosition, Vec3 sourcePosition) {
+            var path = trace.pathView();
+            if (path == null) return false;
+            if (receiverPosition != null && !path.receiver().equals(receiverPosition) || sourcePosition != null && !path.transmitter().equals(sourcePosition)) return true;
+            return dependency != null && (dependency.reflection() != null ? dependency.reflection().hasMovingReflectors() : dependency.direct().hasMaterialShipDependencies());
+        }
+
         WatchedTrace refreshing() {
             if (trace.pathView() == null || trace.pathView().refreshing()) return this;
             Trace previous = trace;
@@ -663,7 +684,9 @@ public final class FrequencySignalVisualization {
         long rangeGeneration;
         long pathGeneration;
         boolean pathRequestPending;
+        FrequencyReceptionBatchConsumer.Raw pathConsumer;
         boolean geometryDirty;
+        boolean motionDirty;
         boolean unknownStructureChange;
         StructureChange structureChange;
         boolean pathRefreshPending;
@@ -671,9 +694,41 @@ public final class FrequencySignalVisualization {
         int matchingPaths;
         EndpointAnchor pathReceiverAnchor;
 
-        void retirePaths() {
+        void beginPaths(FrequencyReceptionBatchConsumer.Raw consumer) {
+            pathConsumer = consumer;
+            pathRequestPending = true;
+        }
+
+        void finishPaths() {
+            pathConsumer = null;
             pathRequestPending = false;
+        }
+
+        void receptionUnavailable(boolean retrying) {
+            if (!retrying) {
+                long submitted = lastQuery;
+                restartPaths();
+                lastQuery = submitted;
+                return;
+            }
+            geometryDirty = true;
+            motionDirty = true;
+        }
+
+        void checkPathWatchdog(long tick, boolean pending) {
+            if (!pending) {
+                restartPaths();
+                return;
+            }
+            lastQuery = tick;
+            receptionUnavailable(true);
+            pathRefreshPending = true;
+        }
+
+        void retirePaths() {
+            finishPaths();
             geometryDirty = false;
+            motionDirty = false;
             unknownStructureChange = false;
             structureChange = null;
             pathRefreshPending = false;
@@ -683,10 +738,11 @@ public final class FrequencySignalVisualization {
         }
 
         void restartPaths() {
-            pathRequestPending = false;
+            finishPaths();
             lastQuery = Long.MIN_VALUE / 2;
             revision++;
             geometryDirty = true;
+            motionDirty = true;
             pathRefreshPending = true;
         }
 
@@ -696,6 +752,7 @@ public final class FrequencySignalVisualization {
             pathReceiverAnchor = receiverAnchor;
             origin = capturedPosition;
             geometryDirty = false;
+            motionDirty = false;
             unknownStructureChange = false;
             structureChange = null;
             pathRefreshPending = false;
@@ -714,6 +771,8 @@ public final class FrequencySignalVisualization {
 
         void refreshPaths() {
             geometryDirty = false;
+            boolean motion = motionDirty;
+            motionDirty = false;
             boolean unknown = unknownStructureChange;
             var structure = structureChange;
             unknownStructureChange = false;
@@ -729,7 +788,7 @@ public final class FrequencySignalVisualization {
                     continue;
                 }
                 var trace = watched.trace();
-                if (trace.pathView() != null && !trace.pathView().refreshing() && (!watched.signal().equals(watched.emitter().signal()) || unknown || structure != null && structure.affects(watched.dependency()) || !currentGeometry(watched.dependency(), checked))) {
+                if (trace.pathView() != null && !trace.pathView().refreshing() && (!watched.signal().equals(watched.emitter().signal()) || unknown || structure != null && structure.affects(watched.dependency()) || motion && watched.motionChanged(lastPosition, endpointWorld(level, watched.emitter())) || !currentGeometry(watched.dependency(), checked))) {
                     watched = watched.refreshing();
                     changed = true;
                 }

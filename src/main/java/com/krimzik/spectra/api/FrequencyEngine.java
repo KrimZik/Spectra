@@ -2285,6 +2285,19 @@ public final class FrequencyEngine {
         queueReceptionRequest(new ReceptionRequest(receiver, registration, rangeMeters, null, consumer, 0));
     }
 
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public boolean isReceptionPending(FrequencyReceiver receiver, FrequencyReceptionBatchConsumer.Raw consumer) {
+        checkRunning();
+        Objects.requireNonNull(consumer);
+        var registration = receivers.get(receiver);
+        if (registration == null) return false;
+        var active = registration.activeReceptionRequest;
+        if (active != null && active.batchConsumer() == consumer) return true;
+        var waiting = registration.waitingReceptionRequests;
+        if (waiting != null) for (var request : waiting) if (request.batchConsumer() == consumer) return true;
+        return false;
+    }
+
     private void validateReceptionRequest(FrequencyReceiver receiver, double rangeMeters) {
         checkRunning();
 
@@ -4550,7 +4563,7 @@ public final class FrequencyEngine {
                         continue;
                     }
                     if (prepared == null) {
-                        completeReceptionRequest(request);
+                        discardReceptionRequest(request);
                         continue;
                     }
                 }
@@ -4566,7 +4579,7 @@ public final class FrequencyEngine {
                     }
 
                     if (prepared == null) {
-                        completeReceptionRequest(request);
+                        discardReceptionRequest(request);
                     }
                 }
 
@@ -4928,6 +4941,24 @@ public final class FrequencyEngine {
         receptionQueue.addLast(next);
     }
 
+    private void notifyReceptionUnavailable(ReceptionRequest request, boolean retrying) {
+        if (!(request.batchConsumer() instanceof FrequencyReceptionBatchConsumer.Raw raw)) return;
+        activeQueries++;
+        try {
+            raw.unavailable(retrying);
+        } catch (RuntimeException exception) {
+            LOGGER.error("Reception availability callback failed", exception);
+        } finally {
+            activeQueries--;
+        }
+    }
+
+    private void discardReceptionRequest(ReceptionRequest request) {
+        boolean active = request.registration().activeReceptionRequest == request;
+        completeReceptionRequest(request);
+        if (active) notifyReceptionUnavailable(request, false);
+    }
+
     private static boolean heavyAsyncReflection() {
         return FrequencyMaterialConfig.workerThreads() > 0 && FrequencyMaterialConfig.reflectionEnabled()
                 && FrequencyMaterialConfig.maxPropagationPaths() >= 4 && FrequencyMaterialConfig.maxReflectionBounces() >= 2;
@@ -4965,7 +4996,8 @@ public final class FrequencyEngine {
                 receptionExhaustedReflectionRequests++;
                 if ((receptionExhaustedReflectionRequests & (receptionExhaustedReflectionRequests - 1)) == 0)
                     LOGGER.warn("Expensive reflection requests exhausted asynchronous retries: {}", receptionExhaustedReflectionRequests);
-                completeReceptionRequest(request);
+                discardReceptionRequest(request);
+                return;
             } else syncReception.addLast(request);
         } else {
             ReceptionRequest retried = new ReceptionRequest(request.receiver(), registration, request.range(), request.consumer(), request.batchConsumer(), request.retries() + 1);
@@ -4975,6 +5007,7 @@ public final class FrequencyEngine {
 
             receptionQueue.addLast(retried);
         }
+        notifyReceptionUnavailable(request, true);
     }
 
     private boolean hasReceptionWork() {
@@ -5126,7 +5159,7 @@ public final class FrequencyEngine {
             if (receivers.get(request.receiver()) != request.registration()) {
                 batch.nextReceiver++;
                 batch.nextDeliverySlot = -1;
-                completeReceptionRequest(request);
+                discardReceptionRequest(request);
                 continue;
             }
 
@@ -5276,6 +5309,7 @@ public final class FrequencyEngine {
             }
 
             long syncStart = System.nanoTime();
+            boolean delivered = false;
 
             try {
                 if (request.batchConsumer() == null) {
@@ -5319,6 +5353,7 @@ public final class FrequencyEngine {
                     }
                     request.batchConsumer().accept(new FrequencyReceptionBatch(receiver, level.getGameTime(), position, frequency, bandwidth, skirt, requirements, List.copyOf(candidates), amplitudes.toDoubleArray(), travelTimes.toDoubleArray(), phases.toDoubleArray(), waves.toArray(FrequencySpectralReception.Wave[]::new), 0, rawPaths));
                 }
+                delivered = true;
             } catch (RuntimeException exception) {
                 LOGGER.error("Deferred synchronous reception failed", exception);
             } finally {
@@ -5326,7 +5361,8 @@ public final class FrequencyEngine {
                 receptionSyncNanos += elapsed;
                 receptionMaxSingleSyncNanos = Math.max(receptionMaxSingleSyncNanos, elapsed);
 
-                completeReceptionRequest(request);
+                if (delivered) completeReceptionRequest(request);
+                else discardReceptionRequest(request);
             }
         }
     }

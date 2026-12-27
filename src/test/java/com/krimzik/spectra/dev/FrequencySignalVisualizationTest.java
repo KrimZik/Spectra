@@ -222,6 +222,59 @@ class FrequencySignalVisualizationTest {
     }
 
     @Test
+    void motionRetryKeepsRequestAndTerminalDiscardReleasesIt() {
+        var view = new FrequencySignalVisualization.ViewWatch(null, null, BlockPos.ZERO, false, 0.0);
+        com.krimzik.spectra.api.consumers.FrequencyReceptionBatchConsumer.Raw raw = batch -> {};
+        view.beginPaths(raw);
+        view.lastQuery = 20;
+        long revision = view.revision;
+        view.receptionUnavailable(true);
+        assertTrue(view.pathRequestPending);
+        assertSame(raw, view.pathConsumer);
+        assertTrue(view.accepts(revision));
+        assertTrue(view.geometryDirty);
+        assertTrue(view.motionDirty);
+
+        view.checkPathWatchdog(120, true);
+        assertTrue(view.pathRequestPending);
+        assertSame(raw, view.pathConsumer);
+        assertTrue(view.accepts(revision));
+        assertEquals(120L, view.lastQuery);
+
+        view.receptionUnavailable(false);
+        assertFalse(view.pathRequestPending);
+        assertNull(view.pathConsumer);
+        assertFalse(view.accepts(revision));
+        assertEquals(120L, view.lastQuery);
+        assertTrue(view.pathRefreshPending);
+
+        var retry = (com.krimzik.spectra.api.consumers.FrequencyReceptionBatchConsumer.Raw) batch -> {};
+        view.beginPaths(retry);
+        assertSame(retry, view.pathConsumer);
+        view.finishPaths();
+        assertFalse(view.pathRequestPending);
+        assertNull(view.pathConsumer);
+    }
+
+    @Test
+    void motionChangesOnlyMarkPathsThatHaveMoved() {
+        var original = trace(BlockPos.ZERO);
+        var emitter = mock(FrequencyEmitter.class);
+        var signal = new FrequencySignal(915_000_000.0, 1.0, 0.0, 299_792_458.0);
+        var watched = new FrequencySignalVisualization.WatchedTrace(original, emitter, signal, null);
+        var source = original.pathView().transmitter();
+        var receiver = original.pathView().receiver();
+        assertFalse(watched.motionChanged(receiver, source));
+        assertTrue(watched.motionChanged(receiver.add(0, 1, 0), source));
+        assertTrue(watched.motionChanged(receiver, source.add(1, 0, 0)));
+        var refreshing = watched.refreshing();
+        assertTrue(refreshing.trace().pathView().refreshing());
+        assertEquals(source, refreshing.trace().pathView().transmitter());
+        assertEquals(receiver, refreshing.trace().pathView().receiver());
+        assertEquals(original.pathView().paths(), refreshing.trace().pathView().paths());
+    }
+
+    @Test
     void mountedAimAndRegisteredSceneFreshness() {
         var eye = Vec3.ZERO;
         var look = new Vec3(1, 0, 0);

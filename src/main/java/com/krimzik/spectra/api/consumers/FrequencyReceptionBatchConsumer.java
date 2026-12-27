@@ -7,5 +7,7 @@ public interface FrequencyReceptionBatchConsumer {
     void accept(FrequencyReceptionBatch batch);
 
     @FunctionalInterface
-    interface Raw extends FrequencyReceptionBatchConsumer {}
+    interface Raw extends FrequencyReceptionBatchConsumer {
+        default void unavailable(boolean retrying) {}
+    }
 }
