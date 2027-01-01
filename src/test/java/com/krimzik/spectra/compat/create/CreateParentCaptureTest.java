@@ -80,6 +80,19 @@ class CreateParentCaptureTest {
     }
 
     @Test
+    void rigidChildNormalizationPreservesGenuineParentScale() {
+        var pose = pose();
+        double c = 0.7295799851417542, s = -0.6839653849601746;
+        var child = new StructureCoordinateFrame(PIVOT, ANCHOR, new Point(c, 0, -s), Y, new Point(s, 0, c));
+        var capture = new CreateParentCapture();
+        var sample = capture.capture(new Object(), pose, child, 1, p -> ZERO);
+        assertPoint(project(pose, child.toParent(new Point(3.5, 0.5, 2.5))), sample.frame().toParent(new Point(3.5, 0.5, 2.5)));
+        assertEquals(2.0, sample.materialFrame().alongX().distanceTo(ZERO), 1.0e-12);
+        assertEquals(2.0, sample.materialFrame().alongZ().distanceTo(ZERO), 1.0e-12);
+        assertTrue(Math.abs(sample.frame().alongX().distanceTo(ZERO) - 2.0) > 1.0e-6);
+    }
+
+    @Test
     void rotationOnlyMotionAndDiscontinuousParentsDoNotCreateFalseTranslation() {
         var pose = pose();
         var capture = new CreateParentCapture();

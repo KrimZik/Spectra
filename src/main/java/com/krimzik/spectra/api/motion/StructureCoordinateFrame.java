@@ -48,6 +48,18 @@ public final class StructureCoordinateFrame {
         return scale(transformed, 1.0 / length);
     }
 
+    public StructureCoordinateFrame unitRotation() {
+        Point x = unitAxis(alongX), y = unitAxis(alongY), z = unitAxis(alongZ);
+        if (x == alongX && y == alongY && z == alongZ) return this;
+        return new StructureCoordinateFrame(localOrigin, parentOrigin, x, y, z);
+    }
+
+    private static Point unitAxis(Point axis) {
+        double length = Math.hypot(Math.hypot(axis.x(), axis.y()), axis.z());
+        if (!(Math.abs(length - 1.0) <= 1.0e-3)) throw new IllegalArgumentException("Invalid rigid structure rotation");
+        return Math.abs(length - 1.0) <= 8.0 * Math.ulp(1.0) ? axis : scale(axis, 1.0 / length);
+    }
+
     public StructureCoordinateFrame compose(StructureCoordinateFrame child) {
         return new StructureCoordinateFrame(child.localOrigin, toParent(child.parentOrigin), directionToParent(child.alongX), directionToParent(child.alongY), directionToParent(child.alongZ));
     }

@@ -216,6 +216,53 @@ class WaveReflectedDiffractionTest {
     }
 
     @Test
+    void denseReflectedEndpointPruningPreservesEveryPlaneAndSpectralArrival() {
+        var planes = new ArrayList<WavePathSolver.Surface>();
+        planes.add(new WavePathSolver.Surface(new Point(2, -2, 4), new Point(0, 1, 0), new Point(1, 0, 0), new Point(0, 0, 1), 2, 2, 0.5, true));
+        for (int i = 0; i < 24; i++) planes.add(new WavePathSolver.Surface(new Point(100 + i, -4 - i, 4), new Point(0, 1, 0), new Point(1, 0, 0), new Point(0, 0, 1), 2, 2, 0.7));
+        var surfaces = WavePathSolver.prepareSurfaces(planes);
+        assertTrue(surfaces.planeCount() >= 16);
+        record Spectral(double frequency, double amplitude, double delay, double phase) {}
+        for (boolean framed : new boolean[]{false, true}) {
+            int shift = framed ? -16 : 0;
+            var edges = new ArrayList<WaveMaterialGeometry.DiffractionEdge>();
+            edges.add(new WaveMaterialGeometry.DiffractionEdge(EDGE.x() + shift, EDGE.y(), EDGE.z(), EDGE.axis(), EDGE.length(), EDGE.solidQuadrant(), EDGE.material()));
+            for (int i = 0; i < 128; i++) edges.add(new WaveMaterialGeometry.DiffractionEdge(shift + i - 64, i % 17 - 8, i % 9 - 4, i % 3, 8, i % 4, EDGE.material()));
+            var pose = new WaveDiffractionPaths.Frame() {
+                public Point worldPoint(Point local) { return new Point(local.x() - shift, local.y(), local.z()); }
+                public Point velocityAt(Point local) { return new Point(0.25, 0, 0); }
+            };
+            var frame = framed ? new WaveDiffractionPairs.FramedEdges(new WaveDiffractionPairs(edges), pose, point -> new Point(point.x() + shift, point.y(), point.z())) : null;
+            List<WaveMaterialGeometry.DiffractionEdge> ordered = framed ? frame.edgeList : edges;
+            var dense = new WaveArrivalSelection();
+            var reference = new WaveArrivalSelection();
+            var denseWorkspace = new WaveDiffractionPairs.Workspace();
+            var referenceWorkspace = new WaveDiffractionPairs.Workspace();
+            for (boolean reverse : new boolean[]{false, true}) for (boolean moving : new boolean[]{false, true}) {
+                var source = reverse ? RECEIVER : SOURCE;
+                var receiver = reverse ? SOURCE : RECEIVER;
+                var tx = moving ? new FrequencyMotionSnapshot(source.x(), source.y(), source.z(), 0, 0, 0) : null;
+                var rx = moving ? new FrequencyMotionSnapshot(receiver.x(), receiver.y(), receiver.z(), 1, 0, 2) : null;
+                WaveDiffractionPaths.ReflectorMotion reflector = (index, point) -> new FrequencyMotionSnapshot(point.x(), point.y(), point.z(), 0, 0, 0);
+                dense.reset(8, FREQUENCY);
+                reference.reset(8, FREQUENCY);
+                denseWorkspace.resetProfile();
+                referenceWorkspace.resetProfile();
+                WaveDiffractionPaths.visitReflected(ordered, surfaces, source, receiver, FREQUENCY, SPEED, 1, 0.3, (a, b, d) -> d * 0.2, dense, denseWorkspace, frame, tx, rx, ignored -> true, reflector);
+                for (int plane = 0; plane < surfaces.planeCount(); plane++) WaveDiffractionPaths.visitReflected(ordered, surfaces, source, receiver, FREQUENCY, SPEED, 1, 0.3, (a, b, d) -> d * 0.2, reference, referenceWorkspace, frame, tx, rx, ignored -> true, reflector, plane, plane + 1);
+                var expected = new ArrayList<Spectral>();
+                var actual = new ArrayList<Spectral>();
+                reference.forEachSpectral((f, a, d, p) -> expected.add(new Spectral(f, a, d, p)));
+                dense.forEachSpectral((f, a, d, p) -> actual.add(new Spectral(f, a, d, p)));
+                assertFalse(expected.isEmpty());
+                assertEquals(expected, actual);
+                assertEquals(referenceWorkspace.candidates, denseWorkspace.candidates);
+                assertEquals(referenceWorkspace.offered, denseWorkspace.offered);
+            }
+        }
+    }
+
+    @Test
     void receiverMasksPreserveTheLastBitAndLargeEdgeLists() {
         var surfaces = surfaces(2, 2, 0.5, false);
         var selection = new WaveArrivalSelection();

@@ -1,6 +1,7 @@
 package com.krimzik.spectra.api.material;
 
 import net.minecraft.core.registries.Registries;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
@@ -25,6 +26,7 @@ public final class FrequencyMaterialClassifier {
     public static final ResourceLocation STONE = id("stone");
     public static final ResourceLocation METAL = id("metal");
     public static final ResourceLocation GENERIC = id("generic");
+    private static final ResourceLocation DEV_TRANSMITTER = id("dev_transmitter"), DEV_RECEIVER = id("dev_receiver");
 
     private static final TagKey<Block> METAL_TAG = tag("metal");
     private static final TagKey<Block> STONE_TAG = tag("stone");
@@ -109,6 +111,11 @@ public final class FrequencyMaterialClassifier {
         if (state.is(LOG_TAG) || state.is(BlockTags.LOGS)) return LOG;
         if (state.is(WOOD_TAG) || state.is(BlockTags.PLANKS)) return WOOD;
 
-        return GENERIC;
+        var block = state.getBlock();
+        return genericMaterial(block == null ? null : BuiltInRegistries.BLOCK.getKey(block));
+    }
+
+    static ResourceLocation genericMaterial(ResourceLocation block) {
+        return DEV_TRANSMITTER.equals(block) || DEV_RECEIVER.equals(block) ? AIR : GENERIC;
     }
 }

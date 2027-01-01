@@ -20,7 +20,7 @@ final class CreateParentCapture {
     private StructureMotionField relativeMotion;
     private int tick;
 
-    record Sample(StructureCoordinateFrame frame, StructureMotionField motion, boolean continuous) {}
+    record Sample(StructureCoordinateFrame frame, StructureCoordinateFrame materialFrame, StructureMotionField motion, boolean continuous) {}
 
     Sample capture(ServerLevel level, SubLevelAccess source, StructureCoordinateFrame relative, int nextTick) {
         return capture(source, source.logicalPose(), relative, nextTick, local -> velocity(level, source, local));
@@ -30,6 +30,8 @@ final class CreateParentCapture {
         var anchor = relative.parentOrigin();
         var carrierFrame = new StructureCoordinateFrame(anchor, point(pose.transformPosition(new Vec3(anchor.x(), anchor.y(), anchor.z()))), direction(pose, X), direction(pose, Y), direction(pose, Z));
         var world = carrierFrame.compose(relative);
+        var rigid = relative.unitRotation();
+        var materialFrame = rigid == relative ? world : carrierFrame.compose(rigid);
         var origin = relative.localOrigin();
         int elapsed = nextTick - tick;
         boolean sameParent = parent == source && previous != null;
@@ -49,7 +51,7 @@ final class CreateParentCapture {
         relativeMotion = localMotion;
         parent = source;
         tick = nextTick;
-        return new Sample(world, motion, continuous);
+        return new Sample(world, materialFrame, motion, continuous);
     }
 
     private static Point direction(Pose3dc pose, Point direction) {

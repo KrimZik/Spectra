@@ -21,6 +21,7 @@ final class CreateContraptionCapture implements AutoCloseable {
     private StructureProviderRegistry.Structure registration;
     private CreateMaterialState materials;
     private StructureCoordinateFrame frame;
+    private StructureCoordinateFrame materialFrame;
     private StructureMotionField motion;
     private int tick;
     private long geometryRevision;
@@ -48,6 +49,8 @@ final class CreateContraptionCapture implements AutoCloseable {
         int elapsed = nextTick - tick;
         boolean sameFrame = frame != null && sameFrame(frame, nextFrame);
         if (sameFrame) nextFrame = frame;
+        var nextMaterialFrame = resolved != null ? resolved.materialFrame() : sameFrame && materialFrame != null ? materialFrame : nextFrame.unitRotation();
+        if (materialFrame != null && nextMaterialFrame != materialFrame && sameFrame(materialFrame, nextMaterialFrame)) nextMaterialFrame = materialFrame;
         StructureMotionField nextMotion;
         if (resolved != null) nextMotion = resolved.motion();
         else if (frame == null || elapsed < 0 || elapsed > 1) nextMotion = new StructureMotionField(nextFrame.localOrigin(), ZERO, ZERO, ZERO, ZERO);
@@ -56,7 +59,7 @@ final class CreateContraptionCapture implements AutoCloseable {
         else nextMotion = nextFrame.averageMotionFrom(frame, elapsed * 0.05);
 
         if (registration == null) {
-            registration = provider.get().register(owner, nextMaterials.states(), Function.identity(), geometryRevision + 1L, nextMaterials.bounds(), nextFrame, nextMotion);
+            registration = provider.get().register(owner, nextMaterials.states(), Function.identity(), geometryRevision + 1L, nextMaterials.bounds(), nextMaterialFrame, nextMotion);
             geometryRevision++;
         } else {
             if (changed || materialRevision != rules) {
@@ -64,13 +67,14 @@ final class CreateContraptionCapture implements AutoCloseable {
                 geometryRevision++;
             }
 
-            if (!sameFrame || !nextMotion.equals(motion)) registration.publishPose(nextFrame, nextMotion);
+            if (nextMaterialFrame != materialFrame || !nextMotion.equals(motion)) registration.publishPose(nextMaterialFrame, nextMotion);
         }
 
         continuous = resolved == null ? frame != null && elapsed == 1 : resolved.continuous();
         materials = nextMaterials;
         materialRevision = rules;
         frame = nextFrame;
+        materialFrame = nextMaterialFrame;
         motion = nextMotion;
         tick = nextTick;
         return true;
@@ -98,6 +102,7 @@ final class CreateContraptionCapture implements AutoCloseable {
 
     void resetMotion() {
         frame = null;
+        materialFrame = null;
         motion = null;
         continuous = false;
     }

@@ -12,6 +12,7 @@ final class ReceptionWorkOrder {
     private static final int MIN_REFLECTION_PATHS_PER_TASK = 1024;
     private static final int MIN_SHIP_WAVE_PATHS_PER_TASK = 64;
     private static final int MIN_CONTINUOUS_PATHS_PER_TASK = 256;
+    private static final long EXPENSIVE_MOTION_WORK_NANOS = 150_000_000L, MOTION_WORK_SAMPLE_TICKS = 40L;
     static final long INITIAL_CONTINUOUS_PAIR_NANOS = 50_000L;
     private static final long CONTINUOUS_BATCH_TARGET_NANOS = 40_000_000L;
 
@@ -68,6 +69,16 @@ final class ReceptionWorkOrder {
     static int taskCount(int paths, int workers, boolean heavyReflection, boolean shipWave) {
         int grain = shipWave ? MIN_SHIP_WAVE_PATHS_PER_TASK : heavyReflection ? MIN_REFLECTION_PATHS_PER_TASK : MIN_PATHS_PER_WORKER;
         return Math.min(heavyReflection || shipWave ? workers * 2 : workers, Math.max(1, (int) (((long) paths + grain - 1) / grain)));
+    }
+
+    static boolean adaptiveMotionBatch(int paths, int workers) {
+        return workers > 1 && paths > 1 && paths <= MIN_SHIP_WAVE_PATHS_PER_TASK;
+    }
+
+    static int motionTaskCount(int paths, int workers, long previousWorkNanos, int previousPaths, long currentTick, long measuredTick, boolean idle) {
+        int normal = taskCount(paths, workers, true, true);
+        if (!idle || !adaptiveMotionBatch(paths, workers) || previousPaths != paths || previousWorkNanos < EXPENSIVE_MOTION_WORK_NANOS || measuredTick == Long.MIN_VALUE || currentTick < measuredTick || currentTick - measuredTick > MOTION_WORK_SAMPLE_TICKS) return normal;
+        return Math.max(normal, Math.min(paths, workers * 2));
     }
 
     static boolean eligibleReceiverCount(int count) { return count >= MIN_SOURCE_MAJOR_RECEIVERS; }

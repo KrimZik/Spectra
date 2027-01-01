@@ -137,6 +137,29 @@ class CreateContraptionCaptureTest {
     }
 
     @Test
+    void materialGeometryRemovesFloatScaleWithoutChangingNativeEndpoints() {
+        var entity = mock(AbstractContraptionEntity.class);
+        var provider = mock(StructureProviderRegistry.Provider.class);
+        var registered = mock(StructureProviderRegistry.Structure.class);
+        when(provider.register(eq(entity), anyMap(), any(), eq(1L), any(), any(), any())).thenReturn(registered);
+        double c = 0.7295799851417542, s = -0.6839653849601746;
+        var raw = new StructureCoordinateFrame(PIVOT, new Point(297.5, 69.5, -443.5), new Point(c, 0, -s), Y, new Point(s, 0, c));
+        try (var capture = new CreateContraptionCapture(entity)) {
+            assertTrue(capture.update(blocks(), raw, 1, () -> provider));
+            var captor = org.mockito.ArgumentCaptor.forClass(StructureCoordinateFrame.class);
+            verify(provider).register(eq(entity), anyMap(), any(), eq(1L), any(), captor.capture(), any());
+            var material = captor.getValue();
+            assertSame(raw, capture.endpointCapture(entity).worldFrame());
+            assertSame(raw, capture.endpointCapture(entity).engineFrame());
+            assertEquals(1.0, material.alongX().distanceTo(new Point(0, 0, 0)), 1.0e-15);
+            assertEquals(1.0, material.alongZ().distanceTo(new Point(0, 0, 0)), 1.0e-15);
+            assertNotEquals(raw.alongX(), material.alongX());
+            assertTrue(capture.update(blocks(), raw, 2, () -> provider));
+            verify(registered, never()).publishPose(any(), any());
+        }
+    }
+
+    @Test
     void createFrameSamplesRotationIndependentOfWorldTranslation() {
         var entity = mock(AbstractContraptionEntity.class);
         var level = mock(ServerLevel.class);

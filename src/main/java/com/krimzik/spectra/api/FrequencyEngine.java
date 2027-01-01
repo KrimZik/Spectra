@@ -753,6 +753,9 @@ public final class FrequencyEngine {
         final FrequencyMaterialRules.FrequencyProfileSnapshot frequencyProfiles;
         final boolean refraction;
         final boolean continuousReflection;
+        final boolean adaptiveMotionBatch;
+        final ReceptionPairDiagnostics pairDiagnostics;
+        final int taskCount;
         final long submittedNanos = System.nanoTime();
 
         final double[] computed;
@@ -795,7 +798,10 @@ public final class FrequencyEngine {
         int nextDeliverySlot = -1;
         boolean profiled;
 
-        SharedReceptionBatch(List<PreparedReception> receivers, List<FrequencySableReceptionSnapshot> snapshots, int[] offsets, long worldEpoch, FrequencyMaterialRules.FrequencyProfileSnapshot frequencyProfiles, boolean refraction, int parts, WaveReceptionReflection.Capture[] reflectionEntries, ReceptionReflectionSplit[] splitReflectionEntries, String[] rawCaptureInfo, int maxPropagationPaths, List<FrequencySableReceptionSnapshot.BatchInput> inputs, boolean allowSourceMajor, ReceptionOrderDiagnostics orderDiagnostics, boolean cancelExpiredMotion, boolean continuousReflection) {
+        SharedReceptionBatch(List<PreparedReception> receivers, List<FrequencySableReceptionSnapshot> snapshots, int[] offsets, long worldEpoch, FrequencyMaterialRules.FrequencyProfileSnapshot frequencyProfiles, boolean refraction, int parts, WaveReceptionReflection.Capture[] reflectionEntries, ReceptionReflectionSplit[] splitReflectionEntries, String[] rawCaptureInfo, int maxPropagationPaths, List<FrequencySableReceptionSnapshot.BatchInput> inputs, boolean allowSourceMajor, ReceptionOrderDiagnostics orderDiagnostics, boolean cancelExpiredMotion, boolean continuousReflection, boolean adaptiveMotionBatch, ReceptionPairDiagnostics pairDiagnostics) {
+            this.adaptiveMotionBatch = adaptiveMotionBatch;
+            this.pairDiagnostics = pairDiagnostics;
+            this.taskCount = parts;
             this.orderDiagnostics = orderDiagnostics;
             this.forcedReceiverMajor = !allowSourceMajor;
             this.receivers = receivers;
@@ -1037,6 +1043,8 @@ public final class FrequencyEngine {
         private ReceptionRequest activeReceptionRequest;
         private ArrayDeque<ReceptionRequest> waitingReceptionRequests;
         private boolean repeatedReception;
+        private int motionWorkPairs;
+        private long motionWorkNanos, motionWorkTick = Long.MIN_VALUE;
 
         private ReceiverRegistration(FrequencyReceiver receiver, Long ownerChunk, Entity ownerEntity) {
             this.receiver = receiver;
@@ -3878,6 +3886,7 @@ public final class FrequencyEngine {
         long pairStarted = stages == null ? 0L : System.nanoTime();
         if (stages != null) stages.pairs++;
         RawWaveTrace raw = null;
+        ReceptionPairDiagnostics.Timing timing = null;
         try {
             double[] values = batch.computed;
             int path = slot - batch.offsets[i];
@@ -3893,6 +3902,11 @@ public final class FrequencyEngine {
                 ParallelCandidate candidate = prepared.candidates().get(path);
                 signal = candidate.signal();
                 distanceSquared = candidate.distanceSquared();
+            }
+
+            if (batch.pairDiagnostics != null && observeRaw) {
+                var candidate = prepared.candidates().get(path);
+                timing = batch.pairDiagnostics.begin(prepared.capturedTick(), path, batch.taskCount, candidate.emitter(), candidate.position(), prepared.position(), signal.frequencyHz(), signal.bandwidthHz());
             }
 
             ReflectionRegion region = null;
@@ -3920,7 +3934,7 @@ public final class FrequencyEngine {
                 FrequencyMaterialRules.activateFrequency(signal.frequencyHz());
             }
 
-            long directStarted = stages == null ? 0L : System.nanoTime();
+            long directStarted = stages == null && timing == null ? 0L : System.nanoTime();
             double delay = Double.NaN;
             double propagationDistance = distance;
             double shifted = Double.NaN;
@@ -4011,6 +4025,7 @@ public final class FrequencyEngine {
             }
 
             if (stages != null) stages.directNanos += System.nanoTime() - directStarted;
+            if (timing != null) timing.record(ReceptionPairDiagnostics.Stage.DIRECT, directStarted);
             double factor = values[slot];
 
             if (!Double.isFinite(factor) || factor < 0.0) {
@@ -4069,11 +4084,22 @@ public final class FrequencyEngine {
                 }
             }
         } finally {
-            if (raw != null) {
-                batch.rawPaths[slot] = raw.snapshot();
-                raw.close();
+            try {
+                if (raw != null) {
+                    batch.rawPaths[slot] = raw.snapshot();
+                    raw.close();
+                }
+            } finally {
+                if (timing != null) {
+                    if (batch.rawPaths[slot] != null) {
+                        int diffractionPaths = 0;
+                        for (var arrival : batch.rawPaths[slot].paths()) if ((arrival.interactions() & VisualPath.DIFFRACTION) != 0) diffractionPaths++;
+                        timing.completed(diffractionPaths);
+                    }
+                    timing.close();
+                }
+                if (stages != null) stages.pairNanos += System.nanoTime() - pairStarted;
             }
-            if (stages != null) stages.pairNanos += System.nanoTime() - pairStarted;
         }
     }
 
@@ -4782,8 +4808,19 @@ public final class FrequencyEngine {
                     }
                 }
             }
-            if (shipWave) parts = Math.min(availableTasks, ReceptionWorkOrder.taskCount(pathCount, workers, heavyReflection, true));
-            SharedReceptionBatch batch = new SharedReceptionBatch(group, snapshots, offsets, receptionWorldEpoch, frequencyProfiles, refractionRequested(), parts, reflectionEntries, splitReflectionEntries, rawCaptureInfo, maxPaths, inputs, !diagnosticReceiverMajor, receptionOrderDiagnostics, cancelExpiredMotion, continuousReflection);
+            boolean adaptiveMotionBatch = shipWave && heavyReflection && group.size() == 1 && ReceptionWorkOrder.adaptiveMotionBatch(pathCount, workers) && FrequencyMaterialConfig.diffractionEnabled();
+            if (shipWave) {
+                int tasks = ReceptionWorkOrder.taskCount(pathCount, workers, heavyReflection, true);
+                if (adaptiveMotionBatch) {
+                    var registration = group.getFirst().request().registration();
+                    boolean idle = frames.pendingCount() == 0 && activeReception.isEmpty() && stagedReception.isEmpty() && receptionQueue.isEmpty();
+                    tasks = ReceptionWorkOrder.motionTaskCount(pathCount, workers, registration.motionWorkNanos, registration.motionWorkPairs, level.getGameTime(), registration.motionWorkTick, idle);
+                }
+                parts = Math.min(availableTasks, tasks);
+            }
+            var tracking = receptionProbeTracking;
+            var pairDiagnostics = tracking == null || group.size() != 1 ? null : tracking.pairDiagnostics(group.getFirst().request().receiver());
+            SharedReceptionBatch batch = new SharedReceptionBatch(group, snapshots, offsets, receptionWorldEpoch, frequencyProfiles, refractionRequested(), parts, reflectionEntries, splitReflectionEntries, rawCaptureInfo, maxPaths, inputs, !diagnosticReceiverMajor, receptionOrderDiagnostics, cancelExpiredMotion, continuousReflection, adaptiveMotionBatch, pairDiagnostics);
             FrequencyReceptionFrameQueue.Frame[] work = new FrequencyReceptionFrameQueue.Frame[parts];
 
             for (int part = 0; part < parts; part++) {
@@ -5110,6 +5147,13 @@ public final class FrequencyEngine {
                     long computing = Math.max(0L, completed - started);
                     long worker = batch.workerRunNanos.sum();
                     long ready = Math.max(0L, collected - completed);
+
+                    if (batch.adaptiveMotionBatch && (batch.motionExpiry == null || !batch.motionExpiry.cancelled())) {
+                        var registration = batch.receivers.getFirst().request().registration();
+                        registration.motionWorkNanos = worker;
+                        registration.motionWorkPairs = batch.computed.length;
+                        registration.motionWorkTick = level.getGameTime();
+                    }
 
                     if (batch.continuousReflection && (batch.motionExpiry == null || !batch.motionExpiry.cancelled())) {
                         receptionContinuousPairNanos = ReceptionWorkOrder.updateContinuousPairNanos(receptionContinuousPairNanos, worker, batch.computed.length);

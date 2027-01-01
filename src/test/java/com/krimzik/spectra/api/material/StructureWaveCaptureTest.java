@@ -207,6 +207,42 @@ class StructureWaveCaptureTest {
     }
 
     @Test
+    void recordedCreateRotationPrecisionDoesNotRejectDiffraction() {
+        try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS)) {
+            config.when(FrequencyMaterialConfig::diffractionEnabled).thenReturn(true);
+            config.when(FrequencyMaterialConfig::maxDiffractionEdges).thenReturn(2);
+            var scene = scene(true, false);
+            for (double[] rotation : new double[][]{{0.9965074062347412, -0.08350460231304169}, {0.7295799851417542, -0.6839653849601746}}) {
+                double c = rotation[0], s = rotation[1];
+                var raw = new StructureCoordinateFrame(PIVOT, PIVOT, new Point(c, 0, -s), new Point(0, 1, 0), new Point(s, 0, c));
+                var material = raw.unitRotation();
+                assertFalse(StructureWaveFrame.pose(raw).scale().x() == 1.0);
+                assertEquals(1.0, StructureWaveFrame.pose(material).scale().x(), 0.0);
+                assertEquals(1.0, StructureWaveFrame.pose(material).scale().z(), 0.0);
+                var a = vec(raw.toParent(new Point(6.5, 70.5, 3.25)));
+                var b = vec(raw.toParent(new Point(3.25, 70.5, 6.5)));
+                var old = structureCapture(scene, new Object(), raw, STILL);
+                assertFalse(old.visitStationaryDiffractionCandidates(a, b, SIGNAL, (p, amp, delay, phase) -> fail("Nonunit rotation must not enter the rigid solver")));
+                var stationary = structureCapture(scene, new Object(), material, STILL);
+                var arrivals = new ArrayList<Arrival>();
+                assertTrue(stationary.visitStationaryDiffractionCandidates(a, b, SIGNAL, (p, amp, delay, phase) -> arrivals.add(new Arrival(p, amp, delay, phase))));
+                assertFalse(arrivals.isEmpty());
+                var capture = structureCapture(scene, new Object(), material, MOVING);
+                var normal = new ArrayList<Spectral>();
+                var visual = new ArrayList<Spectral>();
+                var kinds = new ArrayList<Integer>();
+                assertTrue(capture.forEachReceptionDiffractionComponent(motion(a), motion(b), SIGNAL, 8, false, f -> true, (f, amp, delay, phase) -> normal.add(new Spectral(f, amp, delay, phase))));
+                assertTrue(capture.forEachVisualDiffractionComponent(motion(a), motion(b), SIGNAL, 8, false, f -> true, (points, interactions, f, amp, delay, phase) -> {
+                    visual.add(new Spectral(f, amp, delay, phase));
+                    kinds.add(interactions);
+                }));
+                assertTrue(kinds.stream().anyMatch(value -> (value & com.krimzik.spectra.api.FrequencyEngine.VisualPath.DIFFRACTION) != 0));
+                compareSpectral(normal, visual);
+            }
+        }
+    }
+
+    @Test
     void movingRegisteredGeometryVisualArrivalsMatchReception() {
         try (var config = mockStatic(FrequencyMaterialConfig.class, CALLS_REAL_METHODS)) {
             config.when(FrequencyMaterialConfig::diffractionEnabled).thenReturn(true);

@@ -259,6 +259,15 @@ public final class WavePathSolver {
 
         public double jointPlaneMaximumCoefficient(int index) { return planes[index].maximumCoefficient; }
 
+        public record JointAxisAperture(int axis, double offset, double minU, double maxU, double minV, double maxV) {}
+
+        public JointAxisAperture jointAxisAperture(int index) {
+            Plane plane = planes[index];
+            if (plane.axis < 0 || !Double.isFinite(plane.minU) || !Double.isFinite(plane.maxU) || !Double.isFinite(plane.minV) || !Double.isFinite(plane.maxV)) return null;
+            return new JointAxisAperture(plane.axis, plane.offset, plane.minU, plane.maxU, plane.minV, plane.maxV);
+        }
+
+
         public boolean jointEdgeMayReflect(int index, double mx, double my, double mz, double sourceSide, double nx, double ny, double nz, WavePathGeometry.Point start, WavePathGeometry.Point end) {
             Plane plane = planes[index];
             var center = plane.reference.center();

@@ -81,6 +81,15 @@ class FrequencyMaterialClassifierTest {
     }
 
     @Test
+    void developmentEndpointBlocksDefaultToTheAirMedium() {
+        assertEquals(FrequencyMaterialClassifier.AIR, FrequencyMaterialClassifier.genericMaterial(ResourceLocation.parse("spectra:dev_transmitter")));
+        assertEquals(FrequencyMaterialClassifier.AIR, FrequencyMaterialClassifier.genericMaterial(ResourceLocation.parse("spectra:dev_receiver")));
+        assertEquals(FrequencyMaterialClassifier.GENERIC, FrequencyMaterialClassifier.genericMaterial(ResourceLocation.parse("test:dev_transmitter")));
+        assertEquals(FrequencyMaterialClassifier.GENERIC, FrequencyMaterialClassifier.genericMaterial(ResourceLocation.parse("spectra:other")));
+        assertEquals(FrequencyMaterialClassifier.GENERIC, FrequencyMaterialClassifier.genericMaterial(null));
+    }
+
+    @Test
     void customMaterialTagsClassifyUnknownBlocks() {
         BlockState state = mock(BlockState.class);
         when(state.getFluidState()).thenReturn(Fluids.EMPTY.defaultFluidState());

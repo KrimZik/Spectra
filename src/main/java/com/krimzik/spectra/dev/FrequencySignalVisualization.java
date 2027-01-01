@@ -41,6 +41,7 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.level.ChunkEvent;
@@ -100,6 +101,7 @@ public final class FrequencySignalVisualization {
     public static void register(IEventBus modBus) {
         modBus.addListener(FrequencySignalVisualization::registerPayloads);
         NeoForge.EVENT_BUS.addListener(FrequencySignalVisualization::onLogout);
+        NeoForge.EVENT_BUS.addListener(FrequencySignalVisualization::onCommands);
         NeoForge.EVENT_BUS.addListener(FrequencySignalVisualization::tickRangeScans);
         NeoForge.EVENT_BUS.addListener(FrequencySignalVisualization::onLevelUnload);
         NeoForge.EVENT_BUS.addListener(FrequencySignalVisualization::onChunkLoad);
@@ -200,12 +202,18 @@ public final class FrequencySignalVisualization {
         registrar.playToClient(Reply.TYPE, Reply.CODEC, (reply, context) -> context.enqueueWork(() -> clientReceiver.accept(reply)));
     }
 
+    private static void onCommands(RegisterCommandsEvent event) {
+        FrequencyCreateValidation.commands(event, VIEWS);
+    }
+
     private static void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
+        FrequencyCreateValidation.logout(event.getEntity().getUUID());
         removeView(event.getEntity().getUUID());
     }
 
     private static void onLevelUnload(LevelEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel level) {
+            FrequencyCreateValidation.unload(level);
             VIEWS.values().removeIf(view -> {
                 if (view.level != level) return false;
                 view.retirePaths();
@@ -279,6 +287,7 @@ public final class FrequencySignalVisualization {
                     traces.add(new WatchedTrace(trace, emitter, signal, batch.rawGeometryDependency(i)));
                 }
                 view.publishPaths(traces, batch.size(), anchor(level, receiver), batch.capturedReceiverPosition());
+                FrequencyCreateValidation.event(view, "publish", batch.capturedTick());
             }
 
             @Override
@@ -427,6 +436,7 @@ public final class FrequencySignalVisualization {
         boolean plot = ship == null && SableCompanion.INSTANCE.isInPlotGrid(level, pos);
         Vec3 changed = ship == null ? Vec3.atCenterOf(pos) : FrequencySpace.worldPosition(level, Vec3.atCenterOf(pos));
         boolean materialChanged = !samePropagationMaterial(previous, state);
+        if (materialChanged) FrequencyCreateValidation.blockChanged(level, pos, changed);
         for (ViewWatch view : VIEWS.values()) {
             if (view.level != level || view.dirty || !materialChanged && !view.pos.equals(pos)) continue;
             Vec3 center = view.center();
@@ -697,6 +707,7 @@ public final class FrequencySignalVisualization {
         void beginPaths(FrequencyReceptionBatchConsumer.Raw consumer) {
             pathConsumer = consumer;
             pathRequestPending = true;
+            FrequencyCreateValidation.event(this, "submit");
         }
 
         void finishPaths() {
@@ -705,6 +716,7 @@ public final class FrequencySignalVisualization {
         }
 
         void receptionUnavailable(boolean retrying) {
+            FrequencyCreateValidation.event(this, retrying ? "unavailable-retry" : "unavailable-terminal");
             if (!retrying) {
                 long submitted = lastQuery;
                 restartPaths();
@@ -716,6 +728,7 @@ public final class FrequencySignalVisualization {
         }
 
         void checkPathWatchdog(long tick, boolean pending) {
+            FrequencyCreateValidation.event(this, pending ? "watchdog-pending" : "watchdog-restart");
             if (!pending) {
                 restartPaths();
                 return;
@@ -798,6 +811,7 @@ public final class FrequencySignalVisualization {
             completedPaths = List.copyOf(remaining);
             pathRefreshPending = false;
             sendPaths(REFRESHING);
+            FrequencyCreateValidation.event(this, "refresh");
         }
 
         void sendPaths(byte state) {
@@ -893,6 +907,7 @@ public final class FrequencySignalVisualization {
             rebuildReason = reason;
             revision++;
             dirty = true;
+            FrequencyCreateValidation.event(this, "invalidate:" + reason);
         }
 
         boolean accepts(long capturedRevision) {
@@ -907,6 +922,7 @@ public final class FrequencySignalVisualization {
     private static void tickRangeScans(LevelTickEvent.Post event) {
         if (!(event.getLevel() instanceof ServerLevel level)) return;
         tickViews(level);
+        FrequencyCreateValidation.tick(level, VIEWS);
         long started = System.nanoTime();
         if (RANGE_SCANS.isEmpty()) return;
         var iterator = RANGE_SCANS.entrySet().iterator();

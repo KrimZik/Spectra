@@ -145,6 +145,7 @@ public final class FrequencyEngineDiagnostics {
     public static final class ProbeTracking {
         public enum InvalidationReason { WORLD_EPOCH, RECEIVER, EMITTER_SET, MATERIAL, EMITTER, WORKER_INVALID, CAPTURE_AGE }
         private final long[][] reasons;
+        private ReceptionPairDiagnostics pairDiagnostics;
 
         private final IdentityHashMap<FrequencyReceiver, Integer> indices;
         private final long[] prepared;
@@ -195,6 +196,13 @@ public final class FrequencyEngineDiagnostics {
             Integer index = indices.get(receiver);
             if (index != null) reasons[reason.ordinal()][index]++;
         }
+
+        public ReceptionPairDiagnostics enablePairDiagnostics() {
+            if (pairDiagnostics == null) pairDiagnostics = new ReceptionPairDiagnostics();
+            return pairDiagnostics;
+        }
+
+        ReceptionPairDiagnostics pairDiagnostics(FrequencyReceiver receiver) { return indices.containsKey(receiver) ? pairDiagnostics : null; }
 
         public long[] reasonCounts(InvalidationReason reason) { return reasons[reason.ordinal()].clone(); }
         public long[] preparedCounts() { return prepared.clone(); }

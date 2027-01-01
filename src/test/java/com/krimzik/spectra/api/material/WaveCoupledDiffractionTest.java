@@ -292,6 +292,48 @@ class WaveCoupledDiffractionTest {
         }
     }
 
+    @Test
+    void densePerpendicularSearchPreservesSpectralArrivalsAndRejectsOnlyUnsupportedEdges() {
+        var source = new WavePathGeometry.Point(0, 0, 0);
+        var receiver = new WavePathGeometry.Point(100, 100, 100);
+        var first = new WaveMaterialGeometry.DiffractionEdge(0, 30, 26, 0, 100, 2, FrequencyMaterialClassifier.STONE);
+        var second = new WaveMaterialGeometry.DiffractionEdge(66, 0, 70, 1, 100, 2, FrequencyMaterialClassifier.STONE);
+        var small = new WaveDiffractionPairs(List.of(first, second));
+        var edges = new ArrayList<>(List.of(first, second));
+        for (int i = 0; i < 768; i++) edges.add(edge(i % 3, -64, 1000 + i, -1000 - i, 128, i % 4));
+        var dense = new WaveDiffractionPairs(edges);
+        var selection = new WaveArrivalSelection();
+        var workspace = new WaveDiffractionPairs.Workspace();
+        record Spectral(double frequency, double amplitude, double delay, double phase) {}
+        var frame = new WaveDiffractionPaths.Frame() {
+            @Override
+            public WavePathGeometry.Point worldPoint(WavePathGeometry.Point local) { return new WavePathGeometry.Point(20000000.0 - local.z(), local.y(), 20000000.0 + local.x()); }
+            @Override
+            public WavePathGeometry.Point velocityAt(WavePathGeometry.Point local) { return new WavePathGeometry.Point(0.25 + local.z() * 0.01, 0.0, -local.x() * 0.01); }
+        };
+        for (boolean reverse : new boolean[]{false, true}) for (boolean moving : new boolean[]{false, true}) {
+            var from = reverse ? receiver : source;
+            var to = reverse ? source : receiver;
+            var worldFrom = moving ? frame.worldPoint(from) : from;
+            var worldTo = moving ? frame.worldPoint(to) : to;
+            var tx = moving ? motion(worldFrom, frame.velocityAt(from)) : null;
+            var rx = moving ? motion(worldTo, frame.velocityAt(to)) : null;
+            var expected = new ArrayList<Spectral>();
+            var actual = new ArrayList<Spectral>();
+            selection.reset(8, FREQUENCY);
+            workspace.resetProfile();
+            small.visitCoupledPathsInFrame(from, to, worldFrom, worldTo, moving ? frame : null, workspace, FREQUENCY, SPEED, 1.0, 0.31, selection, CLEAR, tx, rx, ignored -> true);
+            selection.forEachSpectral((f, a, d, p) -> expected.add(new Spectral(f, a, d, p)));
+            assertFalse(expected.isEmpty());
+            selection.reset(8, FREQUENCY);
+            workspace.resetProfile();
+            dense.visitCoupledPathsInFrame(from, to, worldFrom, worldTo, moving ? frame : null, workspace, FREQUENCY, SPEED, 1.0, 0.31, selection, CLEAR, tx, rx, ignored -> true);
+            selection.forEachSpectral((f, a, d, p) -> actual.add(new Spectral(f, a, d, p)));
+            assertEquals(expected, actual);
+            assertEquals(expected.size(), workspace.offered);
+        }
+    }
+
     private static FrequencyMotionSnapshot motion(WavePathGeometry.Point p, WavePathGeometry.Point v) {
         return new FrequencyMotionSnapshot(p.x(), p.y(), p.z(), v.x(), v.y(), v.z());
     }

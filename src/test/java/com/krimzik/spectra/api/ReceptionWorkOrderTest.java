@@ -64,6 +64,28 @@ class ReceptionWorkOrderTest {
     }
 
     @Test
+    void expensiveSmallMotionBatchesSpreadWorkOnlyWithRecentMatchingCostAndIdleWorkers() {
+        long slow = 620_000_000L;
+        assertEquals(10, ReceptionWorkOrder.motionTaskCount(10, 6, slow, 10, 125, 124, true));
+        assertEquals(12, ReceptionWorkOrder.motionTaskCount(64, 6, slow, 64, 125, 124, true));
+        assertEquals(1, ReceptionWorkOrder.motionTaskCount(10, 6, 12_000_000L, 10, 125, 124, true));
+        assertEquals(1, ReceptionWorkOrder.motionTaskCount(10, 6, slow, 9, 125, 124, true));
+        assertEquals(1, ReceptionWorkOrder.motionTaskCount(10, 6, slow, 10, 125, 84, true));
+        assertEquals(1, ReceptionWorkOrder.motionTaskCount(10, 6, slow, 10, 125, 126, true));
+        assertEquals(1, ReceptionWorkOrder.motionTaskCount(10, 6, slow, 10, 125, Long.MIN_VALUE, true));
+        assertEquals(1, ReceptionWorkOrder.motionTaskCount(10, 6, slow, 10, 125, 124, false));
+        assertEquals(1, ReceptionWorkOrder.motionTaskCount(10, 1, slow, 10, 125, 124, true));
+        assertEquals(1, ReceptionWorkOrder.motionTaskCount(1, 6, slow, 1, 125, 124, true));
+        assertEquals(ReceptionWorkOrder.taskCount(1024, 6, true, true), ReceptionWorkOrder.motionTaskCount(1024, 6, slow, 1024, 125, 124, true));
+        for (int count = 2; count <= 64; count++) for (int workers = 2; workers <= 8; workers++) {
+            int parts = ReceptionWorkOrder.motionTaskCount(count, workers, slow, count, 125, 124, true);
+            int[] writes = new int[count];
+            for (int part = 0; part < parts; part++) for (int slot = count * part / parts; slot < count * (part + 1) / parts; slot++) writes[slot]++;
+            for (int write : writes) assertEquals(1, write);
+        }
+    }
+
+    @Test
     void everyWorkerPartitionWritesExactlyTheOriginalResultSlots() {
         var random = new Random(182L);
         for (int test = 0; test < 250; test++) {

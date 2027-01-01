@@ -4,6 +4,7 @@ import org.jetbrains.annotations.ApiStatus;
 
 import com.krimzik.spectra.api.FrequencySignal;
 import com.krimzik.spectra.api.RawWaveTrace;
+import com.krimzik.spectra.api.ReceptionPairDiagnostics;
 import com.krimzik.spectra.api.FrequencySimulationTime;
 import com.krimzik.spectra.api.FrequencySpectralReception;
 import com.krimzik.spectra.api.FrequencyDopplerReception;
@@ -338,7 +339,7 @@ public final class WaveReceptionReflection {
             synchronized (this) {
                 if (crossFrameEdges == null) {
                     var frames = new ArrayList<WaveDiffractionPairs.FramedEdges>(ships.size() + 1);
-                    if (!world.diffractionEdges().isEmpty()) frames.add(new WaveDiffractionPairs.FramedEdges(world.diffractionPairs(), null, null));
+                    if (!world.diffractionEdges().isEmpty()) frames.add(world.diffractionPairs().worldFrame());
                     for (var ship : ships) if (!ship.geometry().diffractionEdges().isEmpty()) frames.add(new WaveDiffractionPairs.FramedEdges(ship.geometry().diffractionPairs(), ship, local -> point(ship.pose().transformPositionInverse(vec(local)))));
                     crossFrameEdges = List.copyOf(frames);
                 }
@@ -731,10 +732,16 @@ public final class WaveReceptionReflection {
             if (maxPaths == 1 || carrier.amplitude() == 0.0) return world.geometryRevisionCurrent();
             boolean moving = !stationaryShips || FrequencySpectralReception.moving(tx) || FrequencySpectralReception.moving(rx);
             if (!moving && !matches.test(carrier.frequencyHz())) return world.geometryRevisionCurrent();
+            var timing = ReceptionPairDiagnostics.current();
+            long stageStarted = timing == null ? 0L : System.nanoTime();
             var surfaces = preparedSurfaces();
             if (surfaces == null) return false;
             var geometry = jointGeometry();
             if (!geometry.current() || !geometry.contains(transmitter) || !geometry.contains(receiver)) return false;
+            if (timing != null) {
+                timing.geometry(surfaces.surfaceCount(), surfaces.planeCount(), ships.size());
+                timing.record(ReceptionPairDiagnostics.Stage.GEOMETRY, stageStarted);
+            }
             StationaryJointPathCache cache = !(selection instanceof VisualWaveArrivalSelection) && !moving && includeDiffraction && allowJointFallback && !FrequencyMaterialRules.collectingMovingBand() ? MinecraftJointWavePath.jointCache(geometry, surfaces) : null;
             StationaryJointPathCache.Key missed = null;
             if (cache != null && cache.enabled()) {
@@ -744,6 +751,7 @@ public final class WaveReceptionReflection {
                 if (cached != null) {
                     cached[0].restoreDiffraction(carrier.frequencyHz(), selection);
                     selection.profileDiffractionCacheHit = true;
+                    if (timing != null) timing.diffractionCacheReplay();
                     return geometry.current();
                 }
                 missed = lookup.takeMissedKey();
@@ -751,19 +759,31 @@ public final class WaveReceptionReflection {
             var speeds = FrequencyMaterialRules.captureRefractionSpeeds();
             boolean joint = refraction && speeds.configured() && mayRefract();
             if (surfaces.surfaceCount() > 0) {
+                stageStarted = timing == null ? 0L : System.nanoTime();
                 if (joint && !(selection instanceof VisualWaveArrivalSelection visual ? JOINT_RECEPTION.get().visitPhysicalSpectralCandidates(geometry, resolver, surfaces, transmitter, receiver, carrier.frequencyHz(), carrier.propagationSpeed(), carrier.amplitude(), carrier.phaseRadians(), maxPaths, maxBounces, tx, rx, moving, matches, result -> visual.acceptJoint(result, moving ? result.receivedFrequencyHz() : carrier.frequencyHz(), result.amplitude(carrier.amplitude()), result.delaySeconds(), result.phaseOffset(carrier.phaseRadians()))) : JOINT_RECEPTION.get().visitSpectralCandidates(geometry, resolver, surfaces, transmitter, receiver, carrier.frequencyHz(), carrier.propagationSpeed(), carrier.amplitude(), carrier.phaseRadians(), maxPaths, maxBounces, tx, rx, moving, matches, selection::acceptSpectral))) {
                     if (!allowJointFallback || !geometry.current()) return false;
                     selection.reset(maxPaths, carrier.frequencyHz());
                     selection.profileJointFallback = true;
+                    if (timing != null) timing.jointFallback();
                     joint = false;
                 }
 
-                if (!joint) collectNonJointReflection(surfaces, transmitter, receiver, tx, rx, carrier, maxPaths, moving, matches, selection);
+                if (timing != null) timing.record(ReceptionPairDiagnostics.Stage.JOINT_REFLECTION, stageStarted);
+                if (!joint) {
+                    stageStarted = timing == null ? 0L : System.nanoTime();
+                    collectNonJointReflection(surfaces, transmitter, receiver, tx, rx, carrier, maxPaths, moving, matches, selection);
+                    if (timing != null) timing.record(ReceptionPairDiagnostics.Stage.REFLECTION, stageStarted);
+                }
             }
 
             if (!includeDiffraction) return geometry.current();
             double speed = refraction ? speeds.speed(FrequencyMaterialClassifier.AIR, carrier.propagationSpeed()) : carrier.propagationSpeed();
-            return finishDiffractionComponents(transmitter, receiver, tx, rx, carrier, speed, matches, selection, moving, allowJointFallback, includeCoupled, suppliedWorkspace, surfaces, geometry, cache, missed);
+            stageStarted = timing == null ? 0L : System.nanoTime();
+            try {
+                return finishDiffractionComponents(transmitter, receiver, tx, rx, carrier, speed, matches, selection, moving, allowJointFallback, includeCoupled, suppliedWorkspace, surfaces, geometry, cache, missed);
+            } finally {
+                if (timing != null) timing.record(ReceptionPairDiagnostics.Stage.DIFFRACTION, stageStarted);
+            }
         }
 
         private void collectNonJointReflection(WavePathSolver.PreparedSurfaces surfaces, Vec3 transmitter, Vec3 receiver, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, FrequencySignal carrier, int maxPaths, boolean moving, java.util.function.DoublePredicate matches, WaveArrivalSelection selection) {
@@ -783,6 +803,8 @@ public final class WaveReceptionReflection {
 
         private boolean finishDiffractionComponents(Vec3 transmitter, Vec3 receiver, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, FrequencySignal carrier, double speed, java.util.function.DoublePredicate matches, WaveArrivalSelection selection, boolean moving, boolean allowJointFallback, boolean includeCoupled, WaveDiffractionPairs.Workspace suppliedWorkspace, WavePathSolver.PreparedSurfaces surfaces, MinecraftJointWavePath.Geometry geometry, StationaryJointPathCache cache, StationaryJointPathCache.Key missed) {
             var workspace = suppliedWorkspace != null ? suppliedWorkspace : includeCoupled || allowJointFallback ? selection.coupledWorkspace() : null;
+            var timing = ReceptionPairDiagnostics.current();
+            if (timing != null) timing.workspaceStart();
             boolean complete = visitDiffractionCandidates(transmitter, receiver, carrier, speed, selection, moving ? tx : null, moving ? rx : null, matches, true, includeCoupled ? workspace : null, allowJointFallback ? workspace : null, surfaces) && geometry.current();
             if (missed != null) {
                 if (!complete) cache.recordDiffractionIncomplete();
@@ -911,19 +933,29 @@ public final class WaveReceptionReflection {
             double cutoff = consumer.minimumAmplitude();
             boolean visitSingle = single && !WaveDiffractionPaths.cannotDisplace(from, to, signal.amplitude(), cutoff);
             if (!visitSingle && (!doubled || cutoff == Double.POSITIVE_INFINITY)) return world.geometryRevisionCurrent();
+            var timing = ReceptionPairDiagnostics.current();
+            long stageStarted = timing == null ? 0L : System.nanoTime();
             var legs = SnapshotDiffractionLegs.acquire(world.snapshot(), signal.frequencyHz());
             try {
                 int obstruction = legs.obstruction(from, to);
+                if (timing != null) {
+                    timing.obstruction(obstruction);
+                    timing.record(ReceptionPairDiagnostics.Stage.OBSTRUCTION, stageStarted);
+                }
                 if (obstruction <= 0) return obstruction == 0 && world.geometryRevisionCurrent();
                 if (visitSingle) {
+                    stageStarted = timing == null ? 0L : System.nanoTime();
                     var edges = world.diffractionEdges();
+                    if (timing != null) timing.worldEdges(edges.size());
                     if (!edges.isEmpty()) {
                         if (tx == null) WaveDiffractionPaths.visit(edges, from, to, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), legs, consumer);
                         else WaveDiffractionPaths.visitSpectral(edges, from, to, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), legs, tx, rx, matches, (WaveArrivalSelection) consumer);
                     }
                 }
+                if (timing != null && visitSingle) timing.record(ReceptionPairDiagnostics.Stage.SINGLE_EDGE, stageStarted);
                 if (doubled && consumer.minimumAmplitude() != Double.POSITIVE_INFINITY) {
                     if (!world.geometryRevisionCurrent()) return false;
+                    stageStarted = timing == null ? 0L : System.nanoTime();
                     var pairs = world.diffractionPairs();
                     switch (model) {
                         case ISOLATED -> pairs.visitIsolatedPaths(from, to, workspace, signal.frequencyHz(), speed, signal.amplitude(), (WaveArrivalSelection) consumer, legs, doubleArrival);
@@ -932,6 +964,10 @@ public final class WaveReceptionReflection {
                             else pairs.visitCoupledPathsInFrame(from, to, from, to, null, workspace, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), (WaveArrivalSelection) consumer, legs, tx, rx, matches);
                         }
                         case PERPENDICULAR -> pairs.visitPerpendicularPaths(from, to, workspace, legs);
+                    }
+                    if (timing != null && model == WaveDiffractionPairs.Model.COUPLED) {
+                        timing.record(ReceptionPairDiagnostics.Stage.COUPLED_EDGE, stageStarted);
+                        workspace.recordDiffraction(timing, ReceptionPairDiagnostics.DiffractionStage.COUPLED);
                     }
                 }
                 return world.geometryRevisionCurrent();
@@ -1020,6 +1056,8 @@ public final class WaveReceptionReflection {
                 cached[0].replay(signal.frequencyHz(), selection);
                 cache.recordPartialReplay();
                 selection.profilePartialDiffractionReplays++;
+                var timing = ReceptionPairDiagnostics.current();
+                if (timing != null) timing.diffractionCacheReplay();
                 return true;
             }
             var missed = lookup.takeMissedKey();
@@ -1062,9 +1100,15 @@ public final class WaveReceptionReflection {
             if (!geometry.current() || !geometry.contains(transmitter) || !geometry.contains(receiver)) return false;
             boolean visitSingle = single && !WaveDiffractionPaths.cannotDisplace(from, to, signal.amplitude(), cutoff);
             if (!visitSingle && (coupled == null || cutoff == Double.POSITIVE_INFINITY)) return geometry.current();
+            var timing = ReceptionPairDiagnostics.current();
+            long stageStarted = timing == null ? 0L : System.nanoTime();
             var legs = ships.isEmpty() ? SnapshotDiffractionLegs.acquire(world.snapshot(), signal.frequencyHz()) : SnapshotDiffractionLegs.acquire(geometry, signal.frequencyHz());
             try {
                 int obstruction = legs.obstruction(from, to);
+                if (timing != null) {
+                    timing.obstruction(obstruction);
+                    timing.record(ReceptionPairDiagnostics.Stage.OBSTRUCTION, stageStarted);
+                }
                 if (obstruction <= 0) return obstruction == 0 && geometry.current();
                 var frames = mixed == null || ships.isEmpty() ? null : crossFrameEdges();
                 boolean partialEligible = !(consumer instanceof VisualWaveArrivalSelection) && mixed != null && !stationaryShips && tx != null && rx != null && !FrequencySpectralReception.moving(tx) && !FrequencySpectralReception.moving(rx) && tx.x() == from.x() && tx.y() == from.y() && tx.z() == from.z() && rx.x() == to.x() && rx.y() == to.y() && rx.z() == to.z() && !FrequencyMaterialRules.collectingMovingBand() && !FrequencyMaterialAttenuation.profilingSnapshotPath() && matches.test(signal.frequencyHz());
@@ -1075,7 +1119,9 @@ public final class WaveReceptionReflection {
                     else if (partialEligible) selection.profilePartialUnavailable++;
                 }
                 if (visitSingle) {
+                    stageStarted = timing == null ? 0L : System.nanoTime();
                     var edges = world.diffractionEdges();
+                    if (timing != null) timing.worldEdges(edges.size());
                     if (!edges.isEmpty()) {
                         if (tx == null) WaveDiffractionPaths.visit(edges, from, to, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), legs, consumer);
                         else if (!visitPartialGroup(partial, -1, 1, transmitter, receiver, from, to, from, to, signal, speed, legs, tx, rx, matches, (WaveArrivalSelection) consumer, mixed, null, null)) WaveDiffractionPaths.visitSpectral(edges, from, to, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), legs, tx, rx, matches, (WaveArrivalSelection) consumer);
@@ -1084,6 +1130,7 @@ public final class WaveReceptionReflection {
                         var ship = ships.get(shipIndex);
                         if (WaveDiffractionPaths.cannotDisplace(from, to, signal.amplitude(), consumer.minimumAmplitude())) break;
                         var localEdges = ship.geometry().diffractionEdges();
+                        if (timing != null) timing.localEdges(localEdges.size());
                         if (localEdges.isEmpty()) continue;
                         var frame = frames == null ? null : diffractionFrame(frames, ship);
                         var localFrom = frame == null ? point(ship.pose().transformPositionInverse(transmitter)) : mixed.local(frame, from);
@@ -1091,7 +1138,9 @@ public final class WaveReceptionReflection {
                         if (partial == null || !visitPartialGroup(partial, shipIndex, 1, transmitter, receiver, from, to, localFrom, localTo, signal, speed, legs, tx, rx, matches, (WaveArrivalSelection) consumer, mixed, null, null)) WaveDiffractionPaths.visitInFrame(localEdges, localFrom, localTo, from, to, ship, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), legs, consumer, tx, rx, matches);
                     }
                 }
+                if (timing != null && visitSingle) timing.record(ReceptionPairDiagnostics.Stage.SINGLE_EDGE, stageStarted);
                 if (coupled != null) {
+                    stageStarted = timing == null ? 0L : System.nanoTime();
                     var selection = (WaveArrivalSelection) consumer;
                     if (!world.diffractionEdges().isEmpty() && !visitPartialGroup(partial, -1, 2, transmitter, receiver, from, to, from, to, signal, speed, legs, tx, rx, matches, selection, coupled, null, null)) world.diffractionPairs().visitCoupledPathsInFrame(from, to, from, to, null, coupled, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), selection, legs, tx, rx, matches);
                     for (int shipIndex = 0; shipIndex < ships.size(); shipIndex++) {
@@ -1103,18 +1152,32 @@ public final class WaveReceptionReflection {
                         if (!visitPartialGroup(partial, shipIndex, 2, transmitter, receiver, from, to, localFrom, localTo, signal, speed, legs, tx, rx, matches, selection, coupled, null, null)) ship.geometry().diffractionPairs().visitCoupledPathsInFrame(localFrom, localTo, from, to, ship, coupled, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), selection, legs, tx, rx, matches);
                     }
                 }
+                if (timing != null && coupled != null) {
+                    timing.record(ReceptionPairDiagnostics.Stage.COUPLED_EDGE, stageStarted);
+                    coupled.recordDiffraction(timing, ReceptionPairDiagnostics.DiffractionStage.COUPLED);
+                }
                 if (mixed != null) {
                     var selection = (WaveArrivalSelection) consumer;
                     if (coupled != null && !ships.isEmpty()) {
+                        stageStarted = timing == null ? 0L : System.nanoTime();
                         for (int i = 0; i < frames.size(); i++) for (int j = 0; j < frames.size(); j++) if (i != j) WaveDiffractionPairs.visitCrossFrame(frames.get(i), frames.get(j), from, to, coupled, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), selection, legs, tx, rx, matches);
                     }
+                    if (timing != null && coupled != null && !ships.isEmpty()) {
+                        timing.record(ReceptionPairDiagnostics.Stage.CROSS_FRAME, stageStarted);
+                        coupled.recordDiffraction(timing, ReceptionPairDiagnostics.DiffractionStage.CROSS_FRAME);
+                    }
                     if (maxBounces > 0 && surfaces != null && surfaces.planeCount() > 0 && !WaveDiffractionPaths.cannotDisplace(from, to, signal.amplitude(), selection.minimumAmplitude())) {
+                        stageStarted = timing == null ? 0L : System.nanoTime();
                         WaveDiffractionPaths.ReflectorMotion reflectionMotion = tx == null ? null : this::reflectorMotion;
                         int firstPlane = visitPartialGroup(partial, -1, 3, transmitter, receiver, from, to, from, to, signal, speed, legs, tx, rx, matches, selection, mixed, surfaces, reflectionMotion) ? worldPlaneCount : 0;
                         WaveDiffractionPaths.visitReflected(world.diffractionEdges(), surfaces, from, to, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), legs, selection, mixed, null, tx, rx, matches, reflectionMotion, firstPlane, surfaces.planeCount());
                         if (frames != null) for (var frame : frames) {
                             if (frame.frame == null) continue;
                             WaveDiffractionPaths.visitReflected(frame.edgeList, surfaces, from, to, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), legs, selection, mixed, frame, tx, rx, matches, reflectionMotion);
+                        }
+                        if (timing != null) {
+                            timing.record(ReceptionPairDiagnostics.Stage.REFLECTED_EDGE, stageStarted);
+                            mixed.recordDiffraction(timing, ReceptionPairDiagnostics.DiffractionStage.REFLECTED);
                         }
                     }
                 }

@@ -5,6 +5,7 @@ import com.krimzik.spectra.math.WaveLosslessRegion;
 import com.krimzik.spectra.math.WavePathSolver;
 import com.krimzik.spectra.api.WaveMultipathDiagnostic;
 import com.krimzik.spectra.api.FrequencySignal;
+import com.krimzik.spectra.api.FrequencyApi;
 import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
 import net.minecraft.commands.arguments.coordinates.Vec3Argument;
 import net.minecraft.world.phys.Vec3;
@@ -225,6 +226,11 @@ public final class WaveReflectionDepthDiagnostic {
         }
     }
 
+    private static WaveReceptionReflection.Capture captureDiffraction(ServerLevel level, WaveMaterialGeometryCache.Bounds bounds) {
+        var providers = FrequencyApi.get(level).structureProviders();
+        return providers.hasStructures() ? providers.capture(GEOMETRY, bounds, WaveMaterialGeometryCache.DIAGNOSTIC_RESOLVER, null) : WaveReceptionReflection.captureWithMotion(level, GEOMETRY, bounds, WaveMaterialGeometryCache.DIAGNOSTIC_RESOLVER);
+    }
+
     private static int diffraction(CommandSourceStack source, Vec3 from, Vec3 to, int size, double spread, int maxPaths) {
         return diffraction(source, from, to, size, spread, maxPaths, FrequencyMaterialConfig.refractionEnabled());
     }
@@ -265,7 +271,7 @@ public final class WaveReflectionDepthDiagnostic {
             WaveReceptionReflection.Capture capture;
             var captureProfile = FrequencyMaterialCaptureProfile.begin();
             try (captureProfile) {
-                capture = WaveReceptionReflection.captureWithMotion(level, GEOMETRY, bounds, WaveMaterialGeometryCache.DIAGNOSTIC_RESOLVER);
+                capture = captureDiffraction(level, bounds);
             }
             long captureNanos = System.nanoTime() - begin;
             if (capture == null) {
@@ -508,7 +514,7 @@ public final class WaveReflectionDepthDiagnostic {
                     return false;
                 }
             }
-            var capture = WaveReceptionReflection.captureWithMotion(level, GEOMETRY, bounds, WaveMaterialGeometryCache.DIAGNOSTIC_RESOLVER);
+            var capture = captureDiffraction(level, bounds);
             long captureNanos = System.nanoTime() - start;
             if (capture == null) {
                 invalidCaptures++;
