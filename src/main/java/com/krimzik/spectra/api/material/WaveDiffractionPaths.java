@@ -214,9 +214,66 @@ final class WaveDiffractionPaths {
         return mask;
     }
 
+    static final class AxisCandidates {
+        private static final int SLOTS = 16;
+        private final WavePathGeometry.Point[] sources = new WavePathGeometry.Point[SLOTS], receivers = new WavePathGeometry.Point[SLOTS];
+        private final int[][] indices = new int[SLOTS][];
+        private final int[] counts = new int[SLOTS];
+        private java.lang.ref.WeakReference<List<WaveMaterialGeometry.DiffractionEdge>> geometry = new java.lang.ref.WeakReference<>(null);
+        private List<WaveMaterialGeometry.DiffractionEdge> snapshot;
+        private int next;
+
+        private static boolean sameCell(double a, double b) {
+            return a == b || Math.floor(a) == Math.floor(b) && Math.ceil(a) == Math.ceil(b);
+        }
+
+        private static boolean sameCell(WavePathGeometry.Point a, WavePathGeometry.Point b) {
+            return sameCell(a.x(), b.x()) && sameCell(a.y(), b.y()) && sameCell(a.z(), b.z());
+        }
+
+        int select(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathGeometry.Point source, WavePathGeometry.Point receiver) {
+            if (geometry.get() != edges || snapshot != null && !snapshot.equals(edges)) {
+                var copy = List.copyOf(edges);
+                snapshot = copy == edges ? null : copy;
+                geometry = new java.lang.ref.WeakReference<>(edges);
+                java.util.Arrays.fill(sources, null);
+                java.util.Arrays.fill(receivers, null);
+                next = 0;
+            }
+            for (int i = 0; i < SLOTS && sources[i] != null; i++) if (sameCell(sources[i], source) && sameCell(receivers[i], receiver)) return i;
+            int slot = next;
+            next = (next + 1) % SLOTS;
+            int[] selected = indices[slot];
+            if (selected == null) selected = new int[64];
+            int count = 0;
+            for (int i = 0; i < edges.size(); i++) {
+                var edge = edges.get(i);
+                if (openQuadrant(edge, receiver) == 0) continue;
+                int a = (edge.axis() + 1) % 3, b = (edge.axis() + 2) % 3;
+                if (!ReflectedOpen.opposite(ReflectedOpen.coordinate(source, a) - edge.acrossA(), ReflectedOpen.coordinate(receiver, a) - edge.acrossA()) && !ReflectedOpen.opposite(ReflectedOpen.coordinate(source, b) - edge.acrossB(), ReflectedOpen.coordinate(receiver, b) - edge.acrossB())) continue;
+                if (count == selected.length) selected = java.util.Arrays.copyOf(selected, count * 2);
+                selected[count++] = i;
+            }
+            indices[slot] = selected;
+            counts[slot] = count;
+            sources[slot] = source;
+            receivers[slot] = receiver;
+            return slot;
+        }
+
+        long retainedArrayBytes() {
+            long bytes = SLOTS * (3L * Long.BYTES + Integer.BYTES);
+            for (var entries : indices) if (entries != null) bytes += (long) entries.length * Integer.BYTES;
+            return bytes;
+        }
+    }
+
     static final class ReflectedOpen extends java.util.AbstractList<WaveMaterialGeometry.DiffractionEdge> {
         private WaveMaterialGeometry.DiffractionEdge[] edges = new WaveMaterialGeometry.DiffractionEdge[0], fullEdges, compactEdges = new WaveMaterialGeometry.DiffractionEdge[0];
         private boolean visited, prepared, ordered;
+        private ReflectedOpen oblique;
+        private ReflectedOpen[] axial;
+        private AxisCandidates candidates;
         private final int[] offsets = new int[4], ranges = new int[6];
         private final double[] apertureRange = new double[2];
         private int[] groups = new int[0];
@@ -230,6 +287,8 @@ final class WaveDiffractionPaths {
         }
 
         ReflectedOpen reset() {
+            if (oblique != null) oblique.reset();
+            if (axial != null) for (var bucket : axial) bucket.reset();
             restore();
             java.util.Arrays.fill(edges, 0, count, null);
             java.util.Arrays.fill(compactEdges, 0, compactUsed, null);
@@ -239,35 +298,110 @@ final class WaveDiffractionPaths {
         }
 
         List<WaveMaterialGeometry.DiffractionEdge> select(List<WaveMaterialGeometry.DiffractionEdge> source, WavePathGeometry.Point point, boolean apertureBounds) {
-            if (!visited) {
+            return select(source, point, apertureBounds, null);
+        }
+
+        private List<WaveMaterialGeometry.DiffractionEdge> selectOblique(List<WaveMaterialGeometry.DiffractionEdge> source, WavePathGeometry.Point point, boolean apertureBounds) {
+            if (oblique == null) oblique = new ReflectedOpen();
+            return oblique.select(source, point, apertureBounds);
+        }
+
+        private static boolean possibleAxisReflection(WaveMaterialGeometry.DiffractionEdge edge, WavePathGeometry.Point source, WavePathGeometry.Point receiver) {
+            int axis = edge.axis();
+            double x = source.x() - edge.x(), y = source.y() - edge.y(), z = source.z() - edge.z();
+            double rx = receiver.x() - edge.x(), ry = receiver.y() - edge.y(), rz = receiver.z() - edge.z();
+            boolean a = opposite(axis == 0 ? y : axis == 1 ? z : x, axis == 0 ? ry : axis == 1 ? rz : rx);
+            boolean b = opposite(axis == 0 ? z : axis == 1 ? x : y, axis == 0 ? rz : axis == 1 ? rx : ry);
+            if (!a && !b) return false;
+            double first = axis == 0 ? x : axis == 1 ? y : z, last = axis == 0 ? rx : axis == 1 ? ry : rz;
+            double end = first + (last - first);
+            if (!(first <= 0.0 && end <= 0.0 || first >= edge.length() && end >= edge.length())) return true;
+            return a && b && shadow(edge, source, receiver);
+        }
+
+        private static boolean opposite(double a, double b) {
+            return a > 0.0 && b < 0.0 || a < 0.0 && b > 0.0;
+        }
+
+        private List<WaveMaterialGeometry.DiffractionEdge> select(List<WaveMaterialGeometry.DiffractionEdge> source, WavePathGeometry.Point point, boolean apertureBounds, WavePathGeometry.Point opposite) {
+            if (!visited && opposite == null) {
                 visited = true;
                 return source;
             }
             if (!prepared) {
                 if (edges.length < source.size()) edges = new WaveMaterialGeometry.DiffractionEdge[source.size()];
-                for (var edge : source) if (openQuadrant(edge, point) != 0) edges[count++] = edge;
-                if (apertureBounds && count > Long.SIZE) {
-                    ordered = true;
-                    int axis = 0, previous = Integer.MIN_VALUE;
-                    offsets[0] = 0;
-                    for (int i = 0; i < count; i++) {
-                        var edge = edges[i];
-                        if (edge.axis() < axis || edge.axis() == axis && edge.acrossA() < previous) {
-                            ordered = false;
-                            break;
-                        }
-                        while (axis < edge.axis()) {
-                            offsets[++axis] = i;
-                            previous = Integer.MIN_VALUE;
-                        }
-                        previous = edge.acrossA();
-                    }
-                    while (axis < 3) offsets[++axis] = count;
-                    if (ordered && count >= 1024) prepareGroups();
-                }
-                prepared = true;
+                for (var edge : source) if (openQuadrant(edge, point) != 0 && (opposite == null || possibleAxisReflection(edge, opposite, point))) edges[count++] = edge;
+                prepare(apertureBounds, opposite != null);
             } else restore();
             return this;
+        }
+
+        private List<WaveMaterialGeometry.DiffractionEdge> selectPlane(List<WaveMaterialGeometry.DiffractionEdge> source, WavePathGeometry.Point point, boolean apertureBounds, WavePathGeometry.Point opposite, int normal, WavePathGeometry.Point center, boolean indexed) {
+            if (normal < 0) return selectOblique(source, point, apertureBounds);
+            if (!indexed) return select(source, point, apertureBounds, opposite);
+            if (axial == null) {
+                candidates = new AxisCandidates();
+                axial = new ReflectedOpen[6];
+                for (int i = 0; i < axial.length; i++) axial[i] = new ReflectedOpen();
+            }
+            if (!axial[0].prepared) {
+                int slot = candidates.select(source, opposite, point);
+                int[] indices = candidates.indices[slot];
+                for (int i = 0; i < candidates.counts[slot]; i++) {
+                    var edge = source.get(indices[i]);
+                    int axis = edge.axis(), a = (axis + 1) % 3, b = (axis + 2) % 3;
+                    double first = coordinate(opposite, a) - edge.acrossA(), last = coordinate(point, a) - edge.acrossA();
+                    double other = coordinate(opposite, b) - edge.acrossB(), end = coordinate(point, b) - edge.acrossB();
+                    boolean crossA = opposite(first, last), crossB = opposite(other, end);
+                    if (!crossA && !crossB) continue;
+                    double start = coordinate(opposite, axis) - edge.along(), finish = coordinate(point, axis) - edge.along();
+                    double limit = start + (finish - start);
+                    if (!(start <= 0.0 && limit <= 0.0 || start >= edge.length() && limit >= edge.length())) {
+                        if (crossA) axial[2 * b + (end > 0.0 ? 0 : 1)].addEdge(edge);
+                        if (crossB) axial[2 * a + (last > 0.0 ? 0 : 1)].addEdge(edge);
+                    }
+                    if (crossA && crossB && shadow(edge, opposite, point)) {
+                        axial[2 * axis].addEdge(edge);
+                        axial[2 * axis + 1].addEdge(edge);
+                    }
+                }
+                for (var bucket : axial) bucket.prepare(apertureBounds, true);
+            }
+            var bucket = axial[2 * normal + (coordinate(center, normal) > coordinate(opposite, normal) ? 1 : 0)];
+            bucket.restore();
+            return bucket;
+        }
+
+        private static double coordinate(WavePathGeometry.Point point, int axis) {
+            return axis == 0 ? point.x() : axis == 1 ? point.y() : point.z();
+        }
+
+        private void addEdge(WaveMaterialGeometry.DiffractionEdge edge) {
+            if (count == edges.length) edges = java.util.Arrays.copyOf(edges, Math.max(64, count * 2));
+            edges[count++] = edge;
+        }
+
+        private void prepare(boolean apertureBounds, boolean filtered) {
+            if (apertureBounds && count > Long.SIZE) {
+                ordered = true;
+                int axis = 0, previous = Integer.MIN_VALUE;
+                offsets[0] = 0;
+                for (int i = 0; i < count; i++) {
+                    var edge = edges[i];
+                    if (edge.axis() < axis || edge.axis() == axis && edge.acrossA() < previous) {
+                        ordered = false;
+                        break;
+                    }
+                    while (axis < edge.axis()) {
+                        offsets[++axis] = i;
+                        previous = Integer.MIN_VALUE;
+                    }
+                    previous = edge.acrossA();
+                }
+                while (axis < 3) offsets[++axis] = count;
+                if (ordered && (count >= 1024 || filtered)) prepareGroups();
+            }
+            prepared = true;
         }
 
         private void prepareGroups() {
@@ -278,7 +412,7 @@ final class WaveDiffractionPaths {
                 if (previous.axis() != edge.axis() || previous.acrossA() != edge.acrossA()) size++;
                 else if (previous.acrossB() > edge.acrossB()) return;
             }
-            if (size * 16 > count) return;
+            if (size * 8 > count) return;
             if (groups.length < size + 1) groups = new int[size + 1];
             groups[0] = 0;
             groupCount = 1;
@@ -370,7 +504,11 @@ final class WaveDiffractionPaths {
         @Override
         public int size() { return count; }
 
-        long retainedArrayBytes() { return (long) ((fullEdges == null ? edges.length : fullEdges.length) + compactEdges.length) * Long.BYTES + (offsets.length + ranges.length + groups.length) * Integer.BYTES + (long) apertureRange.length * Double.BYTES; }
+        long retainedArrayBytes() {
+            long bytes = candidates == null ? 0L : candidates.retainedArrayBytes();
+            if (axial != null) for (var bucket : axial) bytes += bucket.retainedArrayBytes();
+            return bytes + (oblique == null ? 0L : oblique.retainedArrayBytes()) + (long) ((fullEdges == null ? edges.length : fullEdges.length) + compactEdges.length) * Long.BYTES + (offsets.length + ranges.length + groups.length) * Integer.BYTES + (long) apertureRange.length * Double.BYTES;
+        }
     }
 
     private static final class ReflectedPlan {
@@ -508,14 +646,19 @@ final class WaveDiffractionPaths {
     static void visitDenseReflectedWorld(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathSolver.PreparedSurfaces surfaces, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double scale, double amplitude, double phase, AirLeg legs, WaveArrivalSelection selection, WaveDiffractionPairs.Workspace workspace, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, DoublePredicate matches, ReflectorMotion reflectorMotion, int firstPlane, int endPlane) {
         var sourceOpen = workspace.reflectedOpen(true);
         var receiverOpen = workspace.reflectedOpen(false);
+        boolean filter = endPlane - firstPlane >= 16;
+        boolean indexed = edges.size() <= 32768 && endPlane - firstPlane >= 48;
         boolean apertureBounds = edges.size() >= 8192 || edges.size() >= 4096 && (long) edges.size() * (endPlane - firstPlane) >= 8192L * 96;
         try {
             for (int plane = firstPlane; plane < endPlane; plane++) {
                 var reference = surfaces.jointPlaneReference(plane);
                 double planeAmplitude = Math.min(amplitude, Math.nextUp(amplitude * surfaces.jointPlaneMaximumCoefficient(plane)));
-                var first = receiverOpen.select(edges, receiver, apertureBounds);
+                var normal = reference.normal();
+                boolean axial = filter && (normal.x() == 0.0 ? 0 : 1) + (normal.y() == 0.0 ? 0 : 1) + (normal.z() == 0.0 ? 0 : 1) == 1;
+                int axis = !axial ? -1 : normal.x() != 0.0 ? 0 : normal.y() != 0.0 ? 1 : 2;
+                var first = !filter ? receiverOpen.select(edges, receiver, apertureBounds) : receiverOpen.selectPlane(edges, receiver, apertureBounds, source, axis, reference.center(), indexed);
                 if (!first.isEmpty()) visitReflectedOrder(first, surfaces, plane, reference, source, receiver, frequency, speed, scale, amplitude, planeAmplitude, phase, legs, selection, workspace, false, null, receiver, null, denseMask(first.size()), tx, rx, matches, reflectorMotion, apertureBounds);
-                var second = sourceOpen.select(edges, source, apertureBounds);
+                var second = !filter ? sourceOpen.select(edges, source, apertureBounds) : sourceOpen.selectPlane(edges, source, apertureBounds, receiver, axis, reference.center(), indexed);
                 if (!second.isEmpty()) visitReflectedOrder(second, surfaces, plane, reference, receiver, source, frequency, speed, scale, amplitude, planeAmplitude, phase, legs, selection, workspace, true, null, source, null, denseMask(second.size()), tx, rx, matches, reflectorMotion, apertureBounds);
             }
         } finally {
@@ -637,7 +780,7 @@ final class WaveDiffractionPaths {
         double direct = image.distanceTo(receiver);
         if (!(direct > 0.0 && Double.isFinite(direct)) || cannotDisplace(direct, planeAmplitude, selection.minimumAmplitude())) return;
         boolean masked = edges.size() <= Long.SIZE;
-        var aperture = denseWorld && edges.size() >= 1024 ? AxisAperture.create(surfaces, plane, sourceSide, nx, ny, nz, mirrorX, mirrorY, mirrorZ) : null;
+        var aperture = denseWorld && edges.size() > Long.SIZE ? AxisAperture.create(surfaces, plane, sourceSide, nx, ny, nz, mirrorX, mirrorY, mirrorZ) : null;
         int[] ranges = !masked && edges instanceof ReflectedOpen open ? open.ranges(localImage, localReceiver, aperture) : null;
         for (int next = ranges == null ? 0 : ranges[0], range = 0; masked ? remaining != 0L : ranges != null || next < edges.size();) {
             int i;

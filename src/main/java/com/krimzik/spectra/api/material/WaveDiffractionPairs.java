@@ -36,7 +36,8 @@ final class WaveDiffractionPairs {
         private final CrossProjection[] crossProjections = new CrossProjection[4];
         private int nextCrossProjection;
         private WavePathGeometry.Point[] crossNormals = new WavePathGeometry.Point[0];
-        private boolean[] crossEligible = new boolean[0];
+        private CrossEdges localFromEdges, localToEdges;
+        private CrossEdges crossFrom, crossTo;
         private EndpointCache endpoints;
 
         WavePathGeometry.Point local(FramedEdges frame, WavePathGeometry.Point point) {
@@ -793,6 +794,25 @@ final class WaveDiffractionPairs {
         }
     }
 
+    private static final class CrossEdges {
+        private Object identity;
+        private WavePathGeometry.Point source, receiver;
+        private int[] indices = new int[0];
+        private int count;
+
+        void select(FramedEdges edges, WavePathGeometry.Point local, WavePathGeometry.Point from, WavePathGeometry.Point to, double dx, double dy, double dz) {
+            if (identity == edges.identity && from.equals(source) && to.equals(receiver)) return;
+            if (indices.length < edges.edges.length) indices = new int[edges.edges.length];
+            count = 0;
+            for (int i = 0; i < edges.edges.length; i++) {
+                if (openEndpoint(edges.edges[i], local) && possibleParaxialSegment(from, edges.starts[i], edges.ends[i], dx, dy, dz)) indices[count++] = i;
+            }
+            identity = edges.identity;
+            source = from;
+            receiver = to;
+        }
+    }
+
     private static final class CrossProjection {
         final Object first, second;
         final WavePathGeometry.Point[] firstStarts, firstEnds, secondStarts, secondEnds;
@@ -847,39 +867,53 @@ final class WaveDiffractionPairs {
         var firstTo = workspace.local(first, receiver);
         var secondFrom = workspace.local(second, source);
         var projection = first.edges.length + (long) second.edges.length <= 1024 ? workspace.crossProjection(first, second) : null;
-        int size = second.edges.length;
-        if (workspace.crossNormals.length < size) {
-            workspace.crossNormals = new WavePathGeometry.Point[size];
-            workspace.crossEligible = new boolean[size];
-        }
-        var normals = workspace.crossNormals;
-        var eligible = workspace.crossEligible;
         double dx = (receiver.x() - source.x()) / direct, dy = (receiver.y() - source.y()) / direct, dz = (receiver.z() - source.z()) / direct;
-        for (int j = 0; j < size; j++) {
-            eligible[j] = openEndpoint(second.edges[j], localTo) && possibleParaxialSegment(receiver, second.starts[j], second.ends[j], -dx, -dy, -dz);
-            normals[j] = null;
+        if (workspace.crossFrom == null) {
+            workspace.crossFrom = new CrossEdges();
+            workspace.crossTo = new CrossEdges();
+            workspace.localFromEdges = new CrossEdges();
+            workspace.localToEdges = new CrossEdges();
         }
+        var from = first.inverse == null ? workspace.crossFrom : workspace.localFromEdges;
+        var to = second.inverse == null ? workspace.crossTo : workspace.localToEdges;
+        from.select(first, localFrom, source, receiver, dx, dy, dz);
+        to.select(second, localTo, receiver, source, -dx, -dy, -dz);
+        if (workspace.crossNormals.length < to.count) workspace.crossNormals = new WavePathGeometry.Point[Math.max(to.count, workspace.crossNormals.length * 2)];
+        var normals = workspace.crossNormals;
+        Arrays.fill(normals, 0, to.count, null);
         try {
-            for (int i = 0; i < first.edges.length; i++) {
+            for (int u = 0; u < from.count && to.count != 0; u++) {
                 if (Math.nextUp(unattenuated * MAX_COUPLED_TRANSMISSION) <= selection.minimumAmplitude()) break;
+                int i = from.indices[u];
                 var edge = first.edges[i];
-                if (!openEndpoint(edge, localFrom) || !possibleParaxialSegment(source, first.starts[i], first.ends[i], dx, dy, dz)) continue;
-                WavePathGeometry.Point n1 = null;
-                for (int j = 0; j < second.edges.length; j++) {
+                WavePathGeometry.Point n1 = null, start = null, end = null;
+                for (int v = 0; v < to.count; v++) {
+                    if (normals[v] == ZERO) continue;
+                    int j = to.indices[v];
                     var other = second.edges[j];
-                    if (!eligible[j] || !possibleShadow(edge, localFrom, projection == null ? first.local(second.starts[j]) : projection.secondStarts[j], projection == null ? first.local(second.ends[j]) : projection.secondEnds[j]) || !possibleShadow(other, localTo, projection == null ? second.local(first.starts[i]) : projection.firstStarts[i], projection == null ? second.local(first.ends[i]) : projection.firstEnds[i])) continue;
+                    if (second.inverse == null) {
+                        if (!possibleShadow(other, localTo, first.starts[i], first.ends[i])) continue;
+                        if (!possibleShadow(edge, localFrom, projection == null ? first.local(second.starts[j]) : projection.secondStarts[j], projection == null ? first.local(second.ends[j]) : projection.secondEnds[j])) continue;
+                    } else {
+                        if (!possibleShadow(edge, localFrom, projection == null ? first.local(second.starts[j]) : projection.secondStarts[j], projection == null ? first.local(second.ends[j]) : projection.secondEnds[j])) continue;
+                        if (start == null) {
+                            start = projection == null ? second.local(first.starts[i]) : projection.firstStarts[i];
+                            end = projection == null ? second.local(first.ends[i]) : projection.firstEnds[i];
+                        }
+                        if (!possibleShadow(other, localTo, start, end)) continue;
+                    }
                     if (n1 == null) {
                         n1 = first.normal(i, localFrom, firstTo, direct);
                         if (n1 == null) break;
                     }
-                    var n2 = normals[j];
+                    var n2 = normals[v];
                     if (n2 == null) {
                         n2 = second.normal(j, secondFrom, localTo, direct);
                         if (n2 == null) {
-                            eligible[j] = false;
+                            normals[v] = ZERO;
                             continue;
                         }
-                        normals[j] = n2;
+                        normals[v] = n2;
                     }
                     workspace.candidates++;
                     solver.begin(2);
