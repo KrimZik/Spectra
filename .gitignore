@@ -1,9 +1,9 @@
 # Project exclude paths
 /.gradle/
+/.idea/
 /.continue/
 .continueignore
 /build/
 /build/classes/java/main/
 /build/classes/java/test/
 /run/
-/.idea/
