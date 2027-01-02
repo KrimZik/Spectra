@@ -11,6 +11,37 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ReceptionWorkOrderTest {
     @Test
+    void sharedMovingReceiverSplitsOnlyBalancedRecentWork() {
+        var balance = new ReceptionWorkOrder.MotionBalance();
+        long[] costs = {2950000, 2200000, 2100000, 2300000, 1600000, 2400000, 300000, 200000, 1800000, 2050000};
+        assertEquals(1, balance.tasks(10, 6, 100, true));
+        balance.record(costs, 1, 17900000, 100);
+        assertEquals(5, balance.tasks(10, 6, 101, true));
+        assertEquals(2, balance.tasks(10, 2, 101, true));
+        assertEquals(1, balance.tasks(10, 6, 101, false));
+        assertEquals(1, balance.tasks(10, 1, 101, true));
+        assertEquals(1, balance.tasks(9, 6, 101, true));
+        assertEquals(1, balance.tasks(10, 6, 99, true));
+        assertEquals(1, balance.tasks(10, 6, 141, true));
+        balance.record(new long[]{100000, 100000, 100000, 12000000}, 1, 12300000, 101);
+        assertEquals(1, balance.tasks(4, 6, 102, true));
+        balance.record(new long[]{100000, 100000, 100000, 100000}, 1, 400000, 102);
+        assertEquals(1, balance.tasks(4, 6, 103, true));
+    }
+
+    @Test
+    void slowParallelBatchesBackOffAndCanRecover() {
+        var balance = new ReceptionWorkOrder.MotionBalance();
+        long[] costs = {2000000, 2000000, 2000000, 2000000};
+        balance.record(costs, 1, 8000000, 100);
+        for (int tick = 101; tick <= 103; tick++) balance.record(costs, 2, 9000000, tick);
+        assertEquals(1, balance.tasks(4, 6, 104, true));
+        balance.record(costs, 1, 8000000, 104);
+        assertEquals(1, balance.tasks(4, 6, 105, true));
+        assertEquals(2, balance.tasks(4, 6, 143, true));
+    }
+
+    @Test
     void groupsOnlyEqualLengthCompatibleConsecutiveReceivers() {
         int[] offsets = {0, 4, 8, 12, 15, 18, 19, 20, 24, 28};
         int[] captures = {1, 1, 2, 3, 3, 4, 4, 1, 1};

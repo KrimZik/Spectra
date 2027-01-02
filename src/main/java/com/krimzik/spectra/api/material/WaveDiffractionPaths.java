@@ -931,8 +931,12 @@ final class WaveDiffractionPaths {
         return WaveCapturedPathTiming.previousEventAge(second / speed, speed, edge.x() - source.x(), edge.y() - source.y(), edge.z() - source.z(), source.vx(), source.vy(), source.vz(), 0.0, 0.0, 0.0);
     }
 
+    static void visitSpectral(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double amplitude, double phase, AirLeg legs, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, DoublePredicate matches, WaveArrivalSelection selection, long[] firstMask, long[] lastMask) {
+        visit(edges, source, receiver, frequency, speed, amplitude, phase, legs, selection, new Spectral(tx, rx, matches, selection), firstMask, lastMask);
+    }
+
     static void visitSpectral(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double amplitude, double phase, AirLeg legs, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, DoublePredicate matches, WaveArrivalSelection selection) {
-        visit(edges, source, receiver, frequency, speed, amplitude, phase, legs, selection, new Spectral(tx, rx, matches, selection));
+        visit(edges, source, receiver, frequency, speed, amplitude, phase, legs, selection, new Spectral(tx, rx, matches, selection), null, null);
     }
 
     static void visit(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double amplitude, double phase, AirLeg legs, Arrival arrivals) {
@@ -1062,7 +1066,7 @@ final class WaveDiffractionPaths {
         if (timing != null) timing.diffraction(ReceptionPairDiagnostics.DiffractionStage.SINGLE, new ReceptionPairDiagnostics.DiffractionCounts(candidates, supported, validated, offered, motionRejected, amplitudeRejected, materialRejected));
     }
 
-    private static void visit(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double amplitude, double phase, AirLeg legs, Arrival arrivals, Spectral spectral) {
+    private static void visit(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double amplitude, double phase, AirLeg legs, Arrival arrivals, Spectral spectral, long[] firstMask, long[] lastMask) {
         if (!(frequency > 0.0 && Double.isFinite(frequency) && speed > 0.0 && Double.isFinite(speed) && amplitude > 0.0 && Double.isFinite(amplitude) && Double.isFinite(phase))) return;
         double direct = source.distanceTo(receiver);
         if (!(direct > 0.0 && Double.isFinite(direct))) return;
@@ -1072,7 +1076,21 @@ final class WaveDiffractionPaths {
         if (!Double.isFinite(scale)) return;
         var timing = ReceptionPairDiagnostics.current();
         long candidates = 0L, supported = 0L, validated = 0L, offered = 0L, motionRejected = 0L, amplitudeRejected = 0L, materialRejected = 0L;
-        for (int i = 0; i < edges.size(); i++) {
+        int next = 0;
+        long bits = 0L;
+        while (next < edges.size() || bits != 0L) {
+            int i;
+            if (firstMask == null) i = next++;
+            else {
+                if (bits == 0L) {
+                    int word = next >>> 6;
+                    bits = firstMask[word] & lastMask[word];
+                    next += 64;
+                    if (bits == 0L) continue;
+                }
+                i = next - 64 + Long.numberOfTrailingZeros(bits);
+                bits &= bits - 1;
+            }
             var edge = edges.get(i);
             if (!shadow(edge, source, receiver)) continue;
             var bend = edge.point(source, receiver);

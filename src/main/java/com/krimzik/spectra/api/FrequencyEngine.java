@@ -754,6 +754,7 @@ public final class FrequencyEngine {
         final boolean refraction;
         final boolean continuousReflection;
         final boolean adaptiveMotionBatch;
+        final long[] motionPairNanos;
         final ReceptionPairDiagnostics pairDiagnostics;
         final int taskCount;
         final long submittedNanos = System.nanoTime();
@@ -812,6 +813,7 @@ public final class FrequencyEngine {
             this.refraction = refraction;
             this.continuousReflection = continuousReflection;
             int total = offsets[offsets.length - 1];
+            this.motionPairNanos = adaptiveMotionBatch && splitReflectionEntries == null && receivers.getFirst().motion() != null && FrequencySpectralReception.moving(receivers.getFirst().motion().receiver()) ? new long[total] : null;
             boolean motion = false, batchView = false, rawPaths = false;
             for (var receiver : receivers) {
                 motion |= receiver.motion() != null;
@@ -1051,6 +1053,7 @@ public final class FrequencyEngine {
         private ArrayDeque<ReceptionRequest> waitingReceptionRequests;
         private boolean repeatedReception;
         private int motionWorkPairs;
+        private ReceptionWorkOrder.MotionBalance motionBalance;
         private long motionWorkNanos, motionWorkTick = Long.MIN_VALUE;
 
         private ReceiverRegistration(FrequencyReceiver receiver, Long ownerChunk, Entity ownerEntity) {
@@ -3884,7 +3887,7 @@ public final class FrequencyEngine {
     }
 
     private void computeReceptionPair(SharedReceptionBatch batch, boolean reflection, ReceptionPathSamples pathSamples, ReceptionWorkerSamples workerSamples, PreparedReception prepared, FrequencySableReceptionSnapshot snapshot, WaveReceptionReflection.Capture reflectionEntry, WavePathSolver.PreparedSurfaces reflectedSurfaces, int i, int slot, ReceptionOrderDiagnostics.WorkerStages stages, boolean deferReflection, boolean observeRaw) {
-        long pairStarted = stages == null ? 0L : System.nanoTime();
+        long pairStarted = stages == null && batch.motionPairNanos == null ? 0L : System.nanoTime();
         if (stages != null) stages.pairs++;
         RawWaveTrace raw = null;
         ReceptionPairDiagnostics.Timing timing = null;
@@ -4106,7 +4109,11 @@ public final class FrequencyEngine {
                     timing.record(ReceptionPairDiagnostics.Stage.RAW_FINALIZE, rawFinalizeStarted);
                     timing.close();
                 }
-                if (stages != null) stages.pairNanos += System.nanoTime() - pairStarted;
+                if (stages != null || batch.motionPairNanos != null) {
+                    long elapsed = System.nanoTime() - pairStarted;
+                    if (stages != null) stages.pairNanos += elapsed;
+                    if (batch.motionPairNanos != null) batch.motionPairNanos[slot] = elapsed;
+                }
             }
         }
     }
@@ -4821,6 +4828,8 @@ public final class FrequencyEngine {
                     var registration = group.getFirst().request().registration();
                     boolean idle = frames.pendingCount() == 0 && activeReception.isEmpty() && stagedReception.isEmpty() && receptionQueue.isEmpty();
                     tasks = ReceptionWorkOrder.motionTaskCount(pathCount, workers, registration.motionWorkNanos, registration.motionWorkPairs, level.getGameTime(), registration.motionWorkTick, idle);
+                    var motion = group.getFirst().motion();
+                    if (tasks == 1 && registration.motionBalance != null && splitReflectionEntries == null && motion != null && FrequencySpectralReception.moving(motion.receiver())) tasks = registration.motionBalance.tasks(pathCount, workers, level.getGameTime(), idle);
                 }
                 parts = Math.min(availableTasks, tasks);
             }
@@ -5163,6 +5172,10 @@ public final class FrequencyEngine {
 
                     if (batch.adaptiveMotionBatch && (batch.motionExpiry == null || !batch.motionExpiry.cancelled())) {
                         var registration = batch.receivers.getFirst().request().registration();
+                        if (batch.motionPairNanos != null) {
+                            if (registration.motionBalance == null) registration.motionBalance = new ReceptionWorkOrder.MotionBalance();
+                            registration.motionBalance.record(batch.motionPairNanos, batch.taskCount, computing, level.getGameTime());
+                        } else registration.motionBalance = null;
                         registration.motionWorkNanos = worker;
                         registration.motionWorkPairs = batch.computed.length;
                         registration.motionWorkTick = level.getGameTime();

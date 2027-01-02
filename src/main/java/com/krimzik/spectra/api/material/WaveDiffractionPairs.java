@@ -416,6 +416,13 @@ final class WaveDiffractionPairs {
         return false;
     }
 
+    void visitSinglePaths(WavePathGeometry.Point source, WavePathGeometry.Point receiver, Workspace workspace, double frequency, double speed, double amplitude, double phase, WaveArrivalSelection selection, WaveDiffractionPaths.AirLeg legs, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, DoublePredicate matches) {
+        var cache = workspace.endpoints();
+        int first = cache.select(edgeIdentity, edges, source, -1);
+        int last = cache.select(edgeIdentity, edges, receiver, first);
+        WaveDiffractionPaths.visitSpectral(java.util.Arrays.asList(edges), source, receiver, frequency, speed, amplitude, phase, legs, tx, rx, matches, selection, cache.masks[first], cache.masks[last]);
+    }
+
     void visitCoupledPaths(WavePathGeometry.Point source, WavePathGeometry.Point receiver, Workspace workspace, double frequency, double speed, double amplitude, double phase, WaveArrivalSelection selection, WaveDiffractionPaths.AirLeg legs) {
         workspace.resetProfile();
         visitCoupledPathsInFrame(source, receiver, source, receiver, null, workspace, frequency, speed, amplitude, phase, selection, legs, null, null, null);

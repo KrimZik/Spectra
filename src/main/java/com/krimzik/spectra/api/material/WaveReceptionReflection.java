@@ -918,6 +918,7 @@ public final class WaveReceptionReflection {
                     if (timing != null) timing.worldEdges(edges.size());
                     if (!edges.isEmpty()) {
                         if (tx == null) WaveDiffractionPaths.visit(edges, from, to, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), legs, consumer);
+                        else if (doubled && model == WaveDiffractionPairs.Model.COUPLED && edges.size() >= 1024) world.diffractionPairs().visitSinglePaths(from, to, workspace, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), (WaveArrivalSelection) consumer, legs, tx, rx, matches);
                         else WaveDiffractionPaths.visitSpectral(edges, from, to, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), legs, tx, rx, matches, (WaveArrivalSelection) consumer);
                     }
                 }
@@ -1093,7 +1094,10 @@ public final class WaveReceptionReflection {
                     if (timing != null) timing.worldEdges(edges.size());
                     if (!edges.isEmpty()) {
                         if (tx == null) WaveDiffractionPaths.visit(edges, from, to, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), legs, consumer);
-                        else if (!visitPartialGroup(partial, -1, 1, transmitter, receiver, from, to, from, to, signal, speed, legs, tx, rx, matches, (WaveArrivalSelection) consumer, mixed, null, null)) WaveDiffractionPaths.visitSpectral(edges, from, to, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), legs, tx, rx, matches, (WaveArrivalSelection) consumer);
+                        else if (!visitPartialGroup(partial, -1, 1, transmitter, receiver, from, to, from, to, signal, speed, legs, tx, rx, matches, (WaveArrivalSelection) consumer, mixed, null, null)) {
+                            if (coupled != null && edges.size() >= 1024) world.diffractionPairs().visitSinglePaths(from, to, coupled, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), (WaveArrivalSelection) consumer, legs, tx, rx, matches);
+                            else WaveDiffractionPaths.visitSpectral(edges, from, to, signal.frequencyHz(), speed, signal.amplitude(), signal.phaseRadians(), legs, tx, rx, matches, (WaveArrivalSelection) consumer);
+                        }
                     }
                     for (int shipIndex = 0; shipIndex < ships.size(); shipIndex++) {
                         var ship = ships.get(shipIndex);

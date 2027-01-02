@@ -81,6 +81,44 @@ final class ReceptionWorkOrder {
         return Math.max(normal, Math.min(paths, workers * 2));
     }
 
+    static final class MotionBalance {
+        private long tick = Long.MIN_VALUE, serialNanos, retryTick;
+        private int slowBatches;
+        private long[] costs;
+
+        void record(long[] pairNanos, int tasks, long elapsed, long currentTick) {
+            if (costs == null || costs.length != pairNanos.length || currentTick < tick || currentTick - tick > MOTION_WORK_SAMPLE_TICKS) {
+                serialNanos = retryTick = 0L;
+                slowBatches = 0;
+            }
+            costs = pairNanos;
+            tick = currentTick;
+            if (tasks == 1) {
+                serialNanos = elapsed;
+                slowBatches = 0;
+            } else if (elapsed >= serialNanos) {
+                if (++slowBatches >= 3) retryTick = currentTick + MOTION_WORK_SAMPLE_TICKS;
+            } else slowBatches = 0;
+        }
+
+        int tasks(int paths, int workers, long currentTick, boolean idle) {
+            if (!idle || !adaptiveMotionBatch(paths, workers) || costs == null || costs.length != paths || currentTick < tick || currentTick < retryTick || currentTick - tick > MOTION_WORK_SAMPLE_TICKS || serialNanos < 6_000_000L) return 1;
+            int parts = Math.min(5, Math.min(workers, paths / 2));
+            if (parts < 2) return 1;
+            long total = 0L, longest = 0L;
+            for (int i = 0; i < parts; i++) {
+                long range = 0L;
+                for (int j = paths * i / parts; j < paths * (i + 1) / parts; j++) {
+                    if (costs[j] <= 0L) return 1;
+                    range += costs[j];
+                }
+                total += range;
+                longest = Math.max(longest, range);
+            }
+            return total >= 6_000_000L && longest <= total - total / 3 ? parts : 1;
+        }
+    }
+
     static boolean eligibleReceiverCount(int count) { return count >= MIN_SOURCE_MAJOR_RECEIVERS; }
 
     static ReceptionWorkOrder receiverMajor(int[] offsets) {
