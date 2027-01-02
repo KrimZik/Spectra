@@ -58,4 +58,17 @@ class FrequencyReceptionFreshnessTest {
         assertTrue(expiry.cancelled());
         assertEquals(6400, expiry.skippedPairs());
     }
+
+    @Test
+    void rapidTickExpiryAllowsOnlyOneExtraCapture() {
+        assertTrue(FrequencyReceptionFreshness.retryDuringCatchUp(2, 2, 1353214, 1353219, 21_800_000L));
+        assertFalse(FrequencyReceptionFreshness.shipSampleWithinAge(1353214, 1353219));
+        assertFalse(FrequencyReceptionFreshness.retryDuringCatchUp(3, 2, 1353219, 1353224, 21_800_000L));
+        assertFalse(FrequencyReceptionFreshness.retryDuringCatchUp(2, 2, 100, 104, 20_000_000L));
+        assertFalse(FrequencyReceptionFreshness.retryDuringCatchUp(2, 2, 100, 105, 50_000_000L));
+        assertFalse(FrequencyReceptionFreshness.retryDuringCatchUp(2, 2, 100, 105, 250_000_000L));
+        assertFalse(FrequencyReceptionFreshness.retryDuringCatchUp(2, 2, 100, 105, -1L));
+        assertFalse(FrequencyReceptionFreshness.retryDuringCatchUp(2, 2, 100, 99, 1L));
+        assertFalse(FrequencyReceptionFreshness.retryDuringCatchUp(2, 2, Long.MIN_VALUE, Long.MAX_VALUE, 1L));
+    }
 }

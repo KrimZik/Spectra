@@ -4910,18 +4910,20 @@ public final class FrequencyEngine {
         return current;
     }
 
-    private boolean receptionStillCurrent(PreparedReception prepared, FrequencySableReceptionSnapshot snapshot, WaveReceptionReflection.Capture reflectionCapture, boolean refraction) {
+    private enum ReceptionValidity { CURRENT, INVALID, EXPIRED }
+
+    private ReceptionValidity receptionValidity(PreparedReception prepared, FrequencySableReceptionSnapshot snapshot, WaveReceptionReflection.Capture reflectionCapture, boolean refraction) {
         ReceptionRequest request = prepared.request();
         if (receivers.get(request.receiver()) != request.registration()) {
             recordProbeInvalidationReason(request.receiver(), FrequencyEngineDiagnostics.ProbeTracking.InvalidationReason.RECEIVER);
-            return false;
+            return ReceptionValidity.INVALID;
         }
 
         long started = System.nanoTime();
         try {
             if (structureProviders != null && !snapshot.hasRegisteredStructureCapture() && (FrequencyMaterialAttenuation.enabled() || FrequencyMaterialConfig.reflectionEnabled() || refraction) && structureProviders.hasStructures()) {
                 recordProbeInvalidationReason(request.receiver(), FrequencyEngineDiagnostics.ProbeTracking.InvalidationReason.MATERIAL);
-                return false;
+                return ReceptionValidity.INVALID;
             }
             if ((prepared.motion() != null || snapshot.hasCapturedShips() || (reflectionCapture != null && reflectionCapture.hasCapturedShips())) && !FrequencyReceptionFreshness.shipSampleWithinAge(prepared.capturedTick(), level.getGameTime())) {
                 ReceptionOrderDiagnostics.AgeRecheckReason recheck;
@@ -4935,7 +4937,7 @@ public final class FrequencyEngine {
                 if (recheck != ReceptionOrderDiagnostics.AgeRecheckReason.REVALIDATED) {
                     recordProbeInvalidationReason(request.receiver(), FrequencyEngineDiagnostics.ProbeTracking.InvalidationReason.CAPTURE_AGE);
                     if (receptionOrderDiagnostics != null) receptionOrderDiagnostics.ageRejected(prepared.motion() != null, snapshot.hasCapturedShips(), reflectionCapture != null && reflectionCapture.hasCapturedShips());
-                    return false;
+                    return ReceptionValidity.EXPIRED;
                 }
             }
             boolean current = refraction && snapshot.hasCapturedShips() && reflectionCapture != null && reflectionCapture.supportsStationaryRefraction()
@@ -4943,10 +4945,10 @@ public final class FrequencyEngine {
                     : snapshot.capturedStateStillCurrent() && (reflectionCapture == null || reflectionCapture.current(reflectionGeometry));
             if (!current) {
                 recordProbeInvalidationReason(request.receiver(), FrequencyEngineDiagnostics.ProbeTracking.InvalidationReason.MATERIAL);
-                return false;
+                return ReceptionValidity.INVALID;
             }
 
-            return true;
+            return ReceptionValidity.CURRENT;
         } finally {
             receptionMaterialValidationNanos += System.nanoTime() - started;
         }
@@ -5012,6 +5014,10 @@ public final class FrequencyEngine {
     }
 
     private void retryReception(ReceptionRequest request, boolean stale) {
+        retryReception(request, stale, null);
+    }
+
+    private void retryReception(ReceptionRequest request, boolean stale, PreparedReception expired) {
         ReceiverRegistration registration = request.registration();
 
         if (receivers.get(request.receiver()) != registration || registration.activeReceptionRequest != request) {
@@ -5034,7 +5040,8 @@ public final class FrequencyEngine {
         if (stale) receptionStaleRetries++;
         if (tracking != null) tracking.retried(request.receiver());
 
-        if (request.retries() >= MAX_RECEPTION_RETRIES) {
+        boolean catchUp = expired != null && request.retries() == MAX_RECEPTION_RETRIES && heavyAsyncReflection() && FrequencyReceptionFreshness.retryDuringCatchUp(request.retries(), MAX_RECEPTION_RETRIES, expired.capturedTick(), level.getGameTime(), System.nanoTime() - expired.capturedNanos());
+        if (request.retries() >= MAX_RECEPTION_RETRIES && !catchUp) {
             if (heavyAsyncReflection()) {
                 receptionExhaustedReflectionRequests++;
                 if ((receptionExhaustedReflectionRequests & (receptionExhaustedReflectionRequests - 1)) == 0)
@@ -5226,7 +5233,7 @@ public final class FrequencyEngine {
                 var capture = batch.reflectionEntries == null ? null : batch.reflectionEntries[index];
                 recordProbeInvalidationReason(request.receiver(), FrequencyEngineDiagnostics.ProbeTracking.InvalidationReason.CAPTURE_AGE);
                 if (receptionOrderDiagnostics != null) receptionOrderDiagnostics.ageRejected(prepared.motion() != null, snapshot.hasCapturedShips(), capture != null && capture.hasCapturedShips());
-                retryReception(request, true);
+                retryReception(request, true, prepared);
                 continue;
             }
 
@@ -5235,29 +5242,27 @@ public final class FrequencyEngine {
 
             if (batch.nextDeliverySlot < 0) {
                 long validationStart = System.nanoTime();
-                boolean current;
+                ReceptionValidity validity;
 
                 try {
                     var snapshot = batch.snapshots.get(index);
                     var capture = batch.reflectionEntries == null ? null : batch.reflectionEntries[index];
-                    current = receptionRefractionCurrent(batch, prepared, snapshot);
-                    if (current) {
+                    validity = receptionRefractionCurrent(batch, prepared, snapshot) ? ReceptionValidity.CURRENT : ReceptionValidity.INVALID;
+                    if (validity == ReceptionValidity.CURRENT) {
                         var split = batch.splitReflectionEntries == null ? null : batch.splitReflectionEntries[index];
-                        if (split == null || split.captures().isEmpty()) current = receptionStillCurrent(prepared, snapshot, capture, batch.refraction);
+                        if (split == null || split.captures().isEmpty()) validity = receptionValidity(prepared, snapshot, capture, batch.refraction);
                         else if (prepared.motion() == null && !snapshot.hasCapturedShips() && !split.hasCapturedShips()) {
-                            current = receptionStillCurrent(prepared, snapshot, null, batch.refraction);
-                            if (current) for (var region : split.captures()) {
+                            validity = receptionValidity(prepared, snapshot, null, batch.refraction);
+                            if (validity == ReceptionValidity.CURRENT) for (var region : split.captures()) {
                                 if (!region.current(reflectionGeometry)) {
-                                    current = false;
+                                    validity = ReceptionValidity.INVALID;
                                     recordProbeInvalidationReason(request.receiver(), FrequencyEngineDiagnostics.ProbeTracking.InvalidationReason.MATERIAL);
                                     break;
                                 }
                             }
                         } else for (var region : split.captures()) {
-                            if (!receptionStillCurrent(prepared, snapshot, region, batch.refraction)) {
-                                current = false;
-                                break;
-                            }
+                            validity = receptionValidity(prepared, snapshot, region, batch.refraction);
+                            if (validity != ReceptionValidity.CURRENT) break;
                         }
                     }
                 } catch (RuntimeException exception) {
@@ -5271,10 +5276,10 @@ public final class FrequencyEngine {
                     receptionMaxSingleValidationNanos = Math.max(receptionMaxSingleValidationNanos, elapsed);
                 }
 
-                if (!current || batch.invalidReceivers.get(index) != 0) {
+                if (validity != ReceptionValidity.CURRENT || batch.invalidReceivers.get(index) != 0) {
                     batch.nextReceiver++;
-                    if (current) recordProbeInvalidationReason(request.receiver(), FrequencyEngineDiagnostics.ProbeTracking.InvalidationReason.WORKER_INVALID);
-                    retryReception(request, true);
+                    if (validity == ReceptionValidity.CURRENT) recordProbeInvalidationReason(request.receiver(), FrequencyEngineDiagnostics.ProbeTracking.InvalidationReason.WORKER_INVALID);
+                    retryReception(request, true, validity == ReceptionValidity.EXPIRED ? prepared : null);
                     continue;
                 }
 

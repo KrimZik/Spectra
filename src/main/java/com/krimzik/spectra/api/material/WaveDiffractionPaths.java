@@ -250,9 +250,13 @@ final class WaveDiffractionPaths {
                 var edge = edges.get(i);
                 if (openQuadrant(edge, receiver) == 0) continue;
                 int a = (edge.axis() + 1) % 3, b = (edge.axis() + 2) % 3;
-                if (!ReflectedOpen.opposite(ReflectedOpen.coordinate(source, a) - edge.acrossA(), ReflectedOpen.coordinate(receiver, a) - edge.acrossA()) && !ReflectedOpen.opposite(ReflectedOpen.coordinate(source, b) - edge.acrossB(), ReflectedOpen.coordinate(receiver, b) - edge.acrossB())) continue;
+                double last = ReflectedOpen.coordinate(receiver, a) - edge.acrossA(), end = ReflectedOpen.coordinate(receiver, b) - edge.acrossB();
+                int directions = 0;
+                if (ReflectedOpen.opposite(ReflectedOpen.coordinate(source, a) - edge.acrossA(), last)) directions |= 1 << (2 * b + (end > 0.0 ? 0 : 1));
+                if (ReflectedOpen.opposite(ReflectedOpen.coordinate(source, b) - edge.acrossB(), end)) directions |= 1 << (2 * a + (last > 0.0 ? 0 : 1));
+                if (directions == 0) continue;
                 if (count == selected.length) selected = java.util.Arrays.copyOf(selected, count * 2);
-                selected[count++] = i;
+                selected[count++] = (i << 6) | directions;
             }
             indices[slot] = selected;
             counts[slot] = count;
@@ -278,6 +282,8 @@ final class WaveDiffractionPaths {
         private final double[] apertureRange = new double[2];
         private int[] groups = new int[0];
         private int count, groupCount, fullCount, compactUsed;
+        private int parallelAxis = -1;
+        private double[] factors = new double[0];
 
         private void restore() {
             if (fullEdges == null) return;
@@ -293,6 +299,7 @@ final class WaveDiffractionPaths {
             java.util.Arrays.fill(edges, 0, count, null);
             java.util.Arrays.fill(compactEdges, 0, compactUsed, null);
             count = groupCount = compactUsed = 0;
+            parallelAxis = -1;
             visited = prepared = ordered = false;
             return this;
         }
@@ -348,24 +355,24 @@ final class WaveDiffractionPaths {
                 int slot = candidates.select(source, opposite, point);
                 int[] indices = candidates.indices[slot];
                 for (int i = 0; i < candidates.counts[slot]; i++) {
-                    var edge = source.get(indices[i]);
-                    int axis = edge.axis(), a = (axis + 1) % 3, b = (axis + 2) % 3;
-                    double first = coordinate(opposite, a) - edge.acrossA(), last = coordinate(point, a) - edge.acrossA();
-                    double other = coordinate(opposite, b) - edge.acrossB(), end = coordinate(point, b) - edge.acrossB();
-                    boolean crossA = opposite(first, last), crossB = opposite(other, end);
-                    if (!crossA && !crossB) continue;
+                    int candidate = indices[i], directions = candidate & 63;
+                    var edge = source.get(candidate >>> 6);
+                    int axis = edge.axis();
                     double start = coordinate(opposite, axis) - edge.along(), finish = coordinate(point, axis) - edge.along();
                     double limit = start + (finish - start);
                     if (!(start <= 0.0 && limit <= 0.0 || start >= edge.length() && limit >= edge.length())) {
-                        if (crossA) axial[2 * b + (end > 0.0 ? 0 : 1)].addEdge(edge);
-                        if (crossB) axial[2 * a + (last > 0.0 ? 0 : 1)].addEdge(edge);
+                        for (int mask = directions; mask != 0; mask &= mask - 1) axial[Integer.numberOfTrailingZeros(mask)].addEdge(edge);
                     }
-                    if (crossA && crossB && shadow(edge, opposite, point)) {
+                    if ((directions & (directions - 1)) != 0 && shadow(edge, opposite, point)) {
                         axial[2 * axis].addEdge(edge);
                         axial[2 * axis + 1].addEdge(edge);
                     }
                 }
-                for (var bucket : axial) bucket.prepare(apertureBounds, true);
+                for (int i = 0; i < axial.length; i++) {
+                    var bucket = axial[i];
+                    bucket.prepare(apertureBounds, true);
+                    bucket.prepareParallel(i / 2, opposite, point);
+                }
             }
             var bucket = axial[2 * normal + (coordinate(center, normal) > coordinate(opposite, normal) ? 1 : 0)];
             bucket.restore();
@@ -404,6 +411,26 @@ final class WaveDiffractionPaths {
             prepared = true;
         }
 
+        private void prepareParallel(int axis, WavePathGeometry.Point source, WavePathGeometry.Point receiver) {
+            if (!ordered) return;
+            int low = offsets[axis], high = offsets[axis + 1];
+            if (high - low < 16) return;
+            parallelAxis = axis;
+            if (factors.length < (high - low) * 4) factors = new double[(high - low) * 4];
+            int a = axis == 0 ? 1 : 0, b = axis == 2 ? 1 : 2;
+            double sa = coordinate(source, a), sb = coordinate(source, b), ra = coordinate(receiver, a), rb = coordinate(receiver, b);
+            for (int i = low, k = 0; i < high; i++, k += 4) {
+                var edge = edges[i];
+                double x = axis == 1 ? edge.acrossB() : edge.acrossA(), y = axis == 1 ? edge.acrossA() : edge.acrossB();
+                double first = Math.sqrt(Math.fma(sa - x, sa - x, (sb - y) * (sb - y)));
+                double second = Math.sqrt(Math.fma(ra - x, ra - x, (rb - y) * (rb - y)));
+                factors[k] = edge.along();
+                factors[k + 1] = coordinate(receiver, axis) - edge.along();
+                factors[k + 2] = first / (first + second);
+                factors[k + 3] = edge.length();
+            }
+        }
+
         private void prepareGroups() {
             int size = 1;
             for (int i = 1; i < count; i++) {
@@ -434,7 +461,7 @@ final class WaveDiffractionPaths {
                 ranges[axis * 2] = low;
                 ranges[axis * 2 + 1] = high;
             }
-            if (groupCount > 0) compact(image, receiver, aperture);
+            if (groupCount > 0 || parallelAxis >= 0) compact(image, receiver, aperture);
             return ranges;
         }
 
@@ -444,6 +471,20 @@ final class WaveDiffractionPaths {
             for (int axis = 0; axis < 3; axis++) {
                 int low = ranges[axis * 2], high = ranges[axis * 2 + 1];
                 if (low >= high) continue;
+                if (axis == parallelAxis) {
+                    double mirror = coordinate(image, axis);
+                    for (int i = low, k = (low - offsets[axis]) * 4; i < high; i++, k += 4) {
+                        double start = mirror - factors[k];
+                        double bend = Math.fma(factors[k + 1] - start, factors[k + 2], start);
+                        if (bend > 0.0 && bend < factors[k + 3]) compactEdges[output++] = edges[i];
+                    }
+                    continue;
+                }
+                if (groupCount == 0) {
+                    System.arraycopy(edges, low, compactEdges, output, high - low);
+                    output += high - low;
+                    continue;
+                }
                 int other = (axis + 2) % 3;
                 double a = other == 0 ? image.x() : other == 1 ? image.y() : image.z(), b = other == 0 ? receiver.x() : other == 1 ? receiver.y() : receiver.z();
                 double min = Math.min(a, b), max = Math.max(a, b);
@@ -505,7 +546,7 @@ final class WaveDiffractionPaths {
         public int size() { return count; }
 
         long retainedArrayBytes() {
-            long bytes = candidates == null ? 0L : candidates.retainedArrayBytes();
+            long bytes = (long) factors.length * Double.BYTES + (candidates == null ? 0L : candidates.retainedArrayBytes());
             if (axial != null) for (var bucket : axial) bytes += bucket.retainedArrayBytes();
             return bytes + (oblique == null ? 0L : oblique.retainedArrayBytes()) + (long) ((fullEdges == null ? edges.length : fullEdges.length) + compactEdges.length) * Long.BYTES + (offsets.length + ranges.length + groups.length) * Integer.BYTES + (long) apertureRange.length * Double.BYTES;
         }

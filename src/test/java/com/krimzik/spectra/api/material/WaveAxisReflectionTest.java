@@ -28,6 +28,10 @@ class WaveAxisReflectionTest {
     }
 
     private static void compare(int count, boolean ordered, boolean tilted) {
+        compare(count, ordered, tilted, false);
+    }
+
+    private static void compare(int count, boolean ordered, boolean tilted, boolean wide) {
         var random = new Random(229);
         var edges = new ArrayList<WaveMaterialGeometry.DiffractionEdge>();
         edges.add(new WaveMaterialGeometry.DiffractionEdge(0, 0, 0, 2, 8, 3, FrequencyMaterialClassifier.STONE));
@@ -57,6 +61,11 @@ class WaveAxisReflectionTest {
                 b = new Point(-1 + shift, 3 + shift, 4 + shift);
                 if (step == 10) edges.removeFirst();
             }
+            if (wide) {
+                double shift = step * 0.03;
+                a = new Point(12.7 + shift, -11.4 + shift, 10.25 + shift);
+                b = new Point(-13.4 + shift, 14.6 + shift, -12.8 + shift);
+            }
             var from = step % 2 == 0 ? a : b;
             var to = step % 2 == 0 ? b : a;
             var tx = step < 2 ? null : new FrequencyMotionSnapshot(from.x(), from.y(), from.z(), 1, 0, 2);
@@ -79,6 +88,11 @@ class WaveAxisReflectionTest {
             offered += dense.arrivals.size();
         }
         assertTrue(offered > 0);
+    }
+
+    @Test
+    void parallelBendsMatchIndividualPlanesAcrossAllAxes() {
+        compare(8192, true, true, true);
     }
 
     @Test

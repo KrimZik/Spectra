@@ -3,6 +3,12 @@ package com.krimzik.spectra.api;
 final class FrequencyReceptionFreshness {
     private static final long MAX_SHIP_SAMPLE_AGE_TICKS = 4L;
 
+    private static final long CATCH_UP_WINDOW_NANOS = 50_000_000L;
+
+    static boolean retryDuringCatchUp(int retries, int limit, long capturedTick, long currentTick, long elapsedNanos) {
+        return retries == limit && elapsedNanos >= 0L && elapsedNanos < CATCH_UP_WINDOW_NANOS && currentTick > capturedTick && currentTick - capturedTick > MAX_SHIP_SAMPLE_AGE_TICKS;
+    }
+
     private FrequencyReceptionFreshness() {}
 
     static final class MotionExpiry {
