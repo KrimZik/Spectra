@@ -26,28 +26,40 @@ final class JointPathScopeIndex<K> {
             for (int i = 0; i < this.dependencies.length; i++) this.dependencies[i] = new WeakReference<>(java.util.Objects.requireNonNull(dependencies.get(i)));
         }
 
-        boolean matches(Stamp other) {
-            if (!Arrays.equals(layout, other.layout) || dependencies.length != other.dependencies.length) return false;
+        private String mismatch(Stamp other) {
+            if (!Arrays.equals(layout, other.layout)) return "LAYOUT";
+            if (dependencies.length != other.dependencies.length) return "DEPENDENCY_COUNT";
             for (int i = 0; i < dependencies.length; i++) {
-                Object value = dependencies[i].get();
-                if (value == null || value != other.dependencies[i].get()) return false;
+                Object previous = dependencies[i].get(), current = other.dependencies[i].get();
+                if (previous == null || current == null) return "EXPIRED_REFERENCE";
+                if (previous != current) return current.getClass().getSimpleName();
             }
-
-            return true;
+            return null;
         }
+
+        boolean matches(Stamp other) { return mismatch(other) == null; }
     }
+
+    private static final class Token {
+        final String reason;
+
+        Token(String reason) { this.reason = reason; }
+    }
+
+    static String reason(Object token) { return token instanceof Token scope ? scope.reason : "UNKNOWN"; }
 
     private record Region(Stamp stamp, Object token) {}
 
     synchronized Object resolve(K key, Stamp stamp) {
         var previous = regions.get(key);
-        if (previous != null && previous.stamp().matches(stamp)) {
+        String reason = previous == null ? "NO_PRIOR_SCOPE" : previous.stamp().mismatch(stamp);
+        if (reason == null) {
             reused++;
             return previous.token();
         }
 
         if (previous != null) changed++;
-        var token = new Object();
+        var token = new Token(reason);
         regions.put(key, new Region(stamp, token));
         created++;
         while (regions.size() > capacity) {

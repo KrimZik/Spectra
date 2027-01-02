@@ -61,12 +61,21 @@ final class FrequencyWorkerPool {
         if (executor == null) {
             int capacity = Math.max(16, Math.min(512, threads * 4));
 
+            var generation = new ReceptionPairParallelism.WorkerContext[1];
             executor = new ThreadPoolExecutor(threads, threads, 30L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(capacity), task -> {
-                Thread worker = new Thread(task, "Spectra-Worker-" + nextThreadId.getAndIncrement());
+                Thread worker = new Thread(() -> {
+                    ReceptionPairParallelism.bind(generation[0]);
+                    try {
+                        task.run();
+                    } finally {
+                        ReceptionPairParallelism.unbind();
+                    }
+                }, "Spectra-Worker-" + nextThreadId.getAndIncrement());
                 worker.setDaemon(true);
                 return worker;
             }, new ThreadPoolExecutor.AbortPolicy());
 
+            generation[0] = new ReceptionPairParallelism.WorkerContext(executor);
             executor.prestartAllCoreThreads();
             configuredThreads = threads;
             return;

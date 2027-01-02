@@ -75,6 +75,7 @@ final class FrequencyCreateValidation {
             RECORDINGS.put(id, recording);
             recording.row("META", "version=4", "receiver=" + view.endpointId, "ticks=" + ticks, "range=" + FrequencySignalVisualization.RANGE, "materials=" + FrequencyMaterialAttenuation.enabled(), "reflection=" + FrequencyMaterialConfig.reflectionEnabled(), "refraction=" + FrequencyMaterialConfig.refractionEnabled(), "diffraction=" + FrequencyMaterialConfig.diffractionEnabled(), "maxPaths=" + FrequencyMaterialConfig.maxPropagationPaths(), "maxBounces=" + FrequencyMaterialConfig.maxReflectionBounces(), "maxEdges=" + FrequencyMaterialConfig.maxDiffractionEdges());
             recording.beginProbe(view.receiver());
+            recording.monitor.start();
             message(player, "Recording " + ticks + " server ticks. Keep the selected receiver and transmitters in range; move, stop or reverse your Create contraptions. Output: " + path.toAbsolutePath());
             return 1;
         } catch (IOException | RuntimeException exception) {
@@ -172,7 +173,9 @@ final class FrequencyCreateValidation {
         var recording = RECORDINGS.remove(id);
         if (recording == null) return;
 
+        recording.monitor.interrupt();
         try (var writer = recording.writer) {
+            recording.drainStalls();
             recording.writeProbe(recording.level.getGameTime(), "end");
             if (recording.pipelineStart != null && recording.pipelineLast != null) recording.row("PIPELINE_SUMMARY", "scope=engine", recording.pipelineLast.summarySince(recording.pipelineStart));
             recording.row("SUMMARY", "reason=" + reason, "samples=" + recording.samples, "submissions=" + recording.submissions, "publications=" + recording.publications, "retries=" + recording.retries, "terminal=" + recording.terminal, "watchdogs=" + recording.watchdogs, "maxPublicationGapTicks=" + recording.maxPublicationGap, "maxPublicationAgeTicks=" + recording.maxPublicationAge, "maxDeliveryAgeTicks=" + recording.maxDeliveryAge, "maxPendingAgeTicks=" + recording.maxPendingAge, "missingViewTicks=" + recording.missingView, "noTraceTicks=" + recording.noTrace, "createEndpointSamples=" + recording.createSamples, "movingCreateSamples=" + recording.movingCreateSamples, "unknownCaptureSamples=" + recording.unknownCaptures, "pathCountMismatchSamples=" + recording.pathMismatches, "maxCreatePositionErrorMeters=" + recording.maxCreateError, "truncatedTicks=" + recording.truncated);
@@ -204,6 +207,48 @@ final class FrequencyCreateValidation {
     }
 
     private static final class Recording {
+        final java.util.List<java.lang.management.GarbageCollectorMXBean> collectors = java.lang.management.ManagementFactory.getGarbageCollectorMXBeans();
+        volatile long lastSampleNanos = System.nanoTime();
+        volatile long observedTick;
+        final Thread serverThread = Thread.currentThread();
+        final Thread monitor = Thread.ofPlatform().daemon().name("Spectra validation sampler").unstarted(this::monitorStalls);
+        final java.util.concurrent.ArrayBlockingQueue<Stall> stalls = new java.util.concurrent.ArrayBlockingQueue<>(32);
+
+        private record Stall(long tick, long interval, String subject, String state, String stack) {}
+
+        void monitorStalls() {
+            long previous = System.nanoTime();
+            try {
+                while (!Thread.currentThread().isInterrupted()) {
+                    Thread.sleep(40L);
+                    long now = System.nanoTime(), gap = now - previous;
+                    previous = now;
+                    long tick = observedTick, interval = now - lastSampleNanos;
+                    if (gap >= 100000000L) stalls.offer(new Stall(tick, gap, "sampler", "DELAYED", "-"));
+                    if (interval >= 100000000L) inspect(serverThread, tick, interval, "server");
+                    var diagnostics = pairDiagnostics;
+                    if (diagnostics != null) diagnostics.sampleWorkers(now, (worker, context) -> inspect(worker, tick, interval, context));
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        void inspect(Thread thread, long tick, long interval, String subject) {
+            if (stalls.remainingCapacity() == 0) return;
+            var info = java.lang.management.ManagementFactory.getThreadMXBean().getThreadInfo(thread.threadId(), 12);
+            if (info == null) return;
+            var stack = new StringBuilder();
+            for (var frame : info.getStackTrace()) {
+                if (!stack.isEmpty()) stack.append(" > ");
+                stack.append(frame.getClassName()).append('.').append(frame.getMethodName()).append(':').append(frame.getLineNumber());
+            }
+            stalls.offer(new Stall(tick, interval, subject, info.getThreadState() + ",lock=" + info.getLockName() + ",owner=" + info.getLockOwnerId(), stack.toString()));
+        }
+
+        void drainStalls() throws IOException {
+            for (Stall stall; (stall = stalls.poll()) != null;) row("STALL", stall.tick(), "intervalNanos=" + stall.interval(), "subject=" + stall.subject(), "state=" + stall.state(), "stack=" + stall.stack());
+        }
         final ViewWatch view;
         final ServerLevel level;
         final Path path;
@@ -212,7 +257,7 @@ final class FrequencyCreateValidation {
         FrequencyEngine engine;
         FrequencyReceiver probeReceiver;
         FrequencyEngineDiagnostics.ProbeTracking probe;
-        ReceptionPairDiagnostics pairDiagnostics;
+        volatile ReceptionPairDiagnostics pairDiagnostics;
         FrequencyEngineDiagnostics.PipelineState pipelineStart, pipelineLast;
         int probeEpoch;
         int samples, submissions, publications, retries, terminal, watchdogs, missingView, noTrace, createSamples, movingCreateSamples, unknownCaptures, pathMismatches, truncated;
@@ -261,7 +306,7 @@ final class FrequencyCreateValidation {
                 while ((pair = pairDiagnostics.poll()) != null) {
                     var stages = ReceptionPairDiagnostics.Stage.values();
                     var diffractionStages = ReceptionPairDiagnostics.DiffractionStage.values();
-                    var fields = new Object[25 + stages.length + diffractionStages.length * 7];
+                    var fields = new Object[39 + stages.length + diffractionStages.length * 7];
                     fields[0] = "PAIR_TIMING";
                     fields[1] = tick;
                     fields[2] = "epoch=" + probeEpoch;
@@ -289,6 +334,20 @@ final class FrequencyCreateValidation {
                     int index = 23 + stages.length;
                     fields[index++] = "diffractionCacheReplays=" + pair.diffractionCacheReplays();
                     fields[index++] = "selectedDiffractionPaths=" + pair.selectedDiffractionPaths();
+                    fields[index++] = "reflectedPartitions=" + pair.reflectedPartitions();
+                    fields[index++] = "reflectedHelpers=" + pair.reflectedHelpers();
+                    fields[index++] = "reflectedHelperNanos=" + pair.reflectedHelperNanos();
+                    fields[index++] = "reflectedHelperCpuNanos=" + pair.reflectedHelperCpuNanos();
+                    fields[index++] = "coupledPartitions=" + pair.coupledPartitions();
+                    fields[index++] = "coupledHelpers=" + pair.coupledHelpers();
+                    fields[index++] = "coupledHelperNanos=" + pair.coupledHelperNanos();
+                    fields[index++] = "coupledHelperCpuNanos=" + pair.coupledHelperCpuNanos();
+                    fields[index++] = "coupledOverflowPartitions=" + pair.coupledOverflowPartitions();
+                    fields[index++] = "worldOrigin=" + pair.worldOrigin();
+                    fields[index++] = "worldInterfaces=" + pair.worldInterfaces();
+                    fields[index++] = "worldSurfaces=" + pair.worldSurfaces();
+                    fields[index++] = "worldCells=" + pair.worldCells();
+                    fields[index++] = "reusedMaterials=" + pair.reusedMaterials();
                     for (var stage : diffractionStages) {
                         var counts = pair.diffraction(stage);
                         String prefix = stage.name();
@@ -329,6 +388,15 @@ final class FrequencyCreateValidation {
 
         void sample(ViewWatch current) throws IOException {
             long tick = level.getGameTime();
+            long now = System.nanoTime(), collections = 0L, collectionMillis = 0L;
+            for (var collector : collectors) {
+                collections += Math.max(0L, collector.getCollectionCount());
+                collectionMillis += Math.max(0L, collector.getCollectionTime());
+            }
+            row("RUNTIME", tick, "tickIntervalNanos=" + (now - lastSampleNanos), "gcCount=" + collections, "gcMillis=" + collectionMillis);
+            lastSampleNanos = now;
+            observedTick = tick;
+            drainStalls();
             samples++;
             long age = tick - lastPublication;
             maxPublicationAge = Math.max(maxPublicationAge, age);

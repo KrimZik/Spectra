@@ -4,6 +4,8 @@ import com.krimzik.spectra.math.WavePathGeometry;
 import com.krimzik.spectra.propagation.geometry.SegmentAabbClip;
 import net.minecraft.resources.ResourceLocation;
 
+import java.util.function.Supplier;
+
 final class SnapshotDiffractionLegs extends MaterialLossAccumulator implements WaveDiffractionPaths.AirLeg {
     private static final ThreadLocal<SnapshotDiffractionLegs> WORKSPACE = ThreadLocal.withInitial(SnapshotDiffractionLegs::new);
     private FrequencyMaterialWorldSnapshot snapshot;
@@ -114,6 +116,41 @@ final class SnapshotDiffractionLegs extends MaterialLossAccumulator implements W
 
     int obstruction(WavePathGeometry.Point from, WavePathGeometry.Point to) {
         return !scan(from, to, from.distanceTo(to)) ? -1 : air ? 0 : 1;
+    }
+
+    @Override
+    public Supplier<WaveDiffractionPaths.PartitionLeg> partitionLegs() {
+        if (tracing || FrequencyMaterialRules.collectingMovingBand() || FrequencyMaterialAttenuation.profilingSnapshotPath()) return null;
+        var captured = FrequencyMaterialRules.activeFrequencyProfiles();
+        var capturedSnapshot = snapshot;
+        var capturedGeometry = geometry;
+        double capturedFrequency = emitted;
+        return () -> {
+            FrequencyMaterialRules.useCapturedFrequencyProfiles(captured);
+            SnapshotDiffractionLegs legs;
+            try {
+                legs = acquire(capturedSnapshot, capturedGeometry, capturedFrequency);
+            } catch (RuntimeException | Error exception) {
+                FrequencyMaterialRules.clearCapturedFrequencyProfiles();
+                throw exception;
+            }
+            return new WaveDiffractionPaths.PartitionLeg() {
+                @Override
+                public double lossDb(WavePathGeometry.Point from, WavePathGeometry.Point to, double distance) { return legs.lossDb(from, to, distance); }
+
+                @Override
+                public double lossDbAtFrequency(WavePathGeometry.Point from, WavePathGeometry.Point to, double distance, double frequency) { return legs.lossDbAtFrequency(from, to, distance, frequency); }
+
+                @Override
+                public void close() {
+                    try {
+                        legs.release();
+                    } finally {
+                        FrequencyMaterialRules.clearCapturedFrequencyProfiles();
+                    }
+                }
+            };
+        };
     }
 
     @Override

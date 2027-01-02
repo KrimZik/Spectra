@@ -104,6 +104,11 @@ public final class FrequencyMaterialRules {
         return profileSnapshot;
     }
 
+    static FrequencyProfileSnapshot activeFrequencyProfiles() {
+        var captured = CAPTURED_PROFILES.get();
+        return captured == null ? profileSnapshot : captured;
+    }
+
     public static void useCapturedFrequencyProfiles(FrequencyProfileSnapshot snapshot) {
         CAPTURED_PROFILES.set(Objects.requireNonNull(snapshot));
     }

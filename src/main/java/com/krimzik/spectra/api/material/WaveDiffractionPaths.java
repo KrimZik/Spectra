@@ -2,6 +2,7 @@ package com.krimzik.spectra.api.material;
 
 import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
 import com.krimzik.spectra.api.ReceptionPairDiagnostics;
+import com.krimzik.spectra.api.ReceptionPairParallelism;
 import com.krimzik.spectra.math.FrequencyDoppler;
 import com.krimzik.spectra.math.FrequencyPropagation;
 import com.krimzik.spectra.math.WaveCapturedPathTiming;
@@ -10,15 +11,23 @@ import com.krimzik.spectra.math.WavePathSolver;
 
 import java.util.List;
 import java.util.function.DoublePredicate;
+import java.util.function.Supplier;
 
 final class WaveDiffractionPaths {
     @FunctionalInterface
     interface AirLeg {
         double lossDb(WavePathGeometry.Point from, WavePathGeometry.Point to, double distance);
 
+        default Supplier<PartitionLeg> partitionLegs() { return null; }
+
         default double lossDbAtFrequency(WavePathGeometry.Point from, WavePathGeometry.Point to, double distance, double localFrequency) {
             return lossDb(from, to, distance);
         }
+    }
+
+    interface PartitionLeg extends AirLeg, AutoCloseable {
+        @Override
+        void close();
     }
 
     @FunctionalInterface
@@ -229,7 +238,7 @@ final class WaveDiffractionPaths {
             return this;
         }
 
-        List<WaveMaterialGeometry.DiffractionEdge> select(List<WaveMaterialGeometry.DiffractionEdge> source, WavePathGeometry.Point point) {
+        List<WaveMaterialGeometry.DiffractionEdge> select(List<WaveMaterialGeometry.DiffractionEdge> source, WavePathGeometry.Point point, boolean apertureBounds) {
             if (!visited) {
                 visited = true;
                 return source;
@@ -237,7 +246,7 @@ final class WaveDiffractionPaths {
             if (!prepared) {
                 if (edges.length < source.size()) edges = new WaveMaterialGeometry.DiffractionEdge[source.size()];
                 for (var edge : source) if (openQuadrant(edge, point) != 0) edges[count++] = edge;
-                if (source.size() >= 8192 && count > Long.SIZE) {
+                if (apertureBounds && count > Long.SIZE) {
                     ordered = true;
                     int axis = 0, previous = Integer.MIN_VALUE;
                     offsets[0] = 0;
@@ -458,6 +467,8 @@ final class WaveDiffractionPaths {
         double scale = 4.0 * (frequency / speed);
         if (!Double.isFinite(scale)) return;
         if (frame == null && edges.size() > Long.SIZE && endPlane - firstPlane >= 16) {
+            if (edges.size() >= 8192 && endPlane - firstPlane >= 96 && tx != null && rx != null && (rx.vx() != 0.0 || rx.vy() != 0.0 || rx.vz() != 0.0) && matches instanceof ReceptionPairParallelism.FrequencyMatch parallelMatch
+                    && WaveReflectedDiffractionParallel.visit(edges, surfaces, source, receiver, frequency, speed, scale, amplitude, phase, legs, selection, workspace, tx, rx, parallelMatch, reflectorMotion, firstPlane, endPlane)) return;
             visitDenseReflectedWorld(edges, surfaces, source, receiver, frequency, speed, scale, amplitude, phase, legs, selection, workspace, tx, rx, matches, reflectorMotion, firstPlane, endPlane);
             return;
         }
@@ -494,17 +505,17 @@ final class WaveDiffractionPaths {
         return size < Long.SIZE ? (1L << size) - 1L : -1L;
     }
 
-    private static void visitDenseReflectedWorld(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathSolver.PreparedSurfaces surfaces, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double scale, double amplitude, double phase, AirLeg legs, WaveArrivalSelection selection, WaveDiffractionPairs.Workspace workspace, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, DoublePredicate matches, ReflectorMotion reflectorMotion, int firstPlane, int endPlane) {
+    static void visitDenseReflectedWorld(List<WaveMaterialGeometry.DiffractionEdge> edges, WavePathSolver.PreparedSurfaces surfaces, WavePathGeometry.Point source, WavePathGeometry.Point receiver, double frequency, double speed, double scale, double amplitude, double phase, AirLeg legs, WaveArrivalSelection selection, WaveDiffractionPairs.Workspace workspace, FrequencyMotionSnapshot tx, FrequencyMotionSnapshot rx, DoublePredicate matches, ReflectorMotion reflectorMotion, int firstPlane, int endPlane) {
         var sourceOpen = workspace.reflectedOpen(true);
         var receiverOpen = workspace.reflectedOpen(false);
-        boolean apertureBounds = edges.size() >= 8192;
+        boolean apertureBounds = edges.size() >= 8192 || edges.size() >= 4096 && (long) edges.size() * (endPlane - firstPlane) >= 8192L * 96;
         try {
             for (int plane = firstPlane; plane < endPlane; plane++) {
                 var reference = surfaces.jointPlaneReference(plane);
                 double planeAmplitude = Math.min(amplitude, Math.nextUp(amplitude * surfaces.jointPlaneMaximumCoefficient(plane)));
-                var first = receiverOpen.select(edges, receiver);
+                var first = receiverOpen.select(edges, receiver, apertureBounds);
                 if (!first.isEmpty()) visitReflectedOrder(first, surfaces, plane, reference, source, receiver, frequency, speed, scale, amplitude, planeAmplitude, phase, legs, selection, workspace, false, null, receiver, null, denseMask(first.size()), tx, rx, matches, reflectorMotion, apertureBounds);
-                var second = sourceOpen.select(edges, source);
+                var second = sourceOpen.select(edges, source, apertureBounds);
                 if (!second.isEmpty()) visitReflectedOrder(second, surfaces, plane, reference, receiver, source, frequency, speed, scale, amplitude, planeAmplitude, phase, legs, selection, workspace, true, null, source, null, denseMask(second.size()), tx, rx, matches, reflectorMotion, apertureBounds);
             }
         } finally {

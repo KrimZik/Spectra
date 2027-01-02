@@ -21,6 +21,8 @@ import java.util.Objects;
 import java.util.function.Function;
 
 public final class StructureProviderRegistry implements AutoCloseable {
+    static final StructureGeometryProvider.Registration DEFAULT_SPATIAL = new StructureGeometryProvider.Registration(SableStructureProvider.INSTANCE);
+    private final Provider spatial;
     private final ServerLevel level;
     private final Thread ownerThread = Thread.currentThread();
     private final Map<String, Provider> providers = new HashMap<>();
@@ -30,13 +32,22 @@ public final class StructureProviderRegistry implements AutoCloseable {
     private boolean closed;
 
     public StructureProviderRegistry(ServerLevel level) {
+        this(level, "spectra:sable", SableStructureProvider.INSTANCE);
+    }
+
+    StructureProviderRegistry(ServerLevel level, String id, StructureGeometryProvider<?> source) {
         this.level = Objects.requireNonNull(level);
+        spatial = registerProvider(id, new StructureGeometryProvider.Registration(Objects.requireNonNull(source)));
     }
 
     public Provider registerProvider(String id) {
+        return registerProvider(id, null);
+    }
+
+    private Provider registerProvider(String id, StructureGeometryProvider.Registration source) {
         requireOpen();
         if (Objects.requireNonNull(id).isBlank() || providers.containsKey(id)) throw new IllegalArgumentException("Invalid or duplicate structure provider");
-        var provider = new Provider(id);
+        var provider = new Provider(id, source);
         providers.put(id, provider);
         return provider;
     }
@@ -75,7 +86,29 @@ public final class StructureProviderRegistry implements AutoCloseable {
 
     public WaveReceptionReflection.Capture capture(WaveMaterialGeometryCache cache, WaveMaterialGeometryCache.Bounds bounds, MinecraftWaveMediumResolver resolver, FrequencySableReceptionSnapshot direct) {
         requireOpen();
-        return WaveReceptionReflection.captureRegisteredStructures(level, cache, bounds, resolver, direct, snapshot(bounds));
+        return captureGeometry(cache, bounds, resolver, true, direct, snapshot(bounds));
+    }
+
+    public WaveReceptionReflection.Capture captureGeometry(WaveMaterialGeometryCache cache, WaveMaterialGeometryCache.Bounds bounds, MinecraftWaveMediumResolver resolver, boolean motion, FrequencySableReceptionSnapshot direct) {
+        requireOpen();
+        return captureGeometry(cache, bounds, resolver, motion || !structures.isEmpty(), direct, structures.isEmpty() ? null : snapshot(bounds));
+    }
+
+    private WaveReceptionReflection.Capture captureGeometry(WaveMaterialGeometryCache cache, WaveMaterialGeometryCache.Bounds bounds, MinecraftWaveMediumResolver resolver, boolean motion, FrequencySableReceptionSnapshot direct, StructureWaveScope.Snapshot dependencies) {
+        if (direct != null) direct.requireLevel(level);
+        return StructureGeometryCapture.capture(spatial.source, level, cache, bounds, resolver, motion, direct == null ? null : direct.materialSnapshot(), dependencies);
+    }
+
+    public FrequencySableReceptionSnapshot captureInput(FrequencySableReceptionSnapshot.BatchInput input) {
+        requireOpen();
+        var direct = FrequencySableReceptionSnapshot.captureBatch(level, List.of(input)).getFirst();
+        return structures.isEmpty() ? direct : captureReception(direct);
+    }
+
+    public List<FrequencySableReceptionSnapshot> captureReceptionBatch(List<FrequencySableReceptionSnapshot.BatchInput> inputs, FrequencySableReceptionSnapshot.CaptureTimings timings, Vec3 min, Vec3 max, boolean includePublished) {
+        requireOpen();
+        var direct = FrequencySableReceptionSnapshot.captureBatch(level, inputs, timings, min, max);
+        return includePublished && !structures.isEmpty() ? captureReceptionBatch(direct) : direct;
     }
 
     StructureWaveScope.Snapshot snapshot(WaveMaterialGeometryCache.Bounds bounds) {
@@ -161,7 +194,7 @@ public final class StructureProviderRegistry implements AutoCloseable {
         }
 
         public WaveReceptionReflection.Capture capture(WaveMaterialGeometryCache cache, WaveMaterialGeometryCache.Bounds bounds, MinecraftWaveMediumResolver resolver, FrequencySableReceptionSnapshot direct) {
-            return WaveReceptionReflection.captureRegisteredStructures(level, cache, bounds, resolver, direct, snapshot(bounds));
+            return captureGeometry(cache, bounds, resolver, true, direct, snapshot(bounds));
         }
 
         public StructureDirectReception captureDirect(FrequencySableReceptionSnapshot direct) {
@@ -302,7 +335,12 @@ public final class StructureProviderRegistry implements AutoCloseable {
         private final LinkedHashSet<Structure> owned = new LinkedHashSet<>();
         private boolean removed;
 
-        private Provider(String id) { this.id = id; }
+        private final StructureGeometryProvider.Registration source;
+
+        private Provider(String id, StructureGeometryProvider.Registration source) {
+            this.id = id;
+            this.source = source;
+        }
 
         public <T> Structure register(Object owner, Map<BlockPos, T> blocks, Function<? super T, BlockState> stateOf, long geometryRevision, WaveMaterialGeometryCache.Bounds bounds, StructureCoordinateFrame frame, StructureMotionField motion) {
             requireActive();
@@ -329,6 +367,7 @@ public final class StructureProviderRegistry implements AutoCloseable {
             requireOwner();
             if (removed) return;
             while (!owned.isEmpty()) owned.getFirst().close();
+            if (source != null) source.close();
             providers.remove(id, this);
             removed = true;
         }

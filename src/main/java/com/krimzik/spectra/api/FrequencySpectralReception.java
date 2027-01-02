@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.RandomAccess;
+import java.util.function.DoublePredicate;
 
 @ApiStatus.Internal
 public final class FrequencySpectralReception {
@@ -143,6 +144,10 @@ public final class FrequencySpectralReception {
             return sourceGain;
         }
 
+        private boolean matchesParallel(double shifted) {
+            return powerFraction(signal, shifted, frequency, bandwidth, skirt) > 0.0;
+        }
+
         void add(double shifted, double amplitude, double delay, double phaseOffset) {
             addWithGain(shifted, amplitude, delay, phaseOffset, gain(shifted));
         }
@@ -196,7 +201,15 @@ public final class FrequencySpectralReception {
 
         builder.addWithGain(shifted, directAmplitude, delay, signal.phaseRadians(), directGain);
         if (reflected) {
-            if (capture.diffractionEnabled() && capture.forEachReceptionDiffractionComponent(from, to, signal, maxPaths, refraction, shiftedFrequency -> builder.gain(shiftedFrequency) > 0.0, builder::add)) return builder.finish(directGain);
+            if (capture.diffractionEnabled()) {
+                DoublePredicate matches = moving(to) && ReceptionPairParallelism.available() >= 2 ? new ReceptionPairParallelism.FrequencyMatch() {
+                    @Override
+                    public boolean test(double shiftedFrequency) { return builder.gain(shiftedFrequency) > 0.0; }
+                    @Override
+                    public boolean parallelTest(double shiftedFrequency) { return builder.matchesParallel(shiftedFrequency); }
+                } : shiftedFrequency -> builder.gain(shiftedFrequency) > 0.0;
+                if (capture.forEachReceptionDiffractionComponent(from, to, signal, maxPaths, refraction, matches, builder::add)) return builder.finish(directGain);
+            }
             if (refraction && capture.forEachJointSpectralComponent(surfaces, from, to, signal, maxPaths, shiftedFrequency -> builder.gain(shiftedFrequency) > 0.0, builder::add)) return builder.finish(directGain);
             if (capture.supportsStationarySpectralComponents(surfaces, from, to)) {
                 double reflectedGain = builder.gain(signal.frequencyHz());

@@ -5,21 +5,17 @@ import org.jetbrains.annotations.ApiStatus;
 import com.krimzik.spectra.api.FrequencySignal;
 import com.krimzik.spectra.api.RawWaveTrace;
 import com.krimzik.spectra.api.ReceptionPairDiagnostics;
-import com.krimzik.spectra.api.FrequencySimulationTime;
 import com.krimzik.spectra.api.FrequencySpectralReception;
 import com.krimzik.spectra.api.FrequencyDopplerReception;
 import com.krimzik.spectra.api.motion.FrequencyMotionSnapshot;
 import com.krimzik.spectra.api.motion.StructureMotionField;
 import com.krimzik.spectra.math.FrequencyDoppler;
 import com.krimzik.spectra.math.FrequencyMath;
-import dev.ryanhcode.sable.companion.SableCompanion;
 import com.krimzik.spectra.math.WavePathGeometry;
 import com.krimzik.spectra.math.WaveMultipathMath;
 import com.krimzik.spectra.math.WavePathSolver;
 import dev.ryanhcode.sable.companion.math.Pose3d;
 import dev.ryanhcode.sable.companion.math.Pose3dc;
-import dev.ryanhcode.sable.companion.SubLevelAccess;
-import com.krimzik.spectra.compat.sable.SableStructureAccess;
 import net.minecraft.server.level.ServerLevel;
 import org.joml.Vector3d;
 
@@ -28,11 +24,9 @@ import net.minecraft.world.phys.Vec3;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.LinkedHashMap;
-import java.util.IdentityHashMap;
 
 @ApiStatus.Internal
 public final class WaveReceptionReflection {
-    private static final long MAX_SHIP_CELLS = 262144;
     private static final ThreadLocal<CombinedTransmission> TRANSMISSION = ThreadLocal.withInitial(CombinedTransmission::new);
     private static final ThreadLocal<MinecraftJointWavePath> JOINT_RECEPTION = ThreadLocal.withInitial(MinecraftJointWavePath::new);
     private static final ThreadLocal<MinecraftJointWavePath.Result> DIRECT_REFRACTION = ThreadLocal.withInitial(MinecraftJointWavePath.Result::new);
@@ -178,20 +172,7 @@ public final class WaveReceptionReflection {
     }
 
     static Capture captureStructures(WaveMaterialGeometryCache.Entry world, WaveMaterialGeometryCache.Bounds bounds, List<Ship> nativeShips, StructureWaveScope.Snapshot dependencies, long motionTick, MinecraftWaveMediumResolver resolver) {
-        var structures = dependencies.structures();
-        if (!dependencies.latest() || !dependencies.currentGeometry()) throw new IllegalArgumentException("Stale structure capture");
-        if (world == null || world.snapshot() == null || !world.geometryRevisionCurrent() || !dependencies.matches(world, bounds)) throw new IllegalArgumentException("Missing current world geometry");
-        var owners = new IdentityHashMap<Object, Boolean>();
-        var ships = new ArrayList<Ship>(nativeShips.size() + structures.size());
-        for (var ship : nativeShips) {
-            if (ship.geometry().structureCoverage() != null || owners.put(ship.source(), Boolean.TRUE) != null) throw new IllegalArgumentException("Duplicate or invalid native structure owner");
-            ships.add(ship);
-        }
-        for (var structure : structures) {
-            if (owners.put(structure.owner(), Boolean.TRUE) != null) throw new IllegalArgumentException("Duplicate structure owner");
-            ships.add(structure.ship(resolver));
-        }
-        return new Capture(world, bounds, ships, motionTick, resolver, dependencies, nativeShips.size());
+        return StructureGeometryCapture.assemble(StructureProviderRegistry.DEFAULT_SPATIAL, world, bounds, new ArrayList<>(nativeShips), dependencies, motionTick, resolver);
     }
 
     private record ShipState(ShipCaptureIdentity identity, double px, double py, double pz, double qx, double qy, double qz, double qw, double rx, double ry, double rz, double sx, double sy, double sz, WaveMaterialGeometryCache.Bounds bounds) {
@@ -204,7 +185,9 @@ public final class WaveReceptionReflection {
 
     private record ShipScope(WaveMaterialGeometryCache.Bounds bounds, List<ShipState> states) {
         static ShipScope of(WaveMaterialGeometryCache.Bounds bounds, List<Ship> ships) {
-            return new ShipScope(bounds, ships.stream().map(ShipState::of).toList());
+            var states = new ShipState[ships.size()];
+            for (int i = 0; i < states.length; i++) states[i] = ShipState.of(ships.get(i));
+            return new ShipScope(bounds, List.of(states));
         }
     }
 
@@ -217,18 +200,6 @@ public final class WaveReceptionReflection {
         double shifted = FrequencyDoppler.receivedFrequencyHz(signal.frequencyHz(), signal.propagationSpeed(), transmitter, receiver);
         double phase = FrequencyMath.phaseAtTick(signal.frequencyHz(), capturedTick, signal.phaseRadians(), delay);
         return new FrequencyDopplerReception(capturedTick, wave.amplitude(), phase, wave.power(), List.of(new FrequencyDopplerReception.Component(shifted, amplitude, delay, phase)), completeWithinSearch);
-    }
-
-    private static WavePathGeometry.Point pointVelocity(ServerLevel level, SubLevelAccess ship, double x, double y, double z) {
-        Vector3d result = SableCompanion.INSTANCE.getVelocity(level, ship, new Vector3d(x, y, z), new Vector3d(0, 0, 0));
-        return new WavePathGeometry.Point(result.x(), result.y(), result.z());
-    }
-
-    private static StructureMotionField captureMotion(ServerLevel level, SubLevelAccess ship, WaveMaterialGeometryCache.Bounds bounds) {
-        double x = ((double) bounds.minX() + bounds.maxX() + 1.0) * 0.5;
-        double y = ((double) bounds.minY() + bounds.maxY() + 1.0) * 0.5;
-        double z = ((double) bounds.minZ() + bounds.maxZ() + 1.0) * 0.5;
-        return StructureMotionField.fromSamples(new WavePathGeometry.Point(x, y, z), pointVelocity(level, ship, x, y, z), pointVelocity(level, ship, x + 1.0, y, z), pointVelocity(level, ship, x, y + 1.0, z), pointVelocity(level, ship, x, y, z + 1.0));
     }
 
     public static final class Capture {
@@ -251,6 +222,7 @@ public final class WaveReceptionReflection {
         private final boolean stationaryShips;
         private final StructureWaveScope.Snapshot structureDependencies;
         private final int nativeShipCount;
+        private final StructureGeometryProvider.Registration spatial;
         private final Object stationaryScope;
         private final ShipScope geometryScope;
 
@@ -259,6 +231,11 @@ public final class WaveReceptionReflection {
         }
 
         Capture(WaveMaterialGeometryCache.Entry world, WaveMaterialGeometryCache.Bounds bounds, List<Ship> ships, long motionTick, MinecraftWaveMediumResolver resolver, StructureWaveScope.Snapshot structureDependencies, int nativeShipCount) {
+            this(world, bounds, ships, motionTick, resolver, structureDependencies, nativeShipCount, StructureProviderRegistry.DEFAULT_SPATIAL);
+        }
+
+        Capture(WaveMaterialGeometryCache.Entry world, WaveMaterialGeometryCache.Bounds bounds, List<Ship> ships, long motionTick, MinecraftWaveMediumResolver resolver, StructureWaveScope.Snapshot structureDependencies, int nativeShipCount, StructureGeometryProvider.Registration spatial) {
+            this.spatial = spatial;
             this.structureDependencies = structureDependencies;
             this.nativeShipCount = nativeShipCount;
             this.world = world;
@@ -269,7 +246,15 @@ public final class WaveReceptionReflection {
             this.maxBounces = FrequencyMaterialConfig.maxReflectionBounces();
             this.diffraction = FrequencyMaterialConfig.diffractionEnabled();
             this.maxDiffractionEdges = FrequencyMaterialConfig.maxDiffractionEdges();
-            this.stationaryShips = ships.stream().allMatch(ship -> ship.motion() != null && ship.motion().stationary());
+            boolean stationary = true;
+            for (int i = 0; i < this.ships.size(); i++) {
+                var motion = this.ships.get(i).motion();
+                if (motion == null || !motion.stationary()) {
+                    stationary = false;
+                    break;
+                }
+            }
+            this.stationaryShips = stationary;
             this.geometryScope = ships.isEmpty() ? null : ShipScope.of(bounds, this.ships);
             this.stationaryScope = geometryScope != null && stationaryShips ? world.stationaryShipScope(geometryScope) : null;
         }
@@ -426,30 +411,14 @@ public final class WaveReceptionReflection {
         }
 
         private boolean shipDependenciesCurrent(ServerLevel level, boolean requireStationary) {
-            if (structureDependencies != null && !structureDependencies.currentPose(level, requireStationary)) return false;
-            var center = new Vec3(((double) bounds.minX() + bounds.maxX() + 1.0) * 0.5, ((double) bounds.minY() + bounds.maxY() + 1.0) * 0.5, ((double) bounds.minZ() + bounds.maxZ() + 1.0) * 0.5);
-            double range = Math.max((double) bounds.maxX() - bounds.minX() + 1.0, Math.max((double) bounds.maxY() - bounds.minY() + 1.0, (double) bounds.maxZ() - bounds.minZ() + 1.0)) * 0.5;
-            int index = 0;
-            for (var candidate : FrequencySableMaterialAttenuation.waveReceiverCandidates(level, center, range)) {
-                var box = candidate.boundingBox();
-                if (box == null) return false;
-                if (box.maxX() < bounds.minX() || box.minX() > (double) bounds.maxX() + 1.0 || box.maxY() < bounds.minY() || box.minY() > (double) bounds.maxY() + 1.0 || box.maxZ() < bounds.minZ() || box.minZ() > (double) bounds.maxZ() + 1.0) continue;
-                if (index >= nativeShipCount) return false;
-                Ship ship = ships.get(index++);
-                var source = (SubLevelAccess) ship.source();
-                if (candidate != source || !ship.bounds().equals(plotBounds(source)) || !WaveMaterialGeometry.samePose(ship.pose(), source.logicalPose()) || requireStationary && !captureMotion(level, source, ship.bounds()).stationary()) return false;
-            }
-            return index == nativeShipCount;
+            if (!spatial.active() || structureDependencies != null && !structureDependencies.currentPose(level, requireStationary)) return false;
+            return StructureGeometryCapture.currentPose(spatial.source, level, bounds, ships, nativeShipCount, requireStationary);
         }
 
         public boolean current(WaveMaterialGeometryCache cache) {
-            if (structureDependencies != null && !structureDependencies.currentGeometry()) return false;
+            if (!spatial.active() || structureDependencies != null && !structureDependencies.currentGeometry()) return false;
             if (maxBounces != FrequencyMaterialConfig.maxReflectionBounces() || diffraction != FrequencyMaterialConfig.diffractionEnabled() || diffraction && maxDiffractionEdges != FrequencyMaterialConfig.maxDiffractionEdges() || !cache.current(world)) return false;
-            for (int i = 0; i < nativeShipCount; i++) {
-                var ship = ships.get(i);
-                var source = (SubLevelAccess) ship.source();
-                if (!ship.bounds().equals(plotBounds(source)) || !cache.current(ship.geometry())) return false;
-            }
+            for (int i = 0; i < nativeShipCount; i++) if (!spatial.source.currentGeometry(ships.get(i), cache)) return false;
             return true;
         }
 
@@ -1381,77 +1350,8 @@ public final class WaveReceptionReflection {
         return capture(level, cache, bounds, resolver, motion, direct.materialSnapshot());
     }
 
-    static Capture captureRegisteredStructures(ServerLevel level, WaveMaterialGeometryCache cache, WaveMaterialGeometryCache.Bounds bounds, MinecraftWaveMediumResolver resolver, FrequencySableReceptionSnapshot direct, StructureWaveScope.Snapshot dependencies) {
-        long cells = 0L;
-        for (var structure : dependencies.structures()) {
-            cells += paddedStructureCells(structure.coverage().bounds());
-            if (cells > MAX_SHIP_CELLS) return null;
-        }
-
-        var nativeCapture = capture(level, cache, bounds, resolver, true, direct == null ? null : direct.materialSnapshot());
-        if (nativeCapture == null) return null;
-        for (var ship : nativeCapture.ships) {
-            cells += paddedStructureCells(ship.bounds());
-            if (cells > MAX_SHIP_CELLS) return null;
-        }
-
-        return captureStructures(nativeCapture.world, bounds, nativeCapture.ships, dependencies, nativeCapture.motionTick, resolver);
-    }
-
-    private static long paddedStructureCells(WaveMaterialGeometryCache.Bounds bounds) {
-        return ((long) bounds.maxX() - bounds.minX() + 3) * ((long) bounds.maxY() - bounds.minY() + 3) * ((long) bounds.maxZ() - bounds.minZ() + 3);
-    }
-
     private static Capture capture(ServerLevel level, WaveMaterialGeometryCache cache, WaveMaterialGeometryCache.Bounds bounds, MinecraftWaveMediumResolver resolver, boolean motion, FrequencyMaterialWorldSnapshot shared) {
-        if (motion && !level.getServer().isSameThread()) throw new IllegalStateException("Reflection motion must be captured on the server thread");
-        long motionTick = motion ? FrequencySimulationTime.ticks(level) : -1L;
-        var center = new Vec3(((double) bounds.minX() + bounds.maxX() + 1.0) * 0.5, ((double) bounds.minY() + bounds.maxY() + 1.0) * 0.5, ((double) bounds.minZ() + bounds.maxZ() + 1.0) * 0.5);
-        double range = Math.max((double) bounds.maxX() - bounds.minX() + 1.0, Math.max((double) bounds.maxY() - bounds.minY() + 1.0, (double) bounds.maxZ() - bounds.minZ() + 1.0)) * 0.5;
-        var profile = FrequencyMaterialCaptureProfile.current();
-        long started = profile == null ? 0L : System.nanoTime();
-        var world = cache.captureReflection(level, bounds, resolver, shared);
-        if (profile != null) {
-            profile.worldCaptureNanos += System.nanoTime() - started;
-            started = System.nanoTime();
-        }
-        var ships = new ArrayList<Ship>();
-        long shipCells = 0;
-        var candidates = FrequencySableMaterialAttenuation.waveReceiverCandidates(level, center, range);
-        if (profile != null) profile.shipDiscoveryNanos += System.nanoTime() - started;
-        for (var source : candidates) {
-            var box = source.boundingBox();
-            if (box.maxX() < bounds.minX() || box.minX() > (double) bounds.maxX() + 1.0 || box.maxY() < bounds.minY() || box.minY() > (double) bounds.maxY() + 1.0 || box.maxZ() < bounds.minZ() || box.minZ() > (double) bounds.maxZ() + 1.0) continue;
-            if (!SableStructureAccess.isLiveNativeSublevel(source)) return null;
-            var pose = new Pose3d(source.logicalPose());
-            if (!validScale(pose)) return null;
-            var local = plotBounds(source);
-            if (local == null) return null;
-            shipCells += ((long) local.maxX() - local.minX() + 3) * ((long) local.maxY() - local.minY() + 3) * ((long) local.maxZ() - local.minZ() + 3);
-            if (shipCells > MAX_SHIP_CELLS) return null;
-            started = profile == null ? 0L : System.nanoTime();
-            var entry = cache.captureShip(level, local, resolver, shared);
-            if (profile != null) {
-                profile.shipCaptureNanos += System.nanoTime() - started;
-                started = System.nanoTime();
-            }
-            var field = motion ? captureMotion(level, source, local) : null;
-            if (profile != null) profile.shipMotionNanos += System.nanoTime() - started;
-            ships.add(new Ship(source, pose, local, entry, field));
-        }
-        started = profile == null ? 0L : System.nanoTime();
-        var result = new Capture(world, bounds, ships, motionTick, resolver);
-        if (profile != null) profile.assemblyNanos += System.nanoTime() - started;
-        return result;
-    }
-
-    private static WaveMaterialGeometryCache.Bounds plotBounds(SubLevelAccess ship) {
-        var bounds = SableStructureAccess.plotBoundsOrNull(ship);
-        return bounds == null ? null : new WaveMaterialGeometryCache.Bounds(bounds.minX(), bounds.minY(), bounds.minZ(), bounds.maxX(), bounds.maxY(), bounds.maxZ());
-    }
-
-    private static boolean validScale(Pose3dc pose) {
-        var scale = pose.scale();
-        return Double.isFinite(scale.x()) && Double.isFinite(scale.y()) && Double.isFinite(scale.z()) && scale.x() > 0.0 && scale.y() > 0.0 && scale.z() > 0.0;
+        return StructureGeometryCapture.capture(StructureProviderRegistry.DEFAULT_SPATIAL, level, cache, bounds, resolver, motion, shared, null);
     }
 
     static WavePathSolver.Surface transformSurface(WavePathSolver.Surface surface, Pose3dc pose) {

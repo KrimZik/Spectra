@@ -949,7 +949,14 @@ public final class FrequencyEngine {
 
     public StructureProviderRegistry structureProviders() {
         checkWritable();
-        if (structureProviders == null) structureProviders = new StructureProviderRegistry(level);
+        return receptionProviders();
+    }
+
+    private StructureProviderRegistry receptionProviders() {
+        if (structureProviders == null) {
+            structureProviders = new StructureProviderRegistry(level);
+            structurePreparationRevision = structureProviders.captureRevision();
+        }
         return structureProviders;
     }
 
@@ -2518,7 +2525,7 @@ public final class FrequencyEngine {
             WavePathSolver.PreparedSurfaces sharedSurfaces = null;
             int maxPaths = reflection ? FrequencyMaterialConfig.maxPropagationPaths() : 1;
             var providers = reflection || materials || refraction ? activeStructureProviders() : null;
-            FrequencySableReceptionSnapshot direct = providers == null ? null : providers.captureReception(FrequencySableReceptionSnapshot.capture(level, position, candidates.stream().map(ParallelCandidate::position).toList(), ships));
+            FrequencySableReceptionSnapshot direct = providers == null ? null : providers.captureInput(new FrequencySableReceptionSnapshot.BatchInput(position, candidates.stream().map(ParallelCandidate::position).toList(), ships));
             boolean physicalRefraction = refraction && (!ships.isEmpty() || direct != null && direct.hasCapturedShips() || motion.refractors() || candidates.stream().anyMatch(c -> c.motion() != null));
             String rawCapture = "not requested";
             if (maxPaths > 1 || physicalRefraction) {
@@ -2529,7 +2536,7 @@ public final class FrequencyEngine {
                     var bounds = WaveReceptionReflection.bounds(level, List.of(input));
                     if (bounds != null) {
                         try {
-                            sharedCapture = providers == null ? WaveReceptionReflection.captureWithMotion(level, reflectionGeometry, bounds, reflectionResolver) : providers.capture(reflectionGeometry, bounds, reflectionResolver, direct);
+                            sharedCapture = receptionProviders().captureGeometry(reflectionGeometry, bounds, reflectionResolver, true, direct);
                             if (sharedCapture != null && maxPaths > 1) sharedSurfaces = sharedCapture.preparedSurfaces();
                         } catch (IllegalArgumentException | IllegalStateException exception) {
                             sharedCapture = null;
@@ -2537,7 +2544,7 @@ public final class FrequencyEngine {
                         }
                     }
                     if (rawSync != null) rawCapture = rawCaptureInfo(true, bounds, sharedCapture, eligible.size());
-                    if (sharedCapture == null && eligible.size() > 1) split = splitReflectionGeometry(WaveReceptionReflection.coverageSession(level), input, new HashMap<>(), region -> providers == null ? WaveReceptionReflection.captureWithMotion(level, reflectionGeometry, region, reflectionResolver) : providers.capture(reflectionGeometry, region, reflectionResolver, direct), rawSync != null);
+                    if (sharedCapture == null && eligible.size() > 1) split = splitReflectionGeometry(WaveReceptionReflection.coverageSession(level), input, new HashMap<>(), region -> receptionProviders().captureGeometry(reflectionGeometry, region, reflectionResolver, true, direct), rawSync != null);
                 }
             }
             MaterialCandidates broadbandMaterials = null;
@@ -3002,15 +3009,15 @@ public final class FrequencyEngine {
         activeQueries++;
         try {
             var ships = reflection || refraction ? pathAttenuation.waveReceiverCandidates(to, searchRange) : pathAttenuation.receiverCandidates(to, searchRange);
-            var snapshot = FrequencySableReceptionSnapshot.capture(level, to, List.of(from), ships);
-            var providers = activeStructureProviders();
-            if (providers != null) snapshot = providers.captureReception(snapshot);
+            var registry = receptionProviders();
+            var input = new FrequencySableReceptionSnapshot.BatchInput(to, List.of(from), ships);
+            var snapshot = registry.captureInput(input);
             WaveReceptionReflection.Capture capture = null;
-            if (reflection && maxPaths > 1 || refraction && (snapshot.hasCapturedShips() || movingEndpoints || providers != null && providers.hasStructuresNear(to, searchRange + 17.0))) {
-                var bounds = WaveReceptionReflection.bounds(level, List.of(new FrequencySableReceptionSnapshot.BatchInput(to, List.of(from), ships)));
+            if (reflection && maxPaths > 1 || refraction && (snapshot.hasCapturedShips() || movingEndpoints || registry.hasStructuresNear(to, searchRange + 17.0))) {
+                var bounds = WaveReceptionReflection.bounds(level, List.of(input));
                 if (bounds == null) return null;
                 if (visualReflectionGeometry == null) visualReflectionGeometry = new WaveMaterialGeometryCache();
-                capture = providers == null ? WaveReceptionReflection.captureForReception(level, visualReflectionGeometry, bounds, reflectionResolver, true, snapshot) : providers.capture(visualReflectionGeometry, bounds, reflectionResolver, snapshot);
+                capture = registry.captureGeometry(visualReflectionGeometry, bounds, reflectionResolver, true, snapshot);
                 if (capture == null) return null;
             }
 
@@ -3248,7 +3255,7 @@ public final class FrequencyEngine {
                 pathAttenuation.beginReceptionChunkBatch();
                 chunkBatchStarted = true;
                 ships = reflection ? pathAttenuation.waveReceiverCandidates(to, distance) : pathAttenuation.receiverCandidates(to, distance);
-                if (providers != null) direct = providers.captureReception(FrequencySableReceptionSnapshot.capture(level, to, List.of(from), ships));
+                if (providers != null) direct = providers.captureInput(new FrequencySableReceptionSnapshot.BatchInput(to, List.of(from), ships));
                 double factor = direct != null ? direct.factor(0, signal.frequencyHz(), reflection, receptionWave, distance) : reflection
                         ? pathAttenuation.factorForDirectWaveReception(from, to, ships, signal.frequencyHz(), receptionWave)
                         : FrequencyMaterialRules.hasFrequencyProfiles()
@@ -3263,7 +3270,7 @@ public final class FrequencyEngine {
             if (bounds != null) {
                 WaveReceptionReflection.Capture capture = null;
                 try {
-                    capture = providers == null ? WaveReceptionReflection.captureWithMotion(level, reflectionGeometry, bounds, reflectionResolver) : providers.capture(reflectionGeometry, bounds, reflectionResolver, direct);
+                    capture = receptionProviders().captureGeometry(reflectionGeometry, bounds, reflectionResolver, true, direct);
                 } catch (IllegalArgumentException | IllegalStateException exception) {
                     capture = null;
                 }
@@ -3292,7 +3299,7 @@ public final class FrequencyEngine {
         FrequencySableReceptionSnapshot refracted = null;
         if (candidates.refraction && refractionRequested()) {
             try {
-                refracted = FrequencySableReceptionSnapshot.capture(level, receiver, candidates.arrivals.stream().map(SyncArrival::position).toList(), candidates.ships);
+                refracted = receptionProviders().captureInput(new FrequencySableReceptionSnapshot.BatchInput(receiver, candidates.arrivals.stream().map(SyncArrival::position).toList(), candidates.ships));
             } catch (IllegalArgumentException | IllegalStateException exception) {
                 refracted = null;
             }
@@ -3315,13 +3322,7 @@ public final class FrequencyEngine {
             boolean captureMotion = shipRefraction || candidates.reflectedArrivals && FrequencyMaterialConfig.diffractionEnabled() && !candidates.ships.isEmpty();
             if (bounds != null) {
                 try {
-                    if (refracted != null) {
-                        sharedEntry = WaveReceptionReflection.captureForReception(level, reflectionGeometry, bounds, reflectionResolver, captureMotion, refracted);
-                    } else if (captureMotion) {
-                        sharedEntry = WaveReceptionReflection.captureWithMotion(level, reflectionGeometry, bounds, reflectionResolver);
-                    } else {
-                        sharedEntry = WaveReceptionReflection.capture(level, reflectionGeometry, bounds, reflectionResolver);
-                    }
+                    sharedEntry = receptionProviders().captureGeometry(reflectionGeometry, bounds, reflectionResolver, captureMotion, refracted);
                     if (sharedEntry != null && candidates.reflectedArrivals) sharedSurfaces = sharedEntry.preparedSurfaces();
                 } catch (IllegalArgumentException | IllegalStateException exception) {
                     sharedEntry = null;
@@ -3331,7 +3332,7 @@ public final class FrequencyEngine {
             if (rawSync != null) rawCapture = rawCaptureInfo(true, bounds, sharedEntry, input.emitters().size());
             if (sharedEntry == null && input.emitters().size() > 1) {
                 var direct = refracted;
-                split = splitReflectionGeometry(WaveReceptionReflection.coverageSession(level), input, new HashMap<>(), region -> direct != null ? WaveReceptionReflection.captureForReception(level, reflectionGeometry, region, reflectionResolver, captureMotion, direct) : captureMotion ? WaveReceptionReflection.captureWithMotion(level, reflectionGeometry, region, reflectionResolver) : WaveReceptionReflection.capture(level, reflectionGeometry, region, reflectionResolver), rawSync != null);
+                split = splitReflectionGeometry(WaveReceptionReflection.coverageSession(level), input, new HashMap<>(), region -> receptionProviders().captureGeometry(reflectionGeometry, region, reflectionResolver, captureMotion, direct), rawSync != null);
             }
         }
 
@@ -3857,7 +3858,7 @@ public final class FrequencyEngine {
                 if (bounds != null && !captured.containsKey(bounds)) {
                     WaveReceptionReflection.Capture entry;
                     try {
-                        entry = session == null ? WaveReceptionReflection.captureForReception(level, reflectionGeometry, bounds, reflectionResolver, captureMotion, snapshot) : session.capture(reflectionGeometry, bounds, reflectionResolver, snapshot);
+                        entry = session == null ? receptionProviders().captureGeometry(reflectionGeometry, bounds, reflectionResolver, captureMotion, snapshot) : session.capture(reflectionGeometry, bounds, reflectionResolver, snapshot);
                     } catch (IllegalArgumentException | IllegalStateException exception) {
                         entry = null;
                     }
@@ -3869,7 +3870,7 @@ public final class FrequencyEngine {
                     if (entries == null) entries = new WaveReceptionReflection.Capture[group.size()];
                     entries[i] = entry;
                 } else {
-                    var split = splitReflectionGeometry(coverage, reflectionInput, captured, region -> session == null ? WaveReceptionReflection.captureForReception(level, reflectionGeometry, region, reflectionResolver, captureMotion, snapshot) : session.capture(reflectionGeometry, region, reflectionResolver, snapshot), raw);
+                    var split = splitReflectionGeometry(coverage, reflectionInput, captured, region -> session == null ? receptionProviders().captureGeometry(reflectionGeometry, region, reflectionResolver, captureMotion, snapshot) : session.capture(reflectionGeometry, region, reflectionResolver, snapshot), raw);
                     if (split != null) {
                         var paths = new ReflectionRegion[input.emitters().size()];
                         for (int path = 0; path < paths.length; path++) paths[path] = split.sources().get(input.emitters().get(path));
@@ -3909,6 +3910,7 @@ public final class FrequencyEngine {
                 timing = batch.pairDiagnostics.begin(prepared.capturedTick(), path, batch.taskCount, candidate.emitter(), candidate.position(), prepared.position(), signal.frequencyHz(), signal.bandwidthHz());
             }
 
+            long preDirectStarted = timing == null ? 0L : System.nanoTime();
             ReflectionRegion region = null;
             if (reflectionEntry == null && batch.splitReflectionEntries != null) {
                 var split = batch.splitReflectionEntries[i];
@@ -3916,7 +3918,9 @@ public final class FrequencyEngine {
                     region = split.paths()[path];
                     if (region != null) {
                         reflectionEntry = region.capture();
+                        long regionStarted = timing == null ? 0L : System.nanoTime();
                         reflectedSurfaces = region.surfaces(reflection, batch.maxPropagationPaths);
+                        if (timing != null) timing.record(ReceptionPairDiagnostics.Stage.REGION_SURFACES, regionStarted);
                     }
                 }
             }
@@ -3934,6 +3938,7 @@ public final class FrequencyEngine {
                 FrequencyMaterialRules.activateFrequency(signal.frequencyHz());
             }
 
+            if (timing != null) timing.record(ReceptionPairDiagnostics.Stage.PRE_DIRECT, preDirectStarted);
             long directStarted = stages == null && timing == null ? 0L : System.nanoTime();
             double delay = Double.NaN;
             double propagationDistance = distance;
@@ -4036,10 +4041,11 @@ public final class FrequencyEngine {
             double amplitude = FrequencyPropagation.amplitudeAtDistance(signal.amplitude(), propagationDistance) * factor;
             if (!refracted) delay = FrequencyPropagation.travelTimeSeconds(distance, signal.propagationSpeed());
             if (tx != null) {
-                long motionStarted = stages == null ? 0L : System.nanoTime();
+                long motionStarted = stages == null && timing == null ? 0L : System.nanoTime();
                 if (Double.isNaN(shifted)) shifted = FrequencySpectralReception.shiftedFrequency(signal, tx, prepared.motion().receiver());
                 if (raw != null) raw.add(directGeometry, shifted, amplitude, delay, signal.phaseRadians(), false);
                 var wave = FrequencySpectralReception.evaluate(signal, prepared.motion().tick(), tx, prepared.motion().receiver(), prepared.frequency(), prepared.bandwidth(), prepared.skirt(), amplitude, delay, shifted, reflectionEntry, reflectedSurfaces, batch.maxPropagationPaths, batch.refraction);
+                if (timing != null) timing.record(ReceptionPairDiagnostics.Stage.SPECTRAL, motionStarted);
                 if (stages != null) {
                     boolean movingEndpoints = FrequencySpectralReception.moving(tx) || FrequencySpectralReception.moving(prepared.motion().receiver());
                     boolean capturedReflectors = reflectionEntry != null && reflectionEntry.hasCapturedShips();
@@ -4084,6 +4090,7 @@ public final class FrequencyEngine {
                 }
             }
         } finally {
+            long rawFinalizeStarted = timing == null ? 0L : System.nanoTime();
             try {
                 if (raw != null) {
                     batch.rawPaths[slot] = raw.snapshot();
@@ -4096,6 +4103,7 @@ public final class FrequencyEngine {
                         for (var arrival : batch.rawPaths[slot].paths()) if ((arrival.interactions() & VisualPath.DIFFRACTION) != 0) diffractionPaths++;
                         timing.completed(diffractionPaths);
                     }
+                    timing.record(ReceptionPairDiagnostics.Stage.RAW_FINALIZE, rawFinalizeStarted);
                     timing.close();
                 }
                 if (stages != null) stages.pairNanos += System.nanoTime() - pairStarted;
@@ -4731,9 +4739,7 @@ public final class FrequencyEngine {
             long snapshotStart = System.nanoTime();
 
             try {
-                snapshots = FrequencySableReceptionSnapshot.captureBatch(level, inputs, captureTimings, denseBounds == null ? null : denseBounds[0], denseBounds == null ? null : denseBounds[1]);
-                var providers = activeStructureProviders();
-                if (providers != null && (FrequencyMaterialAttenuation.enabled() || FrequencyMaterialConfig.reflectionEnabled() || refractionRequested())) snapshots = providers.captureReceptionBatch(snapshots);
+                snapshots = receptionProviders().captureReceptionBatch(inputs, captureTimings, denseBounds == null ? null : denseBounds[0], denseBounds == null ? null : denseBounds[1], FrequencyMaterialAttenuation.enabled() || FrequencyMaterialConfig.reflectionEnabled() || refractionRequested());
             } catch (IllegalArgumentException | IllegalStateException exception) {
                 LOGGER.warn("Shared reception snapshot unavailable for {} receivers and {} paths", selected.size(), total, exception);
 

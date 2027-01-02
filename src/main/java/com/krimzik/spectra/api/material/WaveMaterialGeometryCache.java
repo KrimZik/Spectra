@@ -1,6 +1,7 @@
 package com.krimzik.spectra.api.material;
 
 import org.jetbrains.annotations.ApiStatus;
+import com.krimzik.spectra.api.ReceptionPairDiagnostics;
 
 import com.krimzik.spectra.math.WavePathSolver;
 import com.krimzik.spectra.math.WavePathGeometry;
@@ -26,10 +27,18 @@ public final class WaveMaterialGeometryCache {
     static final MinecraftWaveMediumResolver DIAGNOSTIC_RESOLVER = new MinecraftWaveMediumResolver(new WaveMedium(343.0, 1.0, 0.0), Map.of(FrequencyMaterialClassifier.STONE, new WaveMedium(3000.0, 3.0, 0.0), FrequencyMaterialClassifier.METAL, new WaveMedium(3000.0, 6.0, 0.0)), List.of());
     private static final double GEOMETRY_REFERENCE_FREQUENCY = 1.0;
     private static final int MAX_ENTRIES = 8;
+    private static final int MAX_RETAINED_WORLDS = 8;
+    private static final int MIN_RETAINED_CELLS = 65536;
+    private static final int MAX_RETAINED_INTERFACES = 65536;
+    private static final int MAX_RETAINED_SURFACES = 32768;
     private static final int MAX_JOINT_SCOPES = 64;
     static final int MAX_COVERAGE_CELLS = 262144;
     private static final int TILE_EDGE = 31;
     private final Map<Key, Entry> cached = new LinkedHashMap<>(16, 0.75f, true);
+
+    private final LinkedHashMap<Key, RetainedWorld> retainedWorlds = new LinkedHashMap<>();
+
+    private final LinkedHashMap<Key, String> discardedWorlds = new LinkedHashMap<>();
 
     private final StationaryReflectionCache stationaryPaths = new StationaryReflectionCache();
     private final StationaryJointPathCache jointPaths = new StationaryJointPathCache();
@@ -66,6 +75,8 @@ public final class WaveMaterialGeometryCache {
     private record ShipLossKey(double frequency, Object lossKey) {}
 
     private record Key(ServerLevel level, Bounds geometry, Bounds capture, MinecraftWaveMediumResolver resolver, double frequency, Bounds owned) {}
+
+    private record RetainedWorld(Object scope, long revision, Prepared prepared) {}
 
     public record Bounds(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
         public Bounds {
@@ -122,6 +133,8 @@ public final class WaveMaterialGeometryCache {
         private final FrequencyMaterialWorldSnapshot snapshot;
         private final StructureMaterialCoverage structureCoverage;
         private volatile Prepared prepared;
+        private String worldOrigin = "NEW";
+        private boolean restoredWorld, reusedMaterials;
         private volatile int refractionPresence;
         private Prepared priorPrepared;
         private volatile WaveMaterialLosslessIndex.Proof proof;
@@ -251,7 +264,16 @@ public final class WaveMaterialGeometryCache {
 
         public List<WavePathSolver.Surface> rawSurfaces() { return prepare().rawSurfaces(); }
 
-        public boolean completeGeometry() { return prepare().missingCells() == 0; }
+        public boolean completeGeometry() {
+            var timing = ReceptionPairDiagnostics.current();
+            if (timing == null || jointPathScope == null) return prepare().missingCells() == 0;
+            long started = System.nanoTime();
+            var stage = prepared == null ? ReceptionPairDiagnostics.Stage.WORLD_BUILD : restoredWorld ? ReceptionPairDiagnostics.Stage.WORLD_RESTORED : ReceptionPairDiagnostics.Stage.WORLD_HIT;
+            var result = prepare();
+            timing.record(stage == ReceptionPairDiagnostics.Stage.WORLD_BUILD && reusedMaterials ? ReceptionPairDiagnostics.Stage.WORLD_REFRESH : stage, started);
+            timing.worldGeometry(worldOrigin, result.interfaces(), result.surfaceCount(), result.cells(), reusedMaterials);
+            return result.missingCells() == 0;
+        }
 
         List<WaveMaterialGeometry.DiffractionEdge> diffractionEdges() {
             requireRevision();
@@ -368,7 +390,14 @@ public final class WaveMaterialGeometryCache {
             if (!geometryRevisionCurrent()) throw new IllegalStateException("Material rules changed during geometry preparation");
         }
 
-        synchronized Prepared prepare() {
+        Prepared prepare() {
+            var result = prepared;
+            if (result == null) return buildPrepared();
+            requireRevision();
+            return result;
+        }
+
+        private synchronized Prepared buildPrepared() {
             requireRevision();
             if (prepared != null) return prepared;
             var bounds = geometryBounds.tiles();
@@ -403,6 +432,7 @@ public final class WaveMaterialGeometryCache {
             }
 
             requireRevision();
+            reusedMaterials = unchanged;
             prepared = result;
             priorPrepared = null;
             return result;
@@ -513,10 +543,51 @@ public final class WaveMaterialGeometryCache {
             started = System.nanoTime();
         }
         entry = new Entry(stationaryPaths, jointPaths, shipPreparation, level, geometryBounds, scopes.computeIfAbsent(level, ignored -> new Scope()), resolver, frequency, revision, snapshot, previousPrepared, previousProof, owned, jointPathScope);
+        if (jointPathScope != null && geometryBounds.cells() >= MIN_RETAINED_CELLS) {
+            if (sameGeometry) entry.worldOrigin = "ACTIVE_INVALIDATED_" + JointPathScopeIndex.reason(jointPathScope);
+            else if (reason.equals("invalidated")) entry.worldOrigin = "RULES_CHANGED";
+            else {
+                var retained = retainedWorlds.remove(key);
+                if (retained == null) {
+                    var discarded = discardedWorlds.remove(key);
+                    if (discarded != null) entry.worldOrigin = discarded;
+                } else if (retained.revision() != revision) entry.worldOrigin = "RULES_CHANGED";
+                else if (retained.scope() == jointPathScope) {
+                    entry.prepared = retained.prepared();
+                    entry.restoredWorld = true;
+                    entry.worldOrigin = "EXACT_RESTORE";
+                } else {
+                    entry.priorPrepared = retained.prepared();
+                    entry.worldOrigin = "SCOPE_REFRESH_" + JointPathScopeIndex.reason(jointPathScope);
+                }
+            }
+        }
         cached.put(key, entry);
-        while (cached.size() > MAX_ENTRIES) cached.remove(cached.keySet().iterator().next());
+        if (cached.size() > MAX_ENTRIES) {
+            var oldest = cached.keySet().iterator().next();
+            var removed = cached.remove(oldest);
+            if (removed.jointPathScope != null && removed.geometryBounds.cells() >= MIN_RETAINED_CELLS) retain(oldest, removed, revision);
+        }
         if (profile != null) profile.geometryEntryNanos += System.nanoTime() - started;
         return new Access(entry, reason, reusedSections, refreshedSections);
+    }
+
+    private void retain(Key key, Entry entry, long revision) {
+        var prepared = entry.prepared;
+        if (entry.revision != revision) discard(key, "RULES_CHANGED");
+        else if (prepared == null) discard(key, "NOT_PREPARED");
+        else if (prepared.missingCells() != 0) discard(key, "INCOMPLETE");
+        else if (prepared.interfaces() > MAX_RETAINED_INTERFACES) discard(key, "INTERFACE_LIMIT");
+        else if (prepared.surfaceCount() > MAX_RETAINED_SURFACES) discard(key, "SURFACE_LIMIT");
+        else {
+            retainedWorlds.put(key, new RetainedWorld(entry.jointPathScope, revision, prepared));
+            if (retainedWorlds.size() > MAX_RETAINED_WORLDS) discard(retainedWorlds.pollFirstEntry().getKey(), "CAPACITY");
+        }
+    }
+
+    private void discard(Key key, String reason) {
+        discardedWorlds.put(key, reason);
+        if (discardedWorlds.size() > MAX_JOINT_SCOPES) discardedWorlds.pollFirstEntry();
     }
 
     private static boolean validate(FrequencyMaterialWorldSnapshot snapshot, FrequencyMaterialCaptureProfile profile) {
@@ -536,6 +607,8 @@ public final class WaveMaterialGeometryCache {
         var scope = scopes.remove(level);
         if (scope != null) scope.active = false;
         cached.keySet().removeIf(key -> key.level() == level);
+        discardedWorlds.keySet().removeIf(key -> key.level() == level);
+        retainedWorlds.keySet().removeIf(key -> key.level() == level);
         jointScopes.removeIf(key -> key.level() == level);
         stationaryPaths.clear();
         jointPaths.clear();
@@ -545,6 +618,8 @@ public final class WaveMaterialGeometryCache {
         for (var scope : scopes.values()) scope.active = false;
         scopes.clear();
         cached.clear();
+        retainedWorlds.clear();
+        discardedWorlds.clear();
         jointScopes.clear();
         stationaryPaths.clear();
         jointPaths.clear();

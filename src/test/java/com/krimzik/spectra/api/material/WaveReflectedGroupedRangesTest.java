@@ -29,16 +29,25 @@ class WaveReflectedGroupedRangesTest {
 
     @Test
     void groupedRangesPreserveEverySupportedArrival() {
+        checkGroupedRanges(16001, 25);
+    }
+
+    @Test
+    void mediumEdgeCountWithManyPlanesPreservesEverySupportedArrival() {
+        checkGroupedRanges(5768, 158);
+    }
+
+    private static void checkGroupedRanges(int edgeCount, int planeCount) {
         var source = new Point(3, -1, 4);
         var receiver = new Point(-1, 3, 4);
         var edges = new ArrayList<WaveMaterialGeometry.DiffractionEdge>();
         edges.add(new WaveMaterialGeometry.DiffractionEdge(0, 0, 0, 2, 8, 3, FrequencyMaterialClassifier.STONE));
         var random = new Random(897);
-        for (int i = 0; i < 16000; i++) edges.add(new WaveMaterialGeometry.DiffractionEdge(random.nextInt(41) - 20, random.nextInt(41) - 20, random.nextInt(41) - 20, i % 3, 1 + random.nextInt(8), i % 4, FrequencyMaterialClassifier.STONE));
+        for (int i = 0; i < edgeCount - 1; i++) edges.add(new WaveMaterialGeometry.DiffractionEdge(random.nextInt(41) - 20, random.nextInt(41) - 20, random.nextInt(41) - 20, i % 3, 1 + random.nextInt(8), i % 4, FrequencyMaterialClassifier.STONE));
         sort(edges);
         var planes = new ArrayList<WavePathSolver.Surface>();
         planes.add(new WavePathSolver.Surface(new Point(2, -2, 4), new Point(0, 1, 0), new Point(1, 0, 0), new Point(0, 0, 1), 2, 2, 0.5, true));
-        for (int i = 0; i < 24; i++) {
+        for (int i = 0; i < planeCount - 1; i++) {
             int axis = i % 3;
             var x = new Point(1, 0, 0);
             var y = new Point(0, 1, 0);
@@ -85,8 +94,8 @@ class WaveReflectedGroupedRangesTest {
         var receiver = new Point(13, 17, 19);
         var image = new Point(-13, -17, -19);
         var open = new WaveDiffractionPaths.ReflectedOpen().reset();
-        open.select(edges, receiver);
-        assertSame(open, open.select(edges, receiver));
+        open.select(edges, receiver, true);
+        assertSame(open, open.select(edges, receiver, true));
         int originalCount = open.size();
         int[] ranges = open.ranges(image, receiver);
         assertNotNull(ranges);
@@ -105,7 +114,7 @@ class WaveReflectedGroupedRangesTest {
             count++;
         }
         assertTrue(count > 0);
-        assertEquals(originalCount, open.select(edges, receiver).size());
+        assertEquals(originalCount, open.select(edges, receiver, true).size());
         assertEquals(0, open.reset().size());
     }
 }
