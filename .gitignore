@@ -5,6 +5,7 @@
 /gradlew
 /.idea/
 /.continue/
+/.playwright-mcp/
 .continueignore
 /build/
 /build/classes/java/main/
