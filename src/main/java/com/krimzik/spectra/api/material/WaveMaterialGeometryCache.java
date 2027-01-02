@@ -74,7 +74,26 @@ public final class WaveMaterialGeometryCache {
 
     private final Map<ServerLevel, Scope> scopes = new WeakHashMap<>();
 
-    private static final class Scope { volatile boolean active = true; }
+    private static final class Scope {
+        volatile boolean active = true;
+        private LinkedHashMap<Bounds, java.lang.ref.WeakReference<WaveMaterialGeometry.CellGrid>> tiles;
+        private long tileRevision;
+
+        synchronized WaveMaterialGeometry.CellGrid lookup(Bounds bounds, long revision) {
+            if (tiles == null || tileRevision != revision) return null;
+            var reference = tiles.get(bounds);
+            return reference == null ? null : reference.get();
+        }
+
+        synchronized void remember(Bounds bounds, WaveMaterialGeometry.CellGrid grid, long revision) {
+            if (tiles == null || tileRevision != revision) {
+                tiles = new LinkedHashMap<>(32, 0.75f, true);
+                tileRevision = revision;
+            }
+            tiles.put(bounds, new java.lang.ref.WeakReference<>(grid));
+            if (tiles.size() > 128) tiles.pollFirstEntry();
+        }
+    }
 
     private record ShipLossKey(double frequency, Object lossKey) {}
 
@@ -101,6 +120,29 @@ public final class WaveMaterialGeometryCache {
                     for (long x = minX; x <= maxX; x += TILE_EDGE)
                         result.add(new Bounds((int) x, (int) y, (int) z, (int) Math.min(x + TILE_EDGE, maxX), (int) Math.min(y + TILE_EDGE, maxY), (int) Math.min(z + TILE_EDGE, maxZ)));
             return List.copyOf(result);
+        }
+
+        private static int tileEnd(int start, int min, int max) {
+            if (max - min <= TILE_EDGE) return max;
+            return (int) Math.min((long) max, (long) start + TILE_EDGE - Math.floorMod(start, TILE_EDGE));
+        }
+
+        List<Bounds> alignedTiles() {
+            var result = new ArrayList<Bounds>();
+            for (int y = minY, top; ; y = top) {
+                top = tileEnd(y, minY, maxY);
+                for (int z = minZ, back; ; z = back) {
+                    back = tileEnd(z, minZ, maxZ);
+                    for (int x = minX, right; ; x = right) {
+                        right = tileEnd(x, minX, maxX);
+                        result.add(new Bounds(x, y, z, right, top, back));
+                        if (right == maxX) break;
+                    }
+                    if (back == maxZ) break;
+                }
+                if (top == maxY) break;
+            }
+            return result;
         }
 
         boolean containsCell(int x, int y, int z) {
@@ -404,21 +446,24 @@ public final class WaveMaterialGeometryCache {
         private synchronized Prepared buildPrepared() {
             requireRevision();
             if (prepared != null) return prepared;
-            var bounds = geometryBounds.tiles();
+            boolean aligned = owned == null && geometryBounds.cells() >= LARGE_WORLD_CELLS && geometryBounds.maxX() - geometryBounds.minX() < 1024 && geometryBounds.maxY() - geometryBounds.minY() < 1024 && geometryBounds.maxZ() - geometryBounds.minZ() < 1024;
+            var bounds = aligned ? geometryBounds.alignedTiles() : geometryBounds.tiles();
             var grids = new ArrayList<WaveMaterialGeometry.CellGrid>(bounds.size());
             boolean unchanged = priorPrepared != null;
             int missing = 0;
             for (int i = 0; i < bounds.size(); i++) {
                 var tile = bounds.get(i);
                 var previous = priorPrepared == null ? null : priorPrepared.tiles().get(i);
-                var grid = WaveMaterialGeometry.refresh(snapshot, tile.minX(), tile.minY(), tile.minZ(), tile.maxX(), tile.maxY(), tile.maxZ(), previous, owned);
+                var candidate = aligned && previous == null ? scope.lookup(tile, revision) : null;
+                var grid = previous == null ? candidate != null && candidate.current(snapshot) ? candidate : WaveMaterialGeometry.refresh(snapshot, tile.minX(), tile.minY(), tile.minZ(), tile.maxX(), tile.maxY(), tile.maxZ(), null, owned) : refreshTile(tile, previous, aligned);
+                if (aligned && grid != candidate) scope.remember(tile, grid, revision);
                 grids.add(grid);
                 unchanged &= previous != null && grid.geometry() == previous.geometry();
                 if (grid.geometry().missingCells() != 0) {
                     int w = grid.width(), h = grid.height(), d = grid.depth();
-                    int ownedW = (long) tile.minX() + TILE_EDGE <= geometryBounds.maxX() ? w - 1 : w;
-                    int ownedH = (long) tile.minY() + TILE_EDGE <= geometryBounds.maxY() ? h - 1 : h;
-                    int ownedD = (long) tile.minZ() + TILE_EDGE <= geometryBounds.maxZ() ? d - 1 : d;
+                    int ownedW = (aligned ? tile.maxX() < geometryBounds.maxX() : (long) tile.minX() + TILE_EDGE <= geometryBounds.maxX()) ? w - 1 : w;
+                    int ownedH = (aligned ? tile.maxY() < geometryBounds.maxY() : (long) tile.minY() + TILE_EDGE <= geometryBounds.maxY()) ? h - 1 : h;
+                    int ownedD = (aligned ? tile.maxZ() < geometryBounds.maxZ() : (long) tile.minZ() + TILE_EDGE <= geometryBounds.maxZ()) ? d - 1 : d;
                     if (bounds.size() == 1) missing += grid.geometry().missingCells();
                     else for (int y = 0; y < ownedH; y++) for (int z = 0; z < ownedD; z++) for (int x = 0; x < ownedW; x++)
                         if (grid.materials()[(y * d + z) * w + x] == null) missing++;
@@ -430,9 +475,9 @@ public final class WaveMaterialGeometryCache {
             if (unchanged) {
                 result = new Prepared(priorPrepared.surfaces(), priorPrepared.surfaceCount(), priorPrepared.interfaces(), priorPrepared.missingCells(), priorPrepared.cells(), single, frozen, priorPrepared.rawSurfaces(), priorPrepared.diffraction());
             } else {
-                var geometry = WaveMaterialGeometry.mergeTiles(grids, geometryBounds, missing);
+                var geometry = aligned ? WaveMaterialGeometry.mergeAligned(grids, geometryBounds, missing) : WaveMaterialGeometry.mergeTiles(grids, geometryBounds, missing);
                 var surfaces = geometry.reflectionSurfaces(resolver, frequency);
-                result = new Prepared(WavePathSolver.prepareSurfaces(surfaces), surfaces.size(), geometry.interfaces().size(), geometry.missingCells(), geometry.cells(), single, frozen, surfaces, new WaveMaterialGeometry.DiffractionGeometry());
+                result = new Prepared(WavePathSolver.prepareSurfaces(surfaces), surfaces.size(), geometry.interfaces().size(), geometry.missingCells(), geometry.cells(), single, frozen, surfaces, new WaveMaterialGeometry.DiffractionGeometry(aligned ? geometryBounds : null));
             }
 
             requireRevision();
@@ -440,6 +485,17 @@ public final class WaveMaterialGeometryCache {
             prepared = result;
             priorPrepared = null;
             return result;
+        }
+
+        private WaveMaterialGeometry.CellGrid refreshTile(Bounds tile, WaveMaterialGeometry.CellGrid previous, boolean aligned) {
+            if (owned == null && previous.current(snapshot)) return reusedTile(previous, previous.geometry());
+            var candidate = aligned ? scope.lookup(tile, revision) : null;
+            if (candidate != null && candidate.current(snapshot)) return reusedTile(candidate, java.util.Arrays.equals(previous.materials(), candidate.materials()) ? previous.geometry() : candidate.geometry());
+            return WaveMaterialGeometry.refresh(snapshot, tile.minX(), tile.minY(), tile.minZ(), tile.maxX(), tile.maxY(), tile.maxZ(), previous, owned);
+        }
+
+        private static WaveMaterialGeometry.CellGrid reusedTile(WaveMaterialGeometry.CellGrid tile, WaveMaterialGeometry.Geometry geometry) {
+            return new WaveMaterialGeometry.CellGrid(geometry, tile.materials(), tile.identities(), tile.materials().length, tile.minX(), tile.minY(), tile.minZ(), tile.width(), tile.height(), tile.depth(), tile.units());
         }
 
         WaveLosslessRegion reflectionRegion(WavePathGeometry.Point tx, WavePathGeometry.Point rx) {

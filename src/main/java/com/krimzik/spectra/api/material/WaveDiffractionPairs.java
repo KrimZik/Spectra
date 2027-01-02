@@ -420,7 +420,7 @@ final class WaveDiffractionPairs {
         var cache = workspace.endpoints();
         int first = cache.select(edgeIdentity, edges, source, -1);
         int last = cache.select(edgeIdentity, edges, receiver, first);
-        WaveDiffractionPaths.visitSpectral(java.util.Arrays.asList(edges), source, receiver, frequency, speed, amplitude, phase, legs, tx, rx, matches, selection, cache.masks[first], cache.masks[last]);
+        WaveDiffractionPaths.visitSpectral(java.util.Arrays.asList(edges), source, receiver, frequency, speed, amplitude, phase, legs, tx, rx, matches, selection, cache.masks[first], cache.masks[last], cache.sides[first], cache.sides[last]);
     }
 
     void visitCoupledPaths(WavePathGeometry.Point source, WavePathGeometry.Point receiver, Workspace workspace, double frequency, double speed, double amplitude, double phase, WaveArrivalSelection selection, WaveDiffractionPaths.AirLeg legs) {
@@ -1236,7 +1236,7 @@ final class WaveDiffractionPairs {
         private final Object[] geometries = new Object[16];
         private final WavePathGeometry.Point[] points = new WavePathGeometry.Point[16];
         private final int[] counts = new int[16];
-        private final long[][] masks = new long[16][];
+        private final long[][] masks = new long[16][], sides = new long[16][];
         private int next;
 
         private static boolean same(double a, double b) {
@@ -1254,12 +1254,20 @@ final class WaveDiffractionPairs {
             next = (next + 1) % points.length;
             int words = (edges.length + 63) >>> 6;
             long[] mask = masks[slot];
-            if (mask == null || mask.length < words) masks[slot] = mask = new long[words];
+            if (mask == null || mask.length < words) {
+                masks[slot] = mask = new long[words];
+                sides[slot] = new long[words];
+            }
+            long[] side = sides[slot];
             int count = 0;
             for (int word = 0; word < words; word++) {
-                long bits = 0L;
+                long bits = 0L, positive = 0L;
                 int end = Math.min(edges.length, (word + 1) << 6);
-                for (int i = word << 6; i < end; i++) if (openEndpoint(edges[i], point)) bits |= 1L << i;
+                for (int i = word << 6; i < end; i++) if (openEndpoint(edges[i], point)) {
+                    bits |= 1L << i;
+                    if (acrossA(point, edges[i]) > 0.0) positive |= 1L << i;
+                }
+                side[word] = positive;
                 mask[word] = bits;
                 count += Long.bitCount(bits);
             }
@@ -1270,8 +1278,8 @@ final class WaveDiffractionPairs {
         }
 
         long retainedArrayBytes() {
-            long bytes = points.length * (3L * Long.BYTES + Integer.BYTES);
-            for (var mask : masks) if (mask != null) bytes += (long) mask.length * Long.BYTES;
+            long bytes = points.length * (4L * Long.BYTES + Integer.BYTES);
+            for (var mask : masks) if (mask != null) bytes += 2L * mask.length * Long.BYTES;
             return bytes;
         }
     }
@@ -1555,7 +1563,7 @@ final class WaveDiffractionPairs {
             if (indexed) {
                 if (bits == 0L) {
                     int word = next >>> 6;
-                    bits = cache.masks[firstSlot][word] & cache.masks[lastSlot][word];
+                    bits = cache.masks[firstSlot][word] & cache.masks[lastSlot][word] & (cache.sides[firstSlot][word] ^ cache.sides[lastSlot][word]);
                     next += 64;
                     if (bits == 0L) continue;
                 }

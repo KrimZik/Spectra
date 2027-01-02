@@ -20,6 +20,41 @@ class WaveRetainedWorldGeometryTest {
     }
 
     @Test
+    void shiftedWorldBoundsReuseOnlyUnchangedTiles() {
+        var level = mock(ServerLevel.class);
+        var server = mock(MinecraftServer.class);
+        var source = mock(ServerChunkCache.class);
+        when(level.getServer()).thenReturn(server);
+        when(server.isSameThread()).thenReturn(true);
+        when(level.getChunkSource()).thenReturn(source);
+        when(level.getMinBuildHeight()).thenReturn(-64);
+        when(level.getMaxBuildHeight()).thenReturn(320);
+        var air = material(FrequencyMaterialClassifier.AIR, 0.0);
+        var metal = material(FrequencyMaterialClassifier.METAL, 6.0);
+        var state = new AtomicReference<>(air);
+        var base = chunk(null);
+        var loaded = new AtomicReference<>(chunk(section(server, state)));
+        when(source.getChunkNow(anyInt(), anyInt())).thenAnswer(call -> (int) call.getArgument(0) == 1 && (int) call.getArgument(1) == 1 ? loaded.get() : base);
+        var resolver = WaveMaterialGeometryCache.DIAGNOSTIC_RESOLVER;
+        var cache = new WaveMaterialGeometryCache();
+        var first = cache.captureReflection(level, REGION, resolver).prepare();
+        var second = cache.captureReflection(level, new WaveMaterialGeometryCache.Bounds(0, 65, 0, 128, 72, 63), resolver).prepare();
+        assertNotSame(first, second);
+        assertSame(first.tiles().getFirst(), second.tiles().getFirst());
+        state.set(metal);
+        var changed = cache.captureReflection(level, new WaveMaterialGeometryCache.Bounds(0, 65, 0, 129, 72, 63), resolver).prepare();
+        assertNotSame(second.tiles().getFirst(), changed.tiles().getFirst());
+        assertTrue(changed.surfaceCount() > 0);
+        loaded.set(null);
+        var missing = cache.captureReflection(level, new WaveMaterialGeometryCache.Bounds(0, 65, 0, 130, 72, 63), resolver).prepare();
+        assertEquals(16 * 8 * 16, missing.missingCells());
+        loaded.set(chunk(section(server, state)));
+        var restored = cache.captureReflection(level, new WaveMaterialGeometryCache.Bounds(0, 65, 0, 131, 72, 63), resolver).prepare();
+        assertEquals(0, restored.missingCells());
+        assertTrue(restored.surfaceCount() > 0);
+    }
+
+    @Test
     void restoresOnlyUnchangedWorldGeometryAfterEviction() {
         verifyRestore(REGION);
     }

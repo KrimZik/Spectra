@@ -668,6 +668,78 @@ class WaveMaterialGeometryCacheTest {
         assertTrue(inside.prepare().interfaces() > 0);
     }
 
+    @Test
+    void alignedRefreshReusesUnchangedTilesAndSharesChangedTilesAcrossRegions() {
+        var level = mock(ServerLevel.class);
+        var server = mock(MinecraftServer.class);
+        var source = mock(ServerChunkCache.class);
+        when(level.getServer()).thenReturn(server);
+        when(server.isSameThread()).thenReturn(true);
+        when(level.getChunkSource()).thenReturn(source);
+        when(level.getMinBuildHeight()).thenReturn(-64);
+        when(level.getMaxBuildHeight()).thenReturn(320);
+        var changed = new AtomicReference<>(material(FrequencyMaterialClassifier.AIR, 0.0));
+        var editedChunk = chunk(section(server, changed));
+        var air = chunk(section(server, new AtomicReference<>(material(FrequencyMaterialClassifier.AIR, 0.0))));
+        when(source.getChunkNow(anyInt(), anyInt())).thenAnswer(call -> (int) call.getArgument(0) == 0 && (int) call.getArgument(1) == 0 ? editedChunk : air);
+        var resolver = WaveMaterialGeometryCache.DIAGNOSTIC_RESOLVER;
+        var firstBounds = new WaveMaterialGeometryCache.Bounds(0, 64, 0, 63, 79, 63);
+        var secondBounds = new WaveMaterialGeometryCache.Bounds(0, 64, 0, 64, 79, 63);
+        var cache = new WaveMaterialGeometryCache();
+        var first = cache.captureReflection(level, firstBounds, resolver);
+        var second = cache.captureReflection(level, secondBounds, resolver);
+        var initial = first.prepare();
+        var initialSecond = second.prepare();
+        first.diffractionEdges();
+        second.diffractionEdges();
+        changed.set(material(FrequencyMaterialClassifier.METAL, 1.0));
+        assertFalse(cache.current(first));
+        assertFalse(cache.current(second));
+        var refreshed = cache.captureReflection(level, firstBounds, resolver);
+        var updated = refreshed.prepare();
+        assertNotSame(initial.tiles().getFirst().materials(), updated.tiles().getFirst().materials());
+        assertNotSame(first.jointPathScope(), refreshed.jointPathScope());
+        assertTrue(updated.tiles().stream().anyMatch(tile -> initial.tiles().stream().anyMatch(old -> old.materials() == tile.materials())));
+        var shared = cache.captureReflection(level, secondBounds, resolver);
+        var updatedSecond = shared.prepare();
+        assertSame(updated.tiles().getFirst().materials(), updatedSecond.tiles().getFirst().materials());
+        assertNotSame(initialSecond.tiles().getFirst().materials(), updatedSecond.tiles().getFirst().materials());
+        assertNotSame(second.jointPathScope(), shared.jointPathScope());
+        var fresh = new WaveMaterialGeometryCache().captureReflection(level, secondBounds, resolver);
+        assertEquals(fresh.prepare().rawSurfaces(), updatedSecond.rawSurfaces());
+        assertEquals(fresh.diffractionEdges(), shared.diffractionEdges());
+    }
+
+    @Test
+    void stationaryGeometryReusesCellsWhenOnlyCaptureCoverageChanges() {
+        var level = mock(ServerLevel.class);
+        var server = mock(MinecraftServer.class);
+        var source = mock(ServerChunkCache.class);
+        when(level.getServer()).thenReturn(server);
+        when(server.isSameThread()).thenReturn(true);
+        when(level.getChunkSource()).thenReturn(source);
+        when(level.getMinBuildHeight()).thenReturn(-64);
+        when(level.getMaxBuildHeight()).thenReturn(320);
+        var air = chunk(section(server, new AtomicReference<>(material(FrequencyMaterialClassifier.AIR, 0.0))));
+        var changed = new AtomicReference<>(material(FrequencyMaterialClassifier.AIR, 0.0));
+        var distant = chunk(section(server, changed));
+        when(source.getChunkNow(0, 0)).thenReturn(air);
+        when(source.getChunkNow(1, 0)).thenReturn(distant);
+        var geometry = new WaveMaterialGeometryCache.Bounds(0, 64, 0, 7, 71, 7);
+        var coverage = new WaveMaterialGeometryCache.Bounds(0, 64, 0, 31, 71, 7);
+        var resolver = WaveMaterialGeometryCache.DIAGNOSTIC_RESOLVER;
+        var cache = new WaveMaterialGeometryCache();
+        var first = cache.capture(level, geometry, coverage, resolver, FREQUENCY);
+        var initial = first.prepare();
+        changed.set(material(FrequencyMaterialClassifier.METAL, 1.0));
+        var second = cache.capture(level, geometry, coverage, resolver, FREQUENCY);
+        assertNotSame(first, second);
+        assertNotSame(first.jointPathScope(), second.jointPathScope());
+        assertSame(initial.grid().materials(), second.prepare().grid().materials());
+        assertSame(initial.surfaces(), second.prepare().surfaces());
+        assertSame(initial.diffraction(), second.prepare().diffraction());
+    }
+
     private static FrequencyMaterialSectionSnapshot material(net.minecraft.resources.ResourceLocation id, double loss) {
         var material = mock(FrequencyMaterialSectionSnapshot.class);
         when(material.sectionMaterial()).thenReturn(id);

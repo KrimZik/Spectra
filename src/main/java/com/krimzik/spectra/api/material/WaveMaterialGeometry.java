@@ -67,7 +67,23 @@ final class WaveMaterialGeometry {
         }
     }
 
-    record CellGrid(Geometry geometry, ResourceLocation[] materials, Object[] identities, int reusedCells, int minX, int minY, int minZ, int width, int height, int depth) {
+    record CellGrid(Geometry geometry, ResourceLocation[] materials, Object[] identities, int reusedCells, int minX, int minY, int minZ, int width, int height, int depth, TileEdges units) {
+        CellGrid(Geometry geometry, ResourceLocation[] materials, Object[] identities, int reusedCells, int minX, int minY, int minZ, int width, int height, int depth) {
+            this(geometry, materials, identities, reusedCells, minX, minY, minZ, width, height, depth, new TileEdges());
+        }
+
+        boolean current(FrequencyMaterialWorldSnapshot snapshot) {
+            if (geometry.missingCells() != 0 || minY < snapshot.minY() || minY + height > snapshot.maxY()) return false;
+            for (int y = 0; y < height; y += 16 - ((minY + y) & 15)) for (int z = 0; z < depth; z += 16 - ((minZ + z) & 15)) for (int x = 0; x < width; x += 16 - ((minX + x) & 15)) {
+                Object before = identities[(y * depth + z) * width + x];
+                Object after = snapshot.sectionIdentityAt(minX + x, minY + y, minZ + z);
+                if (after == null) return false;
+                if (before == after) continue;
+                if (!(before instanceof FrequencyMaterialWorldSnapshot.Section a && after instanceof FrequencyMaterialWorldSnapshot.Section b && (a.onlyAir() && b.onlyAir() || !a.onlyAir() && !b.onlyAir() && a.snapshot() != null && a.snapshot() == b.snapshot()))) return false;
+            }
+            return true;
+        }
+
         ResourceLocation materialAt(int x, int y, int z) {
             if (x < minX || y < minY || z < minZ || (long) x >= (long) minX + width || (long) y >= (long) minY + height || (long) z >= (long) minZ + depth) return null;
             int ix = x - minX, iy = y - minY, iz = z - minZ;
@@ -101,7 +117,30 @@ final class WaveMaterialGeometry {
         int acrossB() { return axis == 0 ? z : axis == 1 ? x : y; }
     }
 
+    private static final class TileEdges {
+        private volatile List<DiffractionEdge> cached;
+
+        List<DiffractionEdge> get(CellGrid grid) {
+            var result = cached;
+            if (result != null) return result;
+            synchronized (this) {
+                if (cached == null) {
+                    var units = new ArrayList<DiffractionEdge>();
+                    collectUnits(grid, units);
+                    cached = List.copyOf(units);
+                }
+                return cached;
+            }
+        }
+    }
+
     static final class DiffractionGeometry {
+        private final WaveMaterialGeometryCache.Bounds bounds;
+
+        DiffractionGeometry() { this(null); }
+
+        DiffractionGeometry(WaveMaterialGeometryCache.Bounds bounds) { this.bounds = bounds; }
+
         private volatile List<DiffractionEdge> edges;
         private volatile WaveDiffractionPairs pairs;
 
@@ -118,7 +157,7 @@ final class WaveMaterialGeometry {
             var result = edges;
             if (result != null) return result;
             synchronized (this) {
-                if (edges == null) edges = diffractionEdges(tiles);
+                if (edges == null) edges = bounds == null ? diffractionEdges(tiles) : indexedEdges(tiles, bounds);
                 return edges;
             }
         }
@@ -126,7 +165,12 @@ final class WaveMaterialGeometry {
 
     static List<DiffractionEdge> diffractionEdges(List<CellGrid> tiles) {
         java.util.Collection<DiffractionEdge> units = tiles.size() == 1 ? new ArrayList<>() : new HashSet<>();
-        for (var tile : tiles) for (var face : tile.geometry().interfaces()) {
+        for (var tile : tiles) collectUnits(tile, units);
+        return mergeDiffractionEdges(units);
+    }
+
+    private static void collectUnits(CellGrid tile, java.util.Collection<DiffractionEdge> units) {
+        for (var face : tile.geometry().interfaces()) {
             boolean negativeAir = FrequencyMaterialClassifier.AIR.equals(face.negative());
             boolean positiveAir = FrequencyMaterialClassifier.AIR.equals(face.positive());
             if (negativeAir == positiveAir) continue;
@@ -154,13 +198,43 @@ final class WaveMaterialGeometry {
             }
         }
 
-        return mergeDiffractionEdges(units);
+    }
+
+    static List<DiffractionEdge> indexedEdges(List<CellGrid> tiles, WaveMaterialGeometryCache.Bounds bounds) {
+        int count = 0;
+        for (var tile : tiles) count += tile.units().get(tile).size();
+        if (count == 0) return List.of();
+        int width = bounds.maxX() - bounds.minX() + 1, height = bounds.maxY() - bounds.minY() + 1, depth = bounds.maxZ() - bounds.minZ() + 1;
+        int cells = bounds.cells();
+        var ordered = new ArrayList<DiffractionEdge>(count);
+        if (count < cells / 128) {
+            for (var tile : tiles) ordered.addAll(tile.units().get(tile));
+            return mergeDiffractionEdges(new HashSet<>(ordered));
+        }
+        var slots = new DiffractionEdge[3 * cells];
+        var occupied = new long[(slots.length + 63) >>> 6];
+        for (var tile : tiles) for (var edge : tile.units().get(tile)) {
+            int x = edge.x() - bounds.minX(), y = edge.y() - bounds.minY(), z = edge.z() - bounds.minZ();
+            int index = switch (edge.axis()) {
+                case 0 -> (y * depth + z) * width + x;
+                case 1 -> cells + (z * width + x) * height + y;
+                default -> 2 * cells + (x * height + y) * depth + z;
+            };
+            slots[index] = edge;
+            occupied[index >>> 6] |= 1L << index;
+        }
+        for (int i = 0; i < occupied.length; i++) for (long bits = occupied[i]; bits != 0L; bits &= bits - 1) ordered.add(slots[(i << 6) + Long.numberOfTrailingZeros(bits)]);
+        return mergeOrdered(ordered);
     }
 
     static List<DiffractionEdge> mergeDiffractionEdges(java.util.Collection<DiffractionEdge> units) {
         if (units.isEmpty()) return List.of();
         var ordered = new ArrayList<>(units);
         ordered.sort(Comparator.comparingInt(DiffractionEdge::axis).thenComparingInt(DiffractionEdge::acrossA).thenComparingInt(DiffractionEdge::acrossB).thenComparingInt(DiffractionEdge::along));
+        return mergeOrdered(ordered);
+    }
+
+    private static List<DiffractionEdge> mergeOrdered(List<DiffractionEdge> ordered) {
         var merged = new ArrayList<DiffractionEdge>();
         DiffractionEdge previous = ordered.getFirst();
         int length = previous.length();
@@ -285,7 +359,8 @@ final class WaveMaterialGeometry {
             }
             if (materials[index] == null) missing++;
         }
-        return new CellGrid(sameMaterials ? previous.geometry : interfaces(materials, w, h, d, minX, minY, minZ, missing), materials, identities, reused, minX, minY, minZ, w, h, d);
+        if (sameMaterials) return new CellGrid(previous.geometry, materials, identities, reused, minX, minY, minZ, w, h, d, previous.units());
+        return new CellGrid(interfaces(materials, w, h, d, minX, minY, minZ, missing), materials, identities, reused, minX, minY, minZ, w, h, d);
     }
 
     @FunctionalInterface
@@ -334,6 +409,41 @@ final class WaveMaterialGeometry {
             }
         }
         return missing;
+    }
+
+    static Geometry mergeAligned(List<CellGrid> grids, WaveMaterialGeometryCache.Bounds bounds, int missing) {
+        int depth = bounds.maxZ() - bounds.minZ() + 1;
+        int[] rows = new int[depth * (bounds.maxY() - bounds.minY() + 1)];
+        int size = 0;
+        for (var grid : grids) {
+            int right = grid.minX() + grid.width() - 1;
+            int top = grid.minY() + grid.height() - 1, back = grid.minZ() + grid.depth() - 1;
+            if (right == bounds.maxX()) right++;
+            if (top == bounds.maxY()) top++;
+            if (back == bounds.maxZ()) back++;
+            for (var face : grid.geometry().interfaces()) {
+                if (face.x() >= right || face.y() >= top || face.z() >= back) continue;
+                rows[(face.y() - bounds.minY()) * depth + face.z() - bounds.minZ()]++;
+                size++;
+            }
+        }
+        for (int i = 0, offset = 0; i < rows.length; i++) {
+            int count = rows[i];
+            rows[i] = offset;
+            offset += count;
+        }
+        var faces = new Interface[size];
+        for (var grid : grids) {
+            int right = grid.minX() + grid.width() - 1, top = grid.minY() + grid.height() - 1, back = grid.minZ() + grid.depth() - 1;
+            if (right == bounds.maxX()) right++;
+            if (top == bounds.maxY()) top++;
+            if (back == bounds.maxZ()) back++;
+            for (var face : grid.geometry().interfaces()) {
+                if (face.x() >= right || face.y() >= top || face.z() >= back) continue;
+                faces[rows[(face.y() - bounds.minY()) * depth + face.z() - bounds.minZ()]++] = face;
+            }
+        }
+        return new Geometry(java.util.Arrays.asList(faces), bounds.cells(), missing);
     }
 
     static Geometry mergeTiles(List<CellGrid> grids, WaveMaterialGeometryCache.Bounds bounds, int missing) {
