@@ -1,5 +1,7 @@
 # Project exclude paths
 /.gradle/
+/.continue/
+.continueignore
 /build/
 /build/classes/java/main/
 /build/classes/java/test/
