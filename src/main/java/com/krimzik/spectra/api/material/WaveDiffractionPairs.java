@@ -168,6 +168,16 @@ final class WaveDiffractionPairs {
         private int[] tightReceivers = new int[0], looseReceivers = new int[0], filteredReceivers = new int[0];
         private TightGrid tightGrid;
         private int[] gridCandidates = new int[0];
+        private Object reachGeometry;
+        private double reachWavelength;
+        private WavePathGeometry.Point reachSource, reachReceiver;
+        private EndpointEdges openEdges;
+
+        private EndpointEdges endpoints() {
+            if (openEdges == null) openEdges = new EndpointEdges();
+            return openEdges;
+        }
+
         private Workspace parallelPerpendicular;
         private CandidateBuffer[] coupledSame, coupledMixed;
         private double maximumTightReach;
@@ -192,7 +202,7 @@ final class WaveDiffractionPairs {
             long buffers = 0L;
             if (coupledSame != null) for (var buffer : coupledSame) if (buffer != null) buffers += buffer.retainedArrayBytes();
             if (coupledMixed != null) for (var buffer : coupledMixed) if (buffer != null) buffers += buffer.retainedArrayBytes();
-            return buffers + integers * Integer.BYTES + doubles * Double.BYTES + (tightGrid == null ? 0L : tightGrid.retainedArrayBytes()) + (reflectedPlans == null ? 0L : reflectedPlans.retainedArrayBytes()) + (reflectedSourceOpen == null ? 0L : reflectedSourceOpen.retainedArrayBytes()) + (reflectedReceiverOpen == null ? 0L : reflectedReceiverOpen.retainedArrayBytes()) + (parallelPerpendicular == null ? 0L : parallelPerpendicular.retainedArrayBytes());
+            return (openEdges == null ? 0L : openEdges.retainedArrayBytes()) + buffers + integers * Integer.BYTES + doubles * Double.BYTES + (tightGrid == null ? 0L : tightGrid.retainedArrayBytes()) + (reflectedPlans == null ? 0L : reflectedPlans.retainedArrayBytes()) + (reflectedSourceOpen == null ? 0L : reflectedSourceOpen.retainedArrayBytes()) + (reflectedReceiverOpen == null ? 0L : reflectedReceiverOpen.retainedArrayBytes()) + (parallelPerpendicular == null ? 0L : parallelPerpendicular.retainedArrayBytes());
         }
 
         private void prepare(int size, WavePathGeometry.Point source, WavePathGeometry.Point receiver) {
@@ -234,6 +244,7 @@ final class WaveDiffractionPairs {
     private static final double MAX_PARAXIAL_SLOPE = 0.25, MAX_PARAXIAL_PHASE_CORRECTION = 0.25;
 
     private final WaveMaterialGeometry.DiffractionEdge[] edges;
+    private final Object edgeIdentity = new Object();
     private final boolean ordered, groupedAxes, mixedAxes;
     private final int minimumLength;
     private final WavePathGeometry.Point[] starts;
@@ -465,8 +476,8 @@ final class WaveDiffractionPairs {
         if (perpendicular == null) workspace.parallelPerpendicular = perpendicular = new Workspace();
         var prepared = perpendicular;
         double dx = (receiver.x() - source.x()) / direct, dy = (receiver.y() - source.y()) / direct, dz = (receiver.z() - source.z()) / direct;
-        int count = (int) prepareParaxialReceivers(receiver, prepared, dx, dy, dz);
-        int sources = count == 0 ? 0 : (int) prepareParaxialSources(source, prepared, dx, dy, dz);
+        int count = (int) prepareParaxialReceivers(receiver, prepared, workspace.endpoints(), dx, dy, dz);
+        int sources = count == 0 ? 0 : (int) prepareParaxialSources(source, prepared, workspace.endpoints(), dx, dy, dz);
         boolean grid = sources != 0 && prepareBoundedPerpendicular(prepared, count, direct * 0.05, workspace.receiverReach);
         int helpers = eligible + sources >= 1024 ? ReceptionPairParallelism.available() : 0;
         if (helpers < 2) {
@@ -588,15 +599,27 @@ final class WaveDiffractionPairs {
             workspace.sourceReach = new double[edges.length];
             workspace.receiverReach = new double[edges.length];
         }
-        int shortSources = 0, shortReceivers = 0;
-        for (int i = 0; i < edges.length; i++) {
-            var edge = edges[i];
-            double first = workspace.sourceReach[i] = coupledReach(edge, source, lowerWavelength);
-            double second = workspace.receiverReach[i] = coupledReach(edge, receiver, lowerWavelength);
-            if (first <= threshold) shortSources++;
-            if (second <= threshold) shortReceivers++;
-        }
+        boolean reuse = workspace.reachGeometry == edgeIdentity && workspace.reachWavelength == lowerWavelength;
+        int shortSources = prepareReach(workspace.sourceReach, source, lowerWavelength, threshold, reuse && source.equals(workspace.reachSource));
+        int shortReceivers = prepareReach(workspace.receiverReach, receiver, lowerWavelength, threshold, reuse && receiver.equals(workspace.reachReceiver));
+        workspace.reachGeometry = edgeIdentity;
+        workspace.reachWavelength = lowerWavelength;
+        workspace.reachSource = source;
+        workspace.reachReceiver = receiver;
         return shortSources >= edges.length / 2 && shortReceivers >= edges.length / 2;
+    }
+
+    private int prepareReach(double[] values, WavePathGeometry.Point endpoint, double wavelength, double threshold, boolean reuse) {
+        int count = 0;
+        if (reuse) {
+            for (int i = 0; i < edges.length; i++) if (values[i] <= threshold) count++;
+        } else {
+            for (int i = 0; i < edges.length; i++) {
+                double reach = values[i] = coupledReach(edges[i], endpoint, wavelength);
+                if (reach <= threshold) count++;
+            }
+        }
+        return count;
     }
 
     private static double coupledReach(WaveMaterialGeometry.DiffractionEdge edge, WavePathGeometry.Point endpoint, double wavelength) {
@@ -745,6 +768,7 @@ final class WaveDiffractionPairs {
 
     static final class FramedEdges {
         final Object identity = new Object();
+        final Object edgeIdentity;
         final WaveDiffractionPaths.Frame frame;
         final UnaryOperator<WavePathGeometry.Point> inverse;
         final WaveMaterialGeometry.DiffractionEdge[] edges;
@@ -755,6 +779,7 @@ final class WaveDiffractionPairs {
         FramedEdges(WaveDiffractionPairs pairs, WaveDiffractionPaths.Frame frame, UnaryOperator<WavePathGeometry.Point> inverse) {
             this.frame = frame;
             this.inverse = inverse;
+            edgeIdentity = pairs.edgeIdentity;
             edges = pairs.edges;
             edgeList = Arrays.asList(edges);
             boolean reuseStarts = frame == null && edges.length >= 8192 && pairs.starts != null;
@@ -800,12 +825,24 @@ final class WaveDiffractionPairs {
         private int[] indices = new int[0];
         private int count;
 
-        void select(FramedEdges edges, WavePathGeometry.Point local, WavePathGeometry.Point from, WavePathGeometry.Point to, double dx, double dy, double dz) {
+        void select(Workspace workspace, FramedEdges edges, WavePathGeometry.Point local, WavePathGeometry.Point from, WavePathGeometry.Point to, double dx, double dy, double dz) {
             if (identity == edges.identity && from.equals(source) && to.equals(receiver)) return;
             if (indices.length < edges.edges.length) indices = new int[edges.edges.length];
             count = 0;
-            for (int i = 0; i < edges.edges.length; i++) {
-                if (openEndpoint(edges.edges[i], local) && possibleParaxialSegment(from, edges.starts[i], edges.ends[i], dx, dy, dz)) indices[count++] = i;
+            if (edges.edges.length >= 512 && edges.frame == null) {
+                var cache = workspace.endpoints();
+                int slot = cache.select(edges.edgeIdentity, edges.edges, local, -1);
+                var mask = cache.masks[slot];
+                for (int word = 0; (word << 6) < edges.edges.length; word++) {
+                    for (long bits = mask[word]; bits != 0L; bits &= bits - 1) {
+                        int i = (word << 6) + Long.numberOfTrailingZeros(bits);
+                        if (possibleParaxialSegment(from, edges.starts[i], edges.ends[i], dx, dy, dz)) indices[count++] = i;
+                    }
+                }
+            } else {
+                for (int i = 0; i < edges.edges.length; i++) {
+                    if (openEndpoint(edges.edges[i], local) && possibleParaxialSegment(from, edges.starts[i], edges.ends[i], dx, dy, dz)) indices[count++] = i;
+                }
             }
             identity = edges.identity;
             source = from;
@@ -876,8 +913,8 @@ final class WaveDiffractionPairs {
         }
         var from = first.inverse == null ? workspace.crossFrom : workspace.localFromEdges;
         var to = second.inverse == null ? workspace.crossTo : workspace.localToEdges;
-        from.select(first, localFrom, source, receiver, dx, dy, dz);
-        to.select(second, localTo, receiver, source, -dx, -dy, -dz);
+        from.select(workspace, first, localFrom, source, receiver, dx, dy, dz);
+        to.select(workspace, second, localTo, receiver, source, -dx, -dy, -dz);
         if (workspace.crossNormals.length < to.count) workspace.crossNormals = new WavePathGeometry.Point[Math.max(to.count, workspace.crossNormals.length * 2)];
         var normals = workspace.crossNormals;
         Arrays.fill(normals, 0, to.count, null);
@@ -1188,49 +1225,81 @@ final class WaveDiffractionPairs {
         }
     }
 
-    private long prepareParaxialReceivers(WavePathGeometry.Point receiver, Workspace workspace, double dx, double dy, double dz) {
-        if (workspace.eligible.length < edges.length) workspace.eligible = new int[edges.length];
-        int receiverOpen = 0, count = 0;
-        for (int i = 0; i < edges.length; i++) {
-            var edge = edges[i];
-            if (!openEndpoint(edge, receiver)) continue;
-            receiverOpen++;
-            if (possibleParaxialSegment(receiver, starts[i], edge.end(), -dx, -dy, -dz) && projectedNormal(edge, dx, dy, dz) != null) workspace.eligible[count++] = i;
+    private static final class EndpointEdges {
+        private final Object[] geometries = new Object[16];
+        private final WavePathGeometry.Point[] points = new WavePathGeometry.Point[16];
+        private final int[] counts = new int[16];
+        private final long[][] masks = new long[16][];
+        private int next;
+
+        private static boolean same(double a, double b) {
+            return a == b || Math.floor(a) == Math.floor(b) && Math.ceil(a) == Math.ceil(b);
         }
-        return ((long) receiverOpen << 32) | count;
+
+        int select(Object identity, WaveMaterialGeometry.DiffractionEdge[] edges, WavePathGeometry.Point point, int protectedSlot) {
+            for (int i = 0; i < points.length; i++) {
+                if (geometries[i] != identity) continue;
+                var other = points[i];
+                if (same(point.x(), other.x()) && same(point.y(), other.y()) && same(point.z(), other.z())) return i;
+            }
+            if (next == protectedSlot) next = (next + 1) % points.length;
+            int slot = next;
+            next = (next + 1) % points.length;
+            int words = (edges.length + 63) >>> 6;
+            long[] mask = masks[slot];
+            if (mask == null || mask.length < words) masks[slot] = mask = new long[words];
+            int count = 0;
+            for (int word = 0; word < words; word++) {
+                long bits = 0L;
+                int end = Math.min(edges.length, (word + 1) << 6);
+                for (int i = word << 6; i < end; i++) if (openEndpoint(edges[i], point)) bits |= 1L << i;
+                mask[word] = bits;
+                count += Long.bitCount(bits);
+            }
+            geometries[slot] = identity;
+            points[slot] = point;
+            counts[slot] = count;
+            return slot;
+        }
+
+        long retainedArrayBytes() {
+            long bytes = points.length * (3L * Long.BYTES + Integer.BYTES);
+            for (var mask : masks) if (mask != null) bytes += (long) mask.length * Long.BYTES;
+            return bytes;
+        }
     }
 
-    private long prepareParaxialSources(WavePathGeometry.Point source, Workspace workspace, double dx, double dy, double dz) {
-        if (workspace.paraxialSources.length < edges.length) workspace.paraxialSources = new int[edges.length];
-        int sourceOpen = 0, sourceCount = 0;
-        for (int i = 0; i < edges.length; i++) {
-            var edge = edges[i];
-            if (!openEndpoint(edge, source)) continue;
-            sourceOpen++;
-            if (possibleParaxialSegment(source, starts[i], edge.end(), dx, dy, dz) && projectedNormal(edge, dx, dy, dz) != null) workspace.paraxialSources[sourceCount++] = i;
+    private long prepareEndpoint(WavePathGeometry.Point point, EndpointEdges cache, double dx, double dy, double dz, int[] output) {
+        int slot = cache.select(edgeIdentity, edges, point, -1);
+        var mask = cache.masks[slot];
+        int count = 0;
+        for (int word = 0; (word << 6) < edges.length; word++) {
+            for (long bits = mask[word]; bits != 0L; bits &= bits - 1) {
+                int i = (word << 6) + Long.numberOfTrailingZeros(bits);
+                var edge = edges[i];
+                if (possibleParaxialSegment(point, starts[i], edge.end(), dx, dy, dz) && projectedNormal(edge, dx, dy, dz) != null) output[count++] = i;
+            }
         }
-        return ((long) sourceOpen << 32) | sourceCount;
+        return ((long) cache.counts[slot] << 32) | count;
+    }
+
+    private long prepareParaxialReceivers(WavePathGeometry.Point receiver, Workspace workspace, EndpointEdges cache, double dx, double dy, double dz) {
+        if (workspace.eligible.length < edges.length) workspace.eligible = new int[edges.length];
+        return prepareEndpoint(receiver, cache, -dx, -dy, -dz, workspace.eligible);
+    }
+
+    private long prepareParaxialSources(WavePathGeometry.Point source, Workspace workspace, EndpointEdges cache, double dx, double dy, double dz) {
+        if (workspace.paraxialSources.length < edges.length) workspace.paraxialSources = new int[edges.length];
+        return prepareEndpoint(source, cache, dx, dy, dz, workspace.paraxialSources);
     }
 
     private void visitParaxialPerpendicular(WavePathGeometry.Point source, WavePathGeometry.Point receiver, Workspace workspace, Candidate candidate, double direct) {
-        if (workspace.eligible.length < edges.length) workspace.eligible = new int[edges.length];
-        if (workspace.paraxialSources.length < edges.length) workspace.paraxialSources = new int[edges.length];
         double dx = (receiver.x() - source.x()) / direct, dy = (receiver.y() - source.y()) / direct, dz = (receiver.z() - source.z()) / direct;
-        int receiverOpen = 0, count = 0;
-        for (int i = 0; i < edges.length; i++) {
-            var edge = edges[i];
-            if (!openEndpoint(edge, receiver)) continue;
-            receiverOpen++;
-            if (possibleParaxialSegment(receiver, starts[i], edge.end(), -dx, -dy, -dz) && projectedNormal(edge, dx, dy, dz) != null) workspace.eligible[count++] = i;
-        }
+        long receivers = prepareParaxialReceivers(receiver, workspace, workspace.endpoints(), dx, dy, dz);
+        int count = (int) receivers, receiverOpen = (int) (receivers >>> 32);
         if (count == 0) return;
-        int sourceOpen = 0, sourceCount = 0;
-        for (int i = 0; i < edges.length; i++) {
-            var edge = edges[i];
-            if (!openEndpoint(edge, source)) continue;
-            sourceOpen++;
-            if (possibleParaxialSegment(source, starts[i], edge.end(), dx, dy, dz) && projectedNormal(edge, dx, dy, dz) != null) workspace.paraxialSources[sourceCount++] = i;
-        }
+        long sources = prepareParaxialSources(source, workspace, workspace.endpoints(), dx, dy, dz);
+        int sourceCount = (int) sources, sourceOpen = (int) (sources >>> 32);
         if (sourceCount == 0) return;
         if (!workspace.boundedCoupled && (long) sourceCount * count > 0.75 * ((long) sourceOpen * receiverOpen)) {
             visitPerpendicular(source, receiver, workspace, candidate);
@@ -1459,84 +1528,8 @@ final class WaveDiffractionPairs {
     }
 
     private void visit(WavePathGeometry.Point source, WavePathGeometry.Point receiver, Workspace workspace, Candidate candidate, double limit) {
-        int size = edges.length;
-        if (size < 2) return;
-        workspace.prepare(size, source, receiver);
-        int eligible = 0;
-        for (int i = 0; i < size; i++) {
-            var edge = edges[i];
-            int axis = edge.axis(), axisA = (axis + 1) % 3, axisB = (axis + 2) % 3;
-            int a = edge.acrossA(), b = edge.acrossB();
-            if (!(a > workspace.minimum[axisA] && a < workspace.maximum[axisA] && b > workspace.minimum[axisB] && b < workspace.maximum[axisB])) continue;
-            int direction = workspace.directions[axis];
-            int sides = direction ^ edge.solidQuadrant();
-            if ((sides != 1 && sides != 2) || !inRange(edge, workspace)) continue;
-            double ra = acrossA(receiver, edge), rb = acrossB(receiver, edge);
-            double last = transverseDistance(ra, rb);
-            double first = transverseDistance(acrossA(source, edge), acrossB(source, edge));
-            if (limit < Double.POSITIVE_INFINITY) {
-                double lower = transverseDistance(first + last, along(receiver, axis) - along(source, axis));
-                if (Double.isFinite(lower) && lower > limit) continue;
-            }
-            workspace.add(axis, i);
-            workspace.eligible[eligible++] = i;
-            workspace.receiverDistances[i] = last;
-            workspace.sourceDistances[i] = first;
-            double sign = (direction & 1) == (edge.solidQuadrant() & 1) ? 1.0 : -1.0;
-            workspace.receiverWeightA[i] = sign * Math.abs(ra);
-            workspace.receiverWeightB[i] = sign * Math.abs(rb);
-        }
-
-        for (int n = 0; n < eligible; n++) {
-            int i = workspace.eligible[n];
-            var first = edges[i];
-            int group = first.axis();
-            int count = workspace.counts[group];
-            if (count < 2) continue;
-            double a = acrossA(source, first), b = acrossB(source, first);
-            int direction = workspace.directions[group] ^ 3;
-            int[] indices = workspace.groups[group];
-            int low = 0, high = count;
-            if (ordered) {
-                if ((direction & 1) == 0) low = bound(edges, indices, count, first.acrossA(), true);
-                else high = bound(edges, indices, count, first.acrossA(), false);
-            }
-            if (workspace.boundedCoupled) {
-                double reach = workspace.sourceReach[i];
-                if (Double.isFinite(reach)) {
-                    low = reachBound(edges, indices, low, high, first.acrossA() - reach, false);
-                    high = reachBound(edges, indices, low, high, first.acrossA() + reach, true);
-                }
-                if (workspace.paraxialSources.length < count) workspace.paraxialSources = new int[count];
-                int filtered = 0;
-                for (int k = low; k < high; k++) {
-                    int j = indices[k];
-                    if (withinCoupledReach(first, edges[j], Math.min(reach, workspace.receiverReach[j]))) workspace.paraxialSources[filtered++] = j;
-                }
-                indices = workspace.paraxialSources;
-                low = 0;
-                high = filtered;
-            }
-            if (low == high) continue;
-            double firstDistance = workspace.sourceDistances[i];
-            double sign = (direction & 1) == (first.solidQuadrant() & 1) ? 1.0 : -1.0;
-            double weightA = sign * Math.abs(a), weightB = sign * Math.abs(b);
-            int firstA = first.acrossA(), firstB = first.acrossB();
-            boolean positiveA = (direction & 1) == 0, positiveB = (direction & 2) == 0;
-            double start = along(source, first.axis()), end = along(receiver, first.axis());
-            double firstMin = first.along(), firstMax = firstMin + first.length();
-            for (int k = low; k < high; k++) {
-                int j = indices[k];
-                var second = edges[j];
-                double da = (double) second.acrossA() - firstA, db = (double) second.acrossB() - firstB;
-                if (!(positiveA ? da > 0.0 : da < 0.0) || !(positiveB ? db > 0.0 : db < 0.0)) continue;
-                double absA = Math.abs(da), absB = Math.abs(db);
-                if (!(weightA * absB > weightB * absA && workspace.receiverWeightA[j] * absB > workspace.receiverWeightB[j] * absA)) continue;
-                double middle = transverseDistance(da, db);
-                double secondMin = second.along();
-                if (WavePathGeometry.parallelDiffractionPositions(start, end, firstDistance, middle, workspace.receiverDistances[j], firstMin, firstMax, secondMin, secondMin + second.length(), workspace.positions)) candidate.accept(first, second, workspace.positions[0], workspace.positions[1]);
-            }
-        }
+        int eligible = prepareSameAxis(source, receiver, workspace, limit);
+        visitSameAxisRange(source, receiver, workspace, workspace, candidate, 0, eligible);
     }
 
     private int prepareSameAxis(WavePathGeometry.Point source, WavePathGeometry.Point receiver, Workspace workspace, double limit) {
@@ -1544,7 +1537,24 @@ final class WaveDiffractionPairs {
         if (size < 2) return 0;
         workspace.prepare(size, source, receiver);
         int eligible = 0;
-        for (int i = 0; i < size; i++) {
+        boolean indexed = mixedAxes && size >= 512;
+        var cache = indexed ? workspace.endpoints() : null;
+        int firstSlot = indexed ? cache.select(edgeIdentity, edges, source, -1) : -1;
+        int lastSlot = indexed ? cache.select(edgeIdentity, edges, receiver, firstSlot) : -1;
+        int next = 0;
+        long bits = 0L;
+        while (next < size || bits != 0L) {
+            int i;
+            if (indexed) {
+                if (bits == 0L) {
+                    int word = next >>> 6;
+                    bits = cache.masks[firstSlot][word] & cache.masks[lastSlot][word];
+                    next += 64;
+                    if (bits == 0L) continue;
+                }
+                i = next - 64 + Long.numberOfTrailingZeros(bits);
+                bits &= bits - 1;
+            } else i = next++;
             var edge = edges[i];
             int axis = edge.axis(), axisA = (axis + 1) % 3, axisB = (axis + 2) % 3;
             int a = edge.acrossA(), b = edge.acrossB();
@@ -1559,8 +1569,8 @@ final class WaveDiffractionPairs {
                 double lower = transverseDistance(first + last, along(receiver, axis) - along(source, axis));
                 if (Double.isFinite(lower) && lower > limit) continue;
             }
-            workspace.add(axis, i);
-            workspace.eligible[eligible++] = i;
+            if (!workspace.boundedCoupled || workspace.receiverReach[i] >= Math.sqrt(2.0)) workspace.add(axis, i);
+            if (!workspace.boundedCoupled || workspace.sourceReach[i] >= Math.sqrt(2.0)) workspace.eligible[eligible++] = i;
             workspace.receiverDistances[i] = last;
             workspace.sourceDistances[i] = first;
             double sign = (direction & 1) == (edge.solidQuadrant() & 1) ? 1.0 : -1.0;
@@ -1577,7 +1587,7 @@ final class WaveDiffractionPairs {
             var first = edges[i];
             int group = first.axis();
             int count = workspace.counts[group];
-            if (count < 2) continue;
+            if (count == 0) continue;
             double a = acrossA(source, first), b = acrossB(source, first);
             int direction = workspace.directions[group] ^ 3;
             int[] indices = workspace.groups[group];
@@ -1596,7 +1606,11 @@ final class WaveDiffractionPairs {
                 int filtered = 0;
                 for (int k = low; k < high; k++) {
                     int j = indices[k];
-                    if (withinCoupledReach(first, edges[j], Math.min(reach, workspace.receiverReach[j]))) scratch.paraxialSources[filtered++] = j;
+                    var second = edges[j];
+                    double delta = (double) second.acrossB() - first.acrossB();
+                    if ((direction & 2) == 0 ? delta <= 0.0 : delta >= 0.0) continue;
+                    double limit = Math.min(reach, workspace.receiverReach[j]);
+                    if (Math.abs(delta) <= limit && withinCoupledReach(first, second, limit)) scratch.paraxialSources[filtered++] = j;
                 }
                 indices = scratch.paraxialSources;
                 low = 0;

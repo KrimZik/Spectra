@@ -150,4 +150,43 @@ class WaveCoupledParallelSearchTest {
             return null;
         });
     }
+
+    @Test
+    void endpointReuseMatchesFreshSearchAcrossBoundariesAndEviction() {
+        var workspace = new WaveDiffractionPairs.Workspace();
+        var original = geometry(8192, false);
+        var changed = geometry(8192, true);
+        var nearby = geometry(1510, false);
+        int supported = 0;
+        for (int i = 0; i < 42; i++) {
+            var pairs = i == 18 || i == 19 ? changed : i == 24 ? nearby : original;
+            double x = switch (i) {
+                case 0, 40 -> 287.5;
+                case 1 -> Math.nextDown(288.0);
+                case 2 -> 288.0;
+                case 3 -> Math.nextUp(288.0);
+                default -> 287.25 + i * 0.6;
+            };
+            var source = i < 24 ? SOURCE : new Point(478.5 + i * 0.03, 63.5, -604.5);
+            var receiver = new Point(x, 69.5, i == 5 ? -445 : -444.5);
+            double frequency = i % 5 == 0 ? FREQUENCY * 2 : FREQUENCY;
+            var tx = new FrequencyMotionSnapshot(source.x(), source.y(), source.z(), i % 3 == 0 ? 1.5 : 0, 0, 0);
+            var rx = new FrequencyMotionSnapshot(receiver.x(), receiver.y(), receiver.z(), 0.5, 0, 0.8);
+            var fresh = new WaveDiffractionPairs.Workspace();
+            var baseline = new Selection();
+            var candidate = new Selection();
+            var originalLegs = new RecordingLegs(i % 7 == 0);
+            var reusedLegs = new RecordingLegs(i % 7 == 0);
+            baseline.reset(4, frequency);
+            candidate.reset(4, frequency);
+            workspace.resetProfile();
+            pairs.visitCoupledPathsInFrame(source, receiver, source, receiver, null, fresh, frequency, SPEED, 1.0, 0.31, baseline, originalLegs, tx, rx, MATCH::test);
+            pairs.visitCoupledPathsInFrame(source, receiver, source, receiver, null, workspace, frequency, SPEED, 1.0, 0.31, candidate, reusedLegs, tx, rx, MATCH::test);
+            assertEquals(baseline.paths(), candidate.paths());
+            assertEquals(originalLegs.legs, reusedLegs.legs);
+            assertEquals(counts(fresh), counts(workspace));
+            supported += candidate.paths().size();
+        }
+        assertTrue(supported > 0);
+    }
 }

@@ -28,7 +28,9 @@ public final class WaveMaterialGeometryCache {
     private static final double GEOMETRY_REFERENCE_FREQUENCY = 1.0;
     private static final int MAX_ENTRIES = 8;
     private static final int MAX_RETAINED_WORLDS = 8;
-    private static final int MIN_RETAINED_CELLS = 65536;
+    private static final int LARGE_WORLD_CELLS = 65536;
+    private static final int MAX_SMALL_WORLDS = 40;
+    private static final int SMALL_WORLD_BUDGET = 1048576;
     private static final int MAX_RETAINED_INTERFACES = 65536;
     private static final int MAX_RETAINED_SURFACES = 32768;
     private static final int MAX_JOINT_SCOPES = 64;
@@ -38,6 +40,8 @@ public final class WaveMaterialGeometryCache {
 
     private final LinkedHashMap<Key, RetainedWorld> retainedWorlds = new LinkedHashMap<>();
 
+    private final LinkedHashMap<Key, RetainedWorld> smallWorlds = new LinkedHashMap<>();
+    private int smallWorldWeight;
     private final LinkedHashMap<Key, String> discardedWorlds = new LinkedHashMap<>();
 
     private final StationaryReflectionCache stationaryPaths = new StationaryReflectionCache();
@@ -500,14 +504,16 @@ public final class WaveMaterialGeometryCache {
         long revision = FrequencyMaterialRules.revision();
         var key = new Key(level, geometryBounds, captureBounds, resolver, frequency, owned);
         Entry entry = cached.get(key);
-        String reason;
-        if (entry != null) {
-            if (entry.revision == revision && validate(entry.snapshot, profile)) return new Access(entry, "hit", 0, 0);
-            reason = "invalidated";
-        } else {
-            reason = cached.isEmpty() ? "cold" : "bounds_or_frequency";
-        }
+        if (entry != null && entry.revision == revision && validate(entry.snapshot, profile)) return new Access(entry, "hit", 0, 0);
+        return captureEntry(key, entry, revision, shared, profile);
+    }
 
+    private Access captureEntry(Key key, Entry entry, long revision, FrequencyMaterialWorldSnapshot shared, FrequencyMaterialCaptureProfile profile) {
+        var level = key.level();
+        var geometryBounds = key.geometry();
+        var captureBounds = key.capture();
+        var owned = key.owned();
+        String reason = entry != null ? "invalidated" : cached.isEmpty() ? "cold" : "bounds_or_frequency";
         boolean sameGeometry = entry != null && entry.revision == revision;
         var previousPrepared = sameGeometry ? entry.prepared : null;
         var previousProof = sameGeometry ? entry.proof : null;
@@ -542,12 +548,12 @@ public final class WaveMaterialGeometryCache {
             profile.jointScopeNanos += System.nanoTime() - started;
             started = System.nanoTime();
         }
-        entry = new Entry(stationaryPaths, jointPaths, shipPreparation, level, geometryBounds, scopes.computeIfAbsent(level, ignored -> new Scope()), resolver, frequency, revision, snapshot, previousPrepared, previousProof, owned, jointPathScope);
-        if (jointPathScope != null && geometryBounds.cells() >= MIN_RETAINED_CELLS) {
+        entry = new Entry(stationaryPaths, jointPaths, shipPreparation, level, geometryBounds, scopes.computeIfAbsent(level, ignored -> new Scope()), key.resolver(), key.frequency(), revision, snapshot, previousPrepared, previousProof, owned, jointPathScope);
+        if (jointPathScope != null) {
             if (sameGeometry) entry.worldOrigin = "ACTIVE_INVALIDATED_" + JointPathScopeIndex.reason(jointPathScope);
             else if (reason.equals("invalidated")) entry.worldOrigin = "RULES_CHANGED";
             else {
-                var retained = retainedWorlds.remove(key);
+                var retained = takeRetained(key);
                 if (retained == null) {
                     var discarded = discardedWorlds.remove(key);
                     if (discarded != null) entry.worldOrigin = discarded;
@@ -566,10 +572,21 @@ public final class WaveMaterialGeometryCache {
         if (cached.size() > MAX_ENTRIES) {
             var oldest = cached.keySet().iterator().next();
             var removed = cached.remove(oldest);
-            if (removed.jointPathScope != null && removed.geometryBounds.cells() >= MIN_RETAINED_CELLS) retain(oldest, removed, revision);
+            if (removed.jointPathScope != null && (removed.prepared != null || removed.geometryBounds.cells() >= LARGE_WORLD_CELLS)) retain(oldest, removed, revision);
         }
         if (profile != null) profile.geometryEntryNanos += System.nanoTime() - started;
         return new Access(entry, reason, reusedSections, refreshedSections);
+    }
+
+    private static int weight(Prepared prepared) {
+        return Math.max(prepared.cells(), Math.max(4 * prepared.interfaces(), 8 * prepared.surfaceCount()));
+    }
+
+    private RetainedWorld takeRetained(Key key) {
+        if (key.geometry().cells() >= LARGE_WORLD_CELLS) return retainedWorlds.remove(key);
+        var retained = smallWorlds.remove(key);
+        if (retained != null) smallWorldWeight -= weight(retained.prepared());
+        return retained;
     }
 
     private void retain(Key key, Entry entry, long revision) {
@@ -579,7 +596,15 @@ public final class WaveMaterialGeometryCache {
         else if (prepared.missingCells() != 0) discard(key, "INCOMPLETE");
         else if (prepared.interfaces() > MAX_RETAINED_INTERFACES) discard(key, "INTERFACE_LIMIT");
         else if (prepared.surfaceCount() > MAX_RETAINED_SURFACES) discard(key, "SURFACE_LIMIT");
-        else {
+        else if (key.geometry().cells() < LARGE_WORLD_CELLS) {
+            smallWorlds.put(key, new RetainedWorld(entry.jointPathScope, revision, prepared));
+            smallWorldWeight += weight(prepared);
+            while (smallWorlds.size() > MAX_SMALL_WORLDS || smallWorldWeight > SMALL_WORLD_BUDGET) {
+                var oldest = smallWorlds.pollFirstEntry();
+                smallWorldWeight -= weight(oldest.getValue().prepared());
+                discard(oldest.getKey(), "CAPACITY");
+            }
+        } else {
             retainedWorlds.put(key, new RetainedWorld(entry.jointPathScope, revision, prepared));
             if (retainedWorlds.size() > MAX_RETAINED_WORLDS) discard(retainedWorlds.pollFirstEntry().getKey(), "CAPACITY");
         }
@@ -609,6 +634,9 @@ public final class WaveMaterialGeometryCache {
         cached.keySet().removeIf(key -> key.level() == level);
         discardedWorlds.keySet().removeIf(key -> key.level() == level);
         retainedWorlds.keySet().removeIf(key -> key.level() == level);
+        smallWorlds.keySet().removeIf(key -> key.level() == level);
+        smallWorldWeight = 0;
+        for (var retained : smallWorlds.values()) smallWorldWeight += weight(retained.prepared());
         jointScopes.removeIf(key -> key.level() == level);
         stationaryPaths.clear();
         jointPaths.clear();
@@ -619,6 +647,8 @@ public final class WaveMaterialGeometryCache {
         scopes.clear();
         cached.clear();
         retainedWorlds.clear();
+        smallWorlds.clear();
+        smallWorldWeight = 0;
         discardedWorlds.clear();
         jointScopes.clear();
         stationaryPaths.clear();
